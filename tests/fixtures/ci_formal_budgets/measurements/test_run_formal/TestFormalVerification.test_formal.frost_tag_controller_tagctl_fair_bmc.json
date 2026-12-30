@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_fair_bmc]": {
-    "seconds": 279.24,
-    "source": "local-rvy-checks"
+    "seconds": 282.05,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 356757504,
+    "memory_source": "local-rvy-checks"
   }
 }

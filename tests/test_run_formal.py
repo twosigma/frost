@@ -3805,23 +3805,18 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_fabric_drain.sby",
-        "RVY bus port restart: with independent fair readiness on all five AXI "
-        "channels (at most two stalled cycles in a row per channel), the new boot "
-        "fetch receives its reply (o_fetch_resp_valid) within 56 cycles of every "
-        "CPU reset (checked to depth 72), including when reset arrives between the "
-        "AW and W beats of an uncached alias store needing a line fill, and nothing "
-        "but that drain leaves before the low RAM's tags are cleared; unbounded "
-        "restart beyond depth 72 is not proved",
+        "Within 72 frames, after 56 reset-free cycles the model requires a fetch "
+        "response on ID 0. It uses independent two-cycle stall limits and two read "
+        "priorities.",
         tasks=("bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
         "frost_tag_controller.sby",
-        "RVY tag controller: a read returns the last tag written to its granule, no "
-        "tag appears without a tagged write, the root bitmap covers every set tag, "
-        "and on the tiny three-slot geometry under fair memory (including the "
-        "chosen request's reply) every accepted request reaches its matching "
-        "o_home_resp_valid within FRespBound cycles; fixed-priority release "
-        "fairness at larger slot counts is not proved",
+        "Tiny PDR proves joint safety. Between resets the 153-cycle timer assumes "
+        "immediate readiness and next-cycle memory service on three slots. No "
+        "release bound is proved for larger configurations. CI checks the last tag, "
+        "a data bit and exact error directly by BMC at depths 28, 18 and 16 on "
+        "tiny, full and line64. The unbounded end-to-end tasks require local rIC3.",
         tasks=(
             "tagctl_prove",
             "tagctl_bmc",
@@ -4116,8 +4111,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref.sby",
-        "Sail checks selected helpers and the values of repeated YPERMR operations on "
-        "fixed operands",
+        "CI proves the three SMT helper groups and covers repeated fixed YPERMR "
+        "and hybrid YMODER. The subset proof and unit BMC and proofs are local.",
         tasks=(
             "sail_bounds_smt_prove",
             "sail_perms_smt_prove",
@@ -4135,8 +4130,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref_hybrid.sby",
-        "Sail checks selected helpers and the values of repeated YPERMR operations on "
-        "fixed operands, plus YMODER on hybrid",
+        "CI proves the three SMT helper groups and covers repeated fixed YPERMR "
+        "and hybrid YMODER. The subset proof and unit BMC and proofs are local.",
         tasks=(
             "sail_bounds_smt_prove",
             "sail_perms_smt_prove",
@@ -4157,13 +4152,10 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_cap_unit_pipe.sby",
-        "RVY capability unit (purecap and Zyhybrid): distinct consecutive operations, "
-        "ROB tag ownership, held completions, full and partial flushes, busy credits "
-        "and exact tagged outputs (c_tagged) through the real rvy_cap_unit pipeline "
-        "and result FIFO, checked to depth 8 against riscv_pkg helpers for exponent "
-        "0, infinite and malformed operands (lengths below 8192); arbitrary exponents "
-        "are proved in rvy_bounds_equiv and rvy_cap_equiv, and unbounded depth is not "
-        "proved here",
+        "Pipeline BMC checks eight frames with consistent derived bits, malformed "
+        "or E=0/52 operands and lengths below 8192 for YBNDSW, YBNDSRW and YAMASK. "
+        "The covers record a hold and distinct completions, or a younger kill and "
+        "a watched completion.",
         tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
@@ -4222,17 +4214,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority on tomasulo_wrapper (purecap and Zyhybrid, 1/2/128 GiB DDR): "
-        "the bounds check follows bare issue or translation, agrees with the range and block "
-        "rules (including DDC and pointer masking on Zyhybrid), and is discarded on a kill; "
-        "bare and translated addresses obey the capability memory map; a pending bare store "
-        "may capture hidden payload without setting store-queue valid, load-queue valid or "
-        "store completion; a refused access raises its fault, never completes, leaves both "
-        "store-queue update valids low, parks in the load queue as a fault and reaches the "
-        "data MMU marked refused. Assumes u_mem_rs's registered o_mem_bounds_pending "
-        "(proved in rvy_mem_bounds) and that u_mem_rs holds stage-2 operands across "
-        "!mem_rs_fu_ready_base (checked in test_tomasulo_wrapper.py), and relies on the data "
-        "MMU's proved fault guarantee under translation",
+        "Depth-3 BMC checks the range verdict, SQ gates, completion, bare store "
+        "fault, LQ fault fields and DMMU refusal in purecap at 1/2/128 GiB and "
+        "hybrid at 1 GiB. The boundary assumes the bounds request matches src1. "
+        "The station proof establishes this after the first payload load. A staged "
+        "packet after reset satisfies that condition.",
         tasks=(
             "bmc",
             "cover",
@@ -10766,7 +10752,11 @@ SBY_TASKS = [
         "tagctl_fair_prove",
         "RVY: safety and engine progress with a fair memory, unbounded.",
     ),
-    ("tagctl_bound_prove", "RVY: every request answered within its bound, unbounded."),
+    (
+        "tagctl_bound_prove",
+        "RVY: between resets the 153-cycle timer assumes immediate readiness and "
+        "next-cycle memory service on three slots.",
+    ),
     ("tagctl_fair_bmc", "RVY: progress and response bounds, fair memory, 28 cycles."),
     ("tagctl_full_bmc", "RVY: tag controller safety, 128 lines per tag line."),
     ("tagctl_line64_bmc", "RVY: tag controller safety, 64-byte lines."),

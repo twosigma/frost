@@ -1083,10 +1083,9 @@ module frost_tag_controller #(
     if (f_mem_pending_q != '0) assume (i_mem_resp_valid);
     assume (f_fetch_age_q < 8'd3 && f_evict_age_q < 8'd3);
 `ifndef F_TAGCTL_JOINT
-    // For the end-to-end request timer, the memory also answers the chosen
-    // home request within three cycles.
-    if (f_tr_valid_q && f_tr_phase_q != FTrOut && !seen_q[f_tr_slot_q])
-      assume (f_tr_mem_age_q < 2'd3);
+    // For the end-to-end request timer, time only external memory replies for
+    // the chosen request's ID (never constrain the controller's seen_q).
+    if (f_tr_valid_q && f_mem_pending_q[f_tr_id_q]) assume (f_tr_mem_age_q < 2'd3);
 `endif
 `endif
   end
@@ -1135,7 +1134,9 @@ module frost_tag_controller #(
         f_tr_lost_q <= '0;
       end else begin
         f_tr_age_q <= f_tr_age_q + 8'd1;
-        f_tr_mem_age_q <= seen_q[f_tr_slot_q] ? 2'd0 : f_tr_mem_age_q + 2'd1;
+        f_tr_mem_age_q <= (!f_mem_pending_q[f_tr_id_q] ||
+                           (i_mem_resp_valid && i_mem_resp_id == f_tr_id_q)) ?
+            2'd0 : f_tr_mem_age_q + 2'd1;
         unique case (f_tr_phase_q)
           FTrFifo: begin
             if (fifo_pop && f_w_ahead_q == '0) f_tr_phase_q <= FTrEng;
@@ -1226,10 +1227,11 @@ module frost_tag_controller #(
     f_tr_lost_cnt = 2'd0;
     for (int s = 0; s < int'(SlotCount); s++) f_tr_lost_cnt += 2'(f_tr_lost_q[s]);
     f_ok_resp_bound = 1'b1;
-    // Pending home ids match live slots plus the registered response slot.
+    // Pending home ids and external memory replies match live slots and seen_q.
     for (int s = 0; s < int'(NSlots); s++) begin
       if (f_home_pending_q[s] != (busy_q[s] || (o_home_resp_valid && f_resp_slot == SlotBits'(s))))
         f_ok_resp_bound = 1'b0;
+      if (f_mem_pending_q[id_of(SlotBits'(s))] != (busy_q[s] && !seen_q[s])) f_ok_resp_bound = 1'b0;
     end
     if (f_tr_valid_q) begin
       if (!home_id_ok(f_tr_id_q) || f_tr_id_q != id_of(f_tr_slot_q)) f_ok_resp_bound = 1'b0;
@@ -1244,21 +1246,24 @@ module frost_tag_controller #(
             if (done_q[f_tr_slot_q] || !f_w_valid_q || f_tr_age_q != f_w_age_q)
               f_ok_resp_bound = 1'b0;
             if (f_w_op_q[OpBits-1-:SlotBits] != f_tr_slot_q) f_ok_resp_bound = 1'b0;
-            if (!seen_q[f_tr_slot_q] &&
+            if (f_mem_pending_q[f_tr_id_q] &&
                 (f_tr_age_q >= 8'd3 || {6'd0, f_tr_mem_age_q} != f_tr_age_q))
               f_ok_resp_bound = 1'b0;
+            if (seen_q[f_tr_slot_q] != !f_mem_pending_q[f_tr_id_q]) f_ok_resp_bound = 1'b0;
           end
           FTrEng: begin
             if (done_q[f_tr_slot_q] || !f_engine_active || cur_slot_q != f_tr_slot_q)
               f_ok_resp_bound = 1'b0;
             if ((state_q == StLook && !f_folded_q) ? (f_tr_age_q < 8'd1) : (f_tr_age_q < 8'd2))
               f_ok_resp_bound = 1'b0;
-            if (!seen_q[f_tr_slot_q] &&
+            if (f_mem_pending_q[f_tr_id_q] &&
                 (f_tr_age_q >= 8'd3 || {6'd0, f_tr_mem_age_q} != f_tr_age_q))
               f_ok_resp_bound = 1'b0;
+            if (seen_q[f_tr_slot_q] != !f_mem_pending_q[f_tr_id_q]) f_ok_resp_bound = 1'b0;
           end
           FTrRel: begin
-            if (!done_q[f_tr_slot_q] || !seen_q[f_tr_slot_q]) f_ok_resp_bound = 1'b0;
+            if (!done_q[f_tr_slot_q] || f_mem_pending_q[f_tr_id_q] || !seen_q[f_tr_slot_q])
+              f_ok_resp_bound = 1'b0;
             if (32'(f_tr_rel_age_q) > NSlots - 1) f_ok_resp_bound = 1'b0;
             if (NSlots <= 3) begin
               if (f_tr_lost_cnt != f_tr_rel_age_q) f_ok_resp_bound = 1'b0;
@@ -1373,6 +1378,14 @@ module frost_tag_controller #(
       c_fold : cover (o_perf_events[5]);
       c_refused : cover (o_home_resp_valid && f_bad_q[f_resp_slot] && o_fatal);
       c_two_ready_slots : cover ((release_ready & (release_ready - SlotCount'(1))) != '0);
+`ifdef F_TAGCTL_FAIR
+`ifndef F_TAGCTL_JOINT
+      c_tr_good_read :
+      cover (f_tr_valid_q && f_tr_phase_q == FTrOut &&
+             f_tr_id_q == ID_BITS'(1) && o_home_resp_valid &&
+             o_home_resp_id == f_tr_id_q && !o_home_resp_error);
+`endif
+`endif
 `endif
     end
   end

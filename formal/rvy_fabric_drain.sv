@@ -31,9 +31,9 @@
     Once started it needs a fill by the home, and is answered after the fill.
   - A CPU reset while the access is in progress aborts it, and the SoC answers
     it without the home. A fill that had left becomes an old request itself.
-  - Each of the five AXI channels (AW, W, B, AR, R) stalls independently for at
-    most two cycles in a row; answer order and reset times (including between
-    the AW and W beats of a store) are free.
+  - Within 72 frames, after 56 reset-free cycles the model requires a fetch
+    response on ID 0. It uses independent two-cycle stall limits and two read
+    priorities.
 
   The assertions of cpu_axi_master and cpu_memory_fabric are checked with it:
   before the clear nothing leaves but a drain request, and that one goes to

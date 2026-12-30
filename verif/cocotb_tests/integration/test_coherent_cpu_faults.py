@@ -889,8 +889,7 @@ async def atomic_latency_controls(dut: Any) -> None:
 
 @cocotb.test(skip=not RVY)
 async def tagged_store_reuses_way(dut: Any) -> None:
-    """Alternate A/B/A stores in both tag directions and read back A's tag."""
-    s = MemorySystem(dut, boot=0x8000_0000, coherence=True)
+    """Check the old and pending tags on reuse and the tag read after each burst."""
     cache = dut.hart.gen_coherent_tier.hart_cache.l1d
     address = 0x8001_0000
     fence = 0x0330000F  # fence rw, rw
@@ -900,9 +899,11 @@ async def tagged_store_reuses_way(dut: Any) -> None:
     sy_b = (store(8, 4, 32, 2) & ~0x7F) | 0x7B  # sy x8, 32(x4)
     ly_a = (load(5, 4, 0, 1) & ~0x7F) | 0x7B  # ly x5, 0(x4)
     ytagr_7 = (0x7A << 25) | (4 << 20) | (5 << 15) | (7 << 7) | 0x7B  # ytagr x7, x5
-    ytagr_9 = (0x7A << 25) | (4 << 20) | (5 << 15) | (9 << 7) | 0x7B  # ytagr x9, x5
-    slli_7 = (1 << 20) | (7 << 15) | (1 << 12) | (7 << 7) | 0x13  # slli x7, x7, 1
-    or_7_9 = (9 << 20) | (7 << 15) | (6 << 12) | (7 << 7) | 0x33  # or x7, x7, x9
+    # Dependent DIVU chain holds the ROB head without touching L1D/L2 so all
+    # three burst stores settle in the SQ and drain back-to-back into L1D.
+    divu_4 = (1 << 25) | (10 << 20) | (4 << 15) | (5 << 12) | (6 << 7) | 0x33
+    divu_6 = (1 << 25) | (10 << 20) | (6 << 15) | (5 << 12) | (6 << 7) | 0x33
+    hold = [divu_4, divu_6, divu_6]
     # Put a tagged capability in x8: hybrid resets in integer pointer mode
     # where AUIPC is untagged, so read ddc; purecap copies x4 via YMV.
     load_cap = (
@@ -910,42 +911,77 @@ async def tagged_store_reuses_way(dut: Any) -> None:
         if RVY_HYBRID
         else [(0b0000011 << 25) | (4 << 15) | (8 << 7) | 0x7B]
     )
-    body = literal(4, address) + [0x400000B7] + pointers(1, 4) + load_cap
-    body += [sd_a, sd_b, fence]
-    # Place both 8-instruction bursts in L2 set 1 (0x40..0x7F mod 128) so
-    # instruction fetches never evict the data sectors in L2 set 0. Two loads
-    # immediately ahead of Burst 1 hold commit long enough for all five stores
-    # to queue and drain together, matching ly_a/ytagr_7 ahead of Burst 2.
-    while (len(body) * 4) % 128 != 56:
-        body.append(addi(0, 0, 0))
-    body += [load(6, 4, 0, 3), load(6, 4, 32, 3)]
-    # Burst 1 (0 -> 1): B writes tag 0, then tagged SY to A reuses A's way.
-    body += [sd_a, sd_b, sy_a, sd_b, sy_a, fence, ly_a, ytagr_7]
-    # Burst 2 (1 -> 0): B writes tag 1, then scalar SD to A reuses A's way.
-    body += [sy_a, sy_b, sd_a, sy_b, sd_a, fence, ly_a, ytagr_9]
-    body += [slli_7, or_7_9, store(7, 1, 0x28, 3), 0x0000006F]
-    s.program(body)
-    await s.reset()
-    await s.start_with_memory()
-    reused: list[tuple[int, int, int, int]] = []
+    prefix = literal(4, address) + [0x400000B7] + pointers(1, 4) + load_cap
+    prefix += [addi(10, 0, 3)]
+    # Place each warmup+burst block inside L2 set 1 (0x40..0x7F mod 128) and
+    # spin there so speculative fetch never touches L2 set 0 (0x00..0x3F).
+    while (len(prefix) * 4) % 128 != 64:
+        prefix.append(addi(0, 0, 0))
 
-    def observe() -> None:
-        if cache.store_reuse_q.value:
-            reused.append(
-                (
+    async def run_burst(
+        warmup: list[int],
+        burst: list[int],
+        expected_reuse: tuple[int, int, int, int, int],
+        expected_tag: int,
+    ) -> tuple[int, list[tuple[int, int, int, int, int]]]:
+        s = MemorySystem(dut, boot=0x8000_0000, coherence=True)
+        body = (
+            prefix
+            + warmup
+            + [fence]
+            + hold
+            + burst
+            + [fence, ly_a, ytagr_7, store(7, 1, 0x28, 3), 0x0000006F]
+        )
+        assert (len(body) - len(prefix)) * 4 <= 64
+        s.program(body)
+        await s.reset()
+        await s.start_with_memory()
+        reused: list[tuple[int, int, int, int, int]] = []
+        pending_reuse: tuple[int, int, int, int] | None = None
+
+        def observe() -> None:
+            nonlocal pending_reuse
+            if pending_reuse is not None:
+                reused.append((*pending_reuse, int(cache.image_ctag_q.value)))
+                pending_reuse = None
+            if cache.store_reuse_q.value:
+                pending_reuse = (
                     int(cache.pending_addr_q.value),
                     int(cache.pending_mask_q.value),
                     int(cache.image_ctag_q.value),
                     int(cache.pending_ctag_q.value),
                 )
-            )
 
-    s.before_edge = observe
-    result = await s.until_write(s.device_base + 0x28)
-    assert (address, 0xFFFF, 0, 1) in reused, reused
-    assert (address, 0xFF, 1, 0) in reused, reused
-    assert result == 2, (
-        f"expected (tag_after_sy=1, tag_after_sd=0) -> 2, got {result:#x}"
+        s.before_edge = observe
+        tag_read = await s.until_write(s.device_base + 0x28)
+        await s.step()
+        assert pending_reuse is None
+        for addr, mask, old_tag, pending_tag, next_tag in reused:
+            assert next_tag == pending_tag, (
+                f"way reuse at {addr:#x} mask={mask:#x} kept registered tag "
+                f"{next_tag} (old={old_tag}, expected pending={pending_tag})"
+            )
+        assert expected_reuse in reused, reused
+        assert tag_read == expected_tag, (
+            f"expected LY/YTAGR tag {expected_tag}, got {tag_read:#x}"
+        )
+        return tag_read, reused
+
+    # Burst 1 (0 -> 1): B writes tag 0, then tagged SY to A reuses A's way.
+    tag_after_sy, reused_sy = await run_burst(
+        [sd_a, sd_b], [sd_a, sd_b, sy_a], (address, 0xFFFF, 0, 1, 1), 1
+    )
+    # Burst 2 (1 -> 0): B writes tag 1, then scalar SD to A reuses A's way.
+    tag_after_sd, reused_sd = await run_burst(
+        [sy_a, sy_b], [sy_a, sy_b, sd_a], (address, 0xFF, 1, 0, 0), 0
+    )
+    dut._log.info(
+        "TAGGED_REUSE tag_after_sy=%d reused_sy=%s tag_after_sd=%d reused_sd=%s",
+        tag_after_sy,
+        reused_sy,
+        tag_after_sd,
+        reused_sd,
     )
 
 

@@ -1,0 +1,8 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_rvy_tagctl_missed_read_reply_rejects_mutation": {
+    "seconds": 6.48,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 132321280,
+    "memory_source": "local-rvy-checks"
+  }
+}

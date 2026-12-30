@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_bound_prove]": {
-    "seconds": 337.94,
-    "source": "local-rvy-checks"
+    "seconds": 188.72,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 461406208,
+    "memory_source": "local-rvy-checks"
   }
 }
