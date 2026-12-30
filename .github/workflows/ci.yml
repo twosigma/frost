@@ -2392,6 +2392,24 @@ jobs:
               or test_formal[vec_head_mmu_uncached_cover]
               or test_formal[vec_unit_prepare_admit_shape_prove]
               or test_formal[vec_unit_prepare_store_walk_cover]
+          - shard: Memory management and interrupts
+            memory_index: 28
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[aplic_
+              or test_formal[dmmu_
+              or test_formal[dtlb_
+              or test_formal[immu_
+              or test_formal[imsic_
+              or test_formal[l2tlb_
+              or test_formal[pm_
+              or test_formal[pointer_
+              or test_formal[ptw_
+              or test_formal[stimecmp_
+              or test_formal[tlb_
+              or test_formal[vec_head_mmu_stride_
           - shard: Coherence system serial 8
             memory_index: 57
             workers: 2
@@ -2571,24 +2589,6 @@ jobs:
               or test_formal[coherence_store_buffer_
               or test_formal[coherence_store_byte_
               or test_formal[coherence_store_home_cover_free_pressure]
-          - shard: Memory management and interrupts
-            memory_index: 28
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[aplic_
-              or test_formal[dmmu_
-              or test_formal[dtlb_
-              or test_formal[immu_
-              or test_formal[imsic_
-              or test_formal[l2tlb_
-              or test_formal[pm_
-              or test_formal[pointer_
-              or test_formal[ptw_
-              or test_formal[stimecmp_
-              or test_formal[tlb_
-              or test_formal[vec_head_mmu_stride_
           - shard: Coherence L1D 11
             memory_index: 10
             workers: 2

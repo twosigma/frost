@@ -226,8 +226,8 @@ module aplic #(
 
   // ---------------------------------------------------------------------------
   // Top interrupt per IDC: the pending and enabled source of the IDC's domain
-  // targeting its hart with the smallest priority number below a nonzero
-  // threshold; ties go to the lowest source ID. Zero when there is none.
+  // targeting its hart with the smallest eligible priority number. A zero
+  // threshold admits all priorities. Ties go to the lowest source ID.
   // ---------------------------------------------------------------------------
   logic [9:0] top_id[NumIdcs];
   logic [IPRIOLEN-1:0] top_prio[NumIdcs];
@@ -701,7 +701,7 @@ module aplic #(
   endfunction
 
   // f_cand[c][s]: source s is a candidate for IDC c, pending, enabled, in
-  // the IDC's domain, aimed at its hart, and under a nonzero threshold.
+  // the IDC's domain, aimed at its hart, and below the threshold if set.
   logic [NUM_SOURCES:1] f_cand[NumIdcs];
   always_comb begin
     for (int c = 0; c < NumIdcs; c++) begin
@@ -1262,6 +1262,20 @@ module aplic #(
     end
   end
 
+  // Claim a forced interrupt with no source eligible on either edge.
+  // The claim clears iforce. One cycle later the registered line drops
+  // even though this IDC is still enabled for direct delivery.
+  wire f_s_enabled = !dom_dm_q[1] && dom_ie_q[1] && idelivery_q[NUM_HARTS];
+  logic f_claimed_force, f_cleared_force;
+  always_ff @(posedge i_clk) begin
+    f_claimed_force <= !i_rst && !f_rst_p && f_s_enabled &&
+        eip_q[NUM_HARTS] && f_iforce_p[NUM_HARTS] && !f_any_p[NUM_HARTS] &&
+        claim[NUM_HARTS] && top_id[NUM_HARTS] == '0 && iforce_q[NUM_HARTS] &&
+        !f_iforce_wr[NUM_HARTS];
+    f_cleared_force <= !i_rst && f_claimed_force && f_s_enabled && eip_q[NUM_HARTS] &&
+        !iforce_q[NUM_HARTS] && !f_any[NUM_HARTS] && !f_iforce_wr[NUM_HARTS];
+  end
+
   // Reachability.
   always_comb begin
     if (f_past_valid && !i_rst) begin
@@ -1273,8 +1287,11 @@ module aplic #(
              (sm_q[NUM_SOURCES] == 3'd5));
       cover (claim[0] && (top_id[0] == 10'd1) && (sm_q[1] == 3'd7));
       // A spurious interrupt from iforce, and the zero claim that ends it.
-      cover (eip_q[NumIdcs-1] && iforce_q[NumIdcs-1] && !f_any[NumIdcs-1]);
-      cover (claim[NUM_HARTS] && (top_id[NUM_HARTS] == '0) && iforce_q[NUM_HARTS]);
+      c_force_line :
+      cover (!f_rst_p && f_iforce_p[NumIdcs-1] && !f_any_p[NumIdcs-1] &&
+             eip_q[NumIdcs-1] && iforce_q[NumIdcs-1] && !f_any[NumIdcs-1]);
+      c_claim_ends_force :
+      cover (f_cleared_force && f_s_enabled && !iforce_q[NUM_HARTS] && !eip_q[NUM_HARTS]);
       // The root takes back an active delegated source.
       cover (wr_cfg[1] && !wr_dom && !i_wr_data[10] && deleg_q[1] && (sm_q[1] != SmInactive));
       // A set write, an edge, or a raising sourcecfg write, in the same

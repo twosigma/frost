@@ -185,10 +185,10 @@ switching back to direct mode resumes following the wire.
 ## Direct delivery
 
 For each IDC, `topi` reports the pending and enabled source of the domain whose
-target names the IDC's hart and whose priority number is below a nonzero
-`ithreshold`. The smallest priority number wins, and the lowest identity number
-breaks a tie. A domain asserts its line to a hart while its IE and the hart's
-`idelivery` are set and either `iforce` is set or `topi` is nonzero. `topi`
+target names the IDC's hart. A nonzero `ithreshold` admits only priority
+numbers below it. The smallest eligible priority number wins, and the lowest identity number
+breaks a tie. A domain's line reflects the previous cycle. It is asserted if
+IE and the hart's `idelivery` were set and either `iforce` was set or `topi` was nonzero. `topi`
 does not depend on IE or `idelivery`.
 
 A performed read of `claimi` returns `topi`. If that is nonzero, it clears the
