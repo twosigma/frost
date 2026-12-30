@@ -306,7 +306,7 @@ module rvy_csr_caps #(
   // address its bounds decode at (from), the address the CSR stores (to,
   // with each class's WARL bit cleared as csr_file stores it), the largest
   // vector, the stored address's code-pointer check, and the from half of
-  // the three Representable Range checks are registered.
+  // the Representable Range checks are registered.
   //   - CSRRW writes the whole value: its derived fields are recomputed and
   //     its tag dropped on metadata failing integrity or derived fields that
   //     disagree. Every other form moves the CSR's current capability.
@@ -380,14 +380,16 @@ module rvy_csr_caps #(
   riscv_pkg::ypcc_t s1_cap;
   logic [XLEN-1:0] s1_to, s1_top;
   rep_pre_t s1_rep_pre;
-  logic s1_vector, s1_odd, s1_whole, s1_to_valid, s1_ta;
+  logic s1_check_lsb, s1_odd, s1_whole, s1_to_valid, s1_ta;
   always_ff @(posedge i_clk) begin
     s1_hot <= s0_hot;
     s1_cap <= c1_cap;
     s1_to <= c1_to;
     s1_top <= c1_top;
     s1_rep_pre <= rep_pre(c1_from, c1_cap.drv);
-    s1_vector <= c1_vector;
+    // A vector CSR checks the aligned base. Preserve the mode bit
+    // separately in s1_to for the write and the highest vector check.
+    s1_check_lsb <= !c1_vector && c1_to[0];
 `ifdef FROST_RVY_HYBRID
     s1_odd <= c1_epc && c1_rmw[0] && !i_int_mode;
 `else
@@ -402,18 +404,21 @@ module rvy_csr_caps #(
 
   // Stage 2 (the commit cycle): the to half of the Representable Range
   // checks, the largest vector's address check, and the capability tag.
-  riscv_pkg::ypcc_t csr_wr;
+  riscv_pkg::ypcc_t csr_wr, vector_wr;
   logic wr_keep_tag;
   always_comb begin
+    // In direct mode the stored address is the base. In vectored mode
+    // it is base + 1. If both base and base + 4 * HiCause are in the
+    // representable range, so is base + 1, even across address wrap.
+    // The range and any gap are wider than the vector table. See
+    // p_vector_mode_representable in rvy_rep_set_equiv.
     wr_keep_tag = s1_cap.ctag && !s1_cap.meta[riscv_pkg::YMetaCT] &&
-        rep_fin(s1_rep_pre, s1_to, s1_cap.drv) &&
-        (!s1_vector ||
-         (rep_fin(s1_rep_pre, {s1_to[XLEN-1:2], 2'b00}, s1_cap.drv) &&
-          (!s1_to[0] || (rep_fin(s1_rep_pre, s1_top, s1_cap.drv) &&
-                         code_addr_valid(s1_ta, s1_cap.drv, s1_top))))) &&
-        s1_to_valid;
+        rep_fin(s1_rep_pre, {s1_to[XLEN-1:1], s1_check_lsb}, s1_cap.drv) && s1_to_valid;
     csr_wr = {s1_cap.meta, s1_cap.drv,
               !s1_odd && (s1_whole ? (s1_cap.ctag && s1_to_valid) : wr_keep_tag)};
+    vector_wr = {s1_cap.meta, s1_cap.drv,
+                 wr_keep_tag && (!s1_to[0] || (rep_fin(s1_rep_pre, s1_top, s1_cap.drv) &&
+                    code_addr_valid(s1_ta, s1_cap.drv, s1_top)))};
   end
 
   // The interrupt decision selects the saved PC late. Capture it on
@@ -483,8 +488,8 @@ module rvy_csr_caps #(
       utidc_q        <= '0;
     end else if (i_storage_csr_write) begin
       if (i_csr_write_intent) begin
-        if (s1_hot[KMtvec]) mtvec_cap_q <= csr_wr;
-        if (s1_hot[KStvec]) stvec_cap_q <= csr_wr;
+        if (s1_hot[KMtvec]) mtvec_cap_q <= vector_wr;
+        if (s1_hot[KStvec]) stvec_cap_q <= vector_wr;
         if (s1_hot[KMscratch]) mscratch_cap_q <= csr_wr;
         if (s1_hot[KSscratch]) sscratch_cap_q <= csr_wr;
         if (s1_hot[KMtidc]) begin
