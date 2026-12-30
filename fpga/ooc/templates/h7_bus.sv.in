@@ -668,6 +668,9 @@ module h7_bus #(
       .i_ddr_status(2'b11),
 `endif
       .o_soc_rst(o_soc_rst_d),
+`ifdef OOC_RVY
+      .o_cpu_axi_idle(),
+`endif
       .i_ext_dma_awvalid('0),
       .o_ext_dma_awready(),
       .i_ext_dma_awid('0),

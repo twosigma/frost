@@ -106,6 +106,7 @@
     CHECK_EQ "sd of the same value clears the tag", s0, 0
     yhir    a4, a3
     CHECK_RR "sd of the same value keeps the bits", a4, a5
+    CHECK_RR "sd of the same value keeps the cursor", a3, s1
     // Neighbours are not affected.
     sy      s1, 16(s2)
     sb      zero, 15(s2)

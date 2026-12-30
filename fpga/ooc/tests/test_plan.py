@@ -1517,7 +1517,7 @@ def test_rvy_option_defines_and_projections(tmp_path, rvy):
         defs, _ = c.flags(EVERY)
         assert ("FROST_RVY=1" in defs) == (rvy in (1, 2))
         assert ("FROST_RVY_HYBRID=1" in defs) == (rvy == 2)
-        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (2, 4, 9))
+        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (2, 4, 8, 9))
         assert ("OOC_RVY_HYBRID" in defs) == (rvy == 2 and h in (6, 8))
         assert not any(d == "FROST_RVY=0" or d == "FROST_RVY_HYBRID=0" for d in defs)
     with pytest.raises(ValueError, match="unsupported rvy=2"):

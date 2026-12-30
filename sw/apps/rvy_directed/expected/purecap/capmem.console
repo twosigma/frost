@@ -15,6 +15,7 @@ capmem: LY SY, tag clearing, authorisation faults
   PASS: sw at byte 12 clears the tag
   PASS: sd of the same value clears the tag
   PASS: sd of the same value keeps the bits
+  PASS: sd of the same value keeps the cursor
   PASS: stores next to the slot keep the tag
   PASS: low ram: sb clears the tag
   PASS: integer loads keep the tag

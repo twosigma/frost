@@ -152,6 +152,7 @@ repos:
             verif/cocotb_tests/vector/test_vec_(head_mmu_rvy|capability_traps)\.py|
             tests/test_mem_auth_boundary\.py|
             tests/test_rvy_directed\.py|
+            tests/test_sailref\.py|
             tests/test_(fpga_rvy_build|device_tree_variants)\.py|
             boards/vcu118/dts/gen_device_tree\.py|
             verif/models/rvy_cap_model\.py|
@@ -170,9 +171,9 @@ repos:
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
             fpga/flash/(make_flash_image|program_flash)\.py|
-            formal/sailref/(extract_clauses|fix_globals|merge_hybrid|prune_sailref)\.py|
+            formal/sailref/(check_sailref|extract_clauses|fix_globals|merge_hybrid|prune_sailref)\.py|
             hw/sim/native/(flash_boot|uboot_boot)\.py|
-            sw/apps/rvy_directed/compare_console\.py|
+            sw/apps/rvy_directed/(compare_console|validate_references)\.py|
             verif/cocotb_tests/axi/test_soc_bram_tags\.py|
             verif/cocotb_tests/cache/(frost_tag_model|test_cluster_write_back_error|tag_controller_watch|test_frost_tag_controller)\.py|
             verif/cocotb_tests/mmu/cap_device_watch\.py|

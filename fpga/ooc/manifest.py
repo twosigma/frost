@@ -934,6 +934,7 @@ def associations(c, f, modules, text, defines):
         + (1 if f.has_vector_events and c.h == 6 else 0)
         + (1 if f.has_uncached_pbmt and c.h in (2, 5, 6) else 0)
         + (2 if f.has_uncached_pbmt and c.h == 9 else 0)
+        + (1 if c.rvy in (1, 2) and c.h in (1, 2, 5, 7, 8) else 0)
         + (3 if c.rvy == 2 and c.h == 6 else 0)
         + (1 if c.rvy == 2 and c.h == 8 else 0),
         "direct ports",
@@ -1205,6 +1206,9 @@ def glue(root, c, text, defines):
     for target in HART_ASSIGNS:
         pattern = rf"\bassign\s+{re.escape(target)}\s*=[^;]*;"
         found = [re.findall(pattern, body) for body in (hart, view)]
+        if target == "fetch_pa0_is_cached" and "FROST_RVY=1" in defines:
+            match(len(found[0]) == len(found[1]) == 0, target)
+            continue
         match(
             len(found[0]) == len(found[1]) == 1
             and statements(found[0][0]) == statements(found[1][0]),

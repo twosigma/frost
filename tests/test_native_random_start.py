@@ -575,6 +575,7 @@ module cpu_ooo (input logic i_clk);
   logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
   logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
   logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
+  logic [1:0] csr_priv = 2'd3;
   logic [1:0] instruction_retired_count = 2'd1;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
@@ -1234,6 +1235,7 @@ module cpu_ooo (
   logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
   logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
   logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
+  logic [1:0] csr_priv = 2'd3;
   logic [1:0] instruction_retired_count = 2'd0;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;

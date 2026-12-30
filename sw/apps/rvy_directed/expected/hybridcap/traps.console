@@ -43,6 +43,7 @@ traps: causes 32, 33, 34 in M, S and U
   PASS: S load, delegated: stval
   PASS: S load, delegated: sepc
   PASS: S load, delegated: sepc tagged
+  PASS: S load, delegated: sepc equals faulting pc
   PASS: S store, delegated: scause
   PASS: S store, delegated: stval
   PASS: S fetch, delegated: scause

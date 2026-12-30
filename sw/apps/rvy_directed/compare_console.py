@@ -14,91 +14,122 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Compare a directed program's console in a lane log with its reference.
+"""Compare one clean directed program console file with its reference.
 
-A lane (tests/test_run_cocotb.py, rvy_directed_<program>) passes when the
-program prints <<PASS>>. This check is stricter: every line the program
-printed, in every run of the log, must equal the reference model's console in
-expected/<profile>/<program>.console, so a check that was skipped or printed
-twice is found as well.
+This tool compares one captured UART transcript. The live lane checks UART
+output separately for each reset.
 
-    compare_console.py expected/purecap/jumps.console lane.log[.xz]
+    compare_console.py [--profile P] expected/purecap/jumps.console jumps.console[.xz]
 
-The exit status is 0 when the log holds at least one run and every run equals
-the reference, 1 when a run differs, and 2 when the log holds no run.
+Exit status 0 means the console matches the reference. Exit status 1 means
+it differs. Exit status 2 means a file cannot be compared, including when a
+verdict appears before its final line.
 """
 
 import argparse
 import difflib
 import lzma
+import re
 import sys
 from pathlib import Path
 
 MARKERS = ("<<PASS>>", "<<FAIL>>")
+CHECK_PREFIXES = ("  PASS: ", "  FAIL: ")
+LOG_LINE_RE = re.compile(
+    r"(?:\d+\.\d+(?:fs|ps|ns|us|ms|s)\s+(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+"
+    r"|=== All \d+ run\(s\) completed successfully ===)"
+)
 
 
 def read_text(path: Path) -> str:
-    """Return the text of a log, which may be xz-compressed."""
+    """Return the text of a console file, which may be xz-compressed."""
     data = path.read_bytes()
     if path.suffix == ".xz":
         data = lzma.decompress(data)
     return data.decode("utf-8", errors="replace")
 
 
-def console_runs(log: str, first_line: str) -> list[list[str]]:
-    """Return the console lines of each program run in a lane log.
+def has_interior_verdict(lines: list[str]) -> bool:
+    """Return True when a verdict marker appears before the final line."""
+    return any(line.startswith(MARKERS) for line in lines[:-1])
 
-    A run starts at a line equal to the program's first line and ends at its
-    verdict. The simulator's next message follows the verdict on the same
-    line, because the program prints no newline after it; that tail is cut.
-    A run that never reaches a verdict is returned as far as the log goes.
-    """
-    runs: list[list[str]] = []
-    current: list[str] | None = None
-    for line in log.splitlines():
-        if current is None:
-            if line == first_line:
-                current = [line]
-            continue
-        marker = next((m for m in MARKERS if line.startswith(m)), None)
-        if marker is None:
-            current.append(line)
-            continue
-        current.append(marker)
-        runs.append(current)
-        current = None
-    if current is not None:
-        runs.append(current)
-    return runs
+
+def check_reference(lines: list[str], path: Path) -> str | None:
+    """Return an error string if lines is not a complete reference console."""
+    if len(lines) < 3:
+        return f"{path}: incomplete reference (fewer than 3 lines)"
+    if not any(line.startswith(CHECK_PREFIXES) for line in lines[1:-1]):
+        return f"{path}: incomplete reference (no check lines)"
+    if lines[-1] not in MARKERS:
+        return f"{path}: incomplete reference (missing verdict marker)"
+    if has_interior_verdict(lines):
+        return f"{path}: invalid reference (verdict marker before final line)"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Compare every run in the log with the reference console."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    """Compare one clean console file with one reference console."""
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog=(
+            "This tool compares one captured UART transcript. The live lane "
+            "checks UART output separately for each reset."
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("rvy0", "purecap", "hybrid", "hybridcap"),
+        default=None,
+        help="require expected/<profile>/... (or expected/ruled/...) to match",
+    )
     parser.add_argument("expected", type=Path, help="reference console file")
-    parser.add_argument("log", type=Path, help="lane log, plain or .xz")
+    parser.add_argument("console", type=Path, help="single console file, plain or .xz")
     args = parser.parse_args(argv)
 
+    if args.profile is not None:
+        parent = args.expected.resolve().parent.name
+        if parent not in (args.profile, "ruled"):
+            print(
+                f"{args.expected}: reference profile '{parent}' does not match "
+                f"--profile '{args.profile}'",
+                file=sys.stderr,
+            )
+            return 2
+
     expected = read_text(args.expected).splitlines()
-    if not expected:
-        print(f"{args.expected}: empty reference", file=sys.stderr)
+    ref_error = check_reference(expected, args.expected)
+    if ref_error is not None:
+        print(ref_error, file=sys.stderr)
         return 2
-    runs = console_runs(read_text(args.log), expected[0])
-    if not runs:
-        print(f"{args.log}: no run of the program found", file=sys.stderr)
+    actual_text = read_text(args.console)
+    actual = actual_text.splitlines()
+    if not actual:
+        print(f"{args.console}: cannot compare (empty console)", file=sys.stderr)
         return 2
-    status = 0
-    for number, run in enumerate(runs, start=1):
-        if run == expected:
-            print(f"run {number}: {len(run)} lines equal to {args.expected}")
-            continue
-        status = 1
-        print(f"run {number}: differs from {args.expected}")
-        for line in difflib.unified_diff(
-            expected, run, "expected", f"run {number}", lineterm=""
-        ):
-            print(line)
-    return status
+    for number, line in enumerate(actual, start=1):
+        if LOG_LINE_RE.search(line):
+            print(
+                f"{args.console}:{number}: cannot compare (simulator log text "
+                "present; use the live lane for multi-boot logs)",
+                file=sys.stderr,
+            )
+            return 2
+    if has_interior_verdict(actual):
+        print(
+            f"{args.console}: cannot compare (verdict marker before final line; "
+            "use the live lane for multi-boot logs)",
+            file=sys.stderr,
+        )
+        return 2
+    if actual == expected:
+        print(f"{len(actual)} lines equal to {args.expected}")
+        return 0
+    print(f"{args.console}: differs from {args.expected}")
+    for line in difflib.unified_diff(
+        expected, actual, "expected", str(args.console), lineterm=""
+    ):
+        print(line)
+    return 1
 
 
 if __name__ == "__main__":

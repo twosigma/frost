@@ -27,7 +27,7 @@ MEMORY
     ROM  (rx)  : ORIGIN = 0x00004000, LENGTH = 79K
     DEBUG (rx) : ORIGIN = 0x00017C00, LENGTH = 1K
     RAM  (rwx) : ORIGIN = 0x00018000, LENGTH = 160K
-    DDR  (rwx) : ORIGIN = 0x80000000, LENGTH = 2048M
+    DDR  (rwx) : ORIGIN = 0x80000000, LENGTH = DEFINED(__frost_ddr_usable_bytes) ? __frost_ddr_usable_bytes : 1024M
     MMIO (rw)  : ORIGIN = 0x40000000, LENGTH = 44
     PCCPAD (r) : ORIGIN = 0x00040000, LENGTH = 0x3FFC0000   /* no memory here */
 }
