@@ -44,6 +44,10 @@ CONFIGS = {
     "hybrid": "rv64_rvy_hybrid.json",
 }
 DEFAULT_GROUPS = ("g1", "g3a", "g4", "g5", "g6")
+LIBRARY_FILES = ("sail_memory.sv", "sail_modules.sv")
+REQUIRED_OUTPUTS = tuple(
+    sorted((*LIBRARY_FILES, *(f"rvy_ref_{g}.sv" for g in DEFAULT_GROUPS)))
+)
 SAIL_VERSION = "0.20.3"
 LOCAL_SUFFIXES = (".json", ".py", ".sail", ".in", ".sh", ".sv")
 HEADER_COMMIT_RE = re.compile(r"^// rvy-model-commit: (\S+)$", re.M)
@@ -170,6 +174,19 @@ def verify_offline(sailref_dir: Path, manifest_path: Path) -> list[str]:
     actual_generated = list_generated_outputs(sailref_dir)
     recorded_generated = manifest.get("generated")
     _verify_file_map("generated", recorded_generated, actual_generated, errors)
+    missing_outputs = sorted(set(REQUIRED_OUTPUTS) - set(actual_generated))
+    extra_outputs = sorted(set(actual_generated) - set(REQUIRED_OUTPUTS))
+    if missing_outputs or extra_outputs:
+        errors.append(
+            f"generated outputs mismatch: missing={missing_outputs} extra={extra_outputs}"
+        )
+    if isinstance(recorded_generated, dict):
+        missing_recorded = sorted(set(REQUIRED_OUTPUTS) - set(recorded_generated))
+        extra_recorded = sorted(set(recorded_generated) - set(REQUIRED_OUTPUTS))
+        if missing_recorded or extra_recorded:
+            errors.append(
+                f"manifest generated mismatch: missing={missing_recorded} extra={extra_recorded}"
+            )
     want_generated_sha = combined_sha256(actual_generated)
     if manifest.get("generated_sha256") != want_generated_sha:
         errors.append(
@@ -298,6 +315,12 @@ def stamp_manifest(
 
     inputs = list_local_inputs(sailref_dir, manifest_path)
     generated = list_generated_outputs(sailref_dir, generated_dir)
+    missing_outputs = sorted(set(REQUIRED_OUTPUTS) - set(generated))
+    extra_outputs = sorted(set(generated) - set(REQUIRED_OUTPUTS))
+    if missing_outputs or extra_outputs:
+        raise ValueError(
+            f"generated outputs mismatch: missing={missing_outputs} extra={extra_outputs}"
+        )
     data = {
         "schema": 1,
         "sail_version": SAIL_VERSION,
@@ -346,7 +369,20 @@ def main(argv: list[str] | None = None) -> int:
     p_dig.add_argument("--sailref-dir", type=Path, default=HERE)
     p_dig.add_argument("--manifest", type=Path, default=None)
 
+    p_req = sub.add_parser("required-outputs")
+    req_mode = p_req.add_mutually_exclusive_group()
+    req_mode.add_argument("--groups", action="store_true")
+    req_mode.add_argument("--libs", action="store_true")
+
     args = parser.parse_args(argv)
+    if args.cmd == "required-outputs":
+        if args.groups:
+            print(" ".join(DEFAULT_GROUPS))
+        elif args.libs:
+            print(" ".join(LIBRARY_FILES))
+        else:
+            print(" ".join(REQUIRED_OUTPUTS))
+        return 0
     sailref_dir = args.sailref_dir.resolve()
     manifest_path = (
         args.manifest.resolve()

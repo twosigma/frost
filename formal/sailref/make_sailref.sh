@@ -42,13 +42,16 @@ if [ "$UPDATE_MANIFEST" -eq 0 ]; then
     --config "$HERE/rv64_rvy_purecap.json" \
     --config "$HERE/rv64_rvy_hybrid.json"
 fi
-for lib in sail_memory.sv sail_modules.sv; do
+required_libs=$(python3 -I "$HERE/check_sailref.py" required-outputs --libs)
+required_outputs=$(python3 -I "$HERE/check_sailref.py" required-outputs)
+default_groups=$(python3 -I "$HERE/check_sailref.py" required-outputs --groups)
+for lib in $required_libs; do
   if [ ! -f "$SAIL_PREFIX/share/sail/lib/sv/$lib" ]; then
     echo "make_sailref: missing Sail library file $lib" >&2
     exit 1
   fi
 done
-GROUPS=${SAIL_GROUPS:-g1 g3a g4 g5 g6}
+entry_groups=${SAIL_GROUPS:-$default_groups}
 INPUTS_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --field inputs_sha256)
 MODEL_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --model "$MODEL" --field model_sources_sha256)
 PURECAP_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --field config:rv64_rvy_purecap.json)
@@ -73,8 +76,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$GROUPS "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_purecap.json" "$OUT" nounion
-SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$GROUPS "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_hybrid.json" "$OUT/hybrid" nounion
+SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$entry_groups "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_purecap.json" "$OUT" nounion
+SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$entry_groups "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_hybrid.json" "$OUT/hybrid" nounion
 if [ "$UPDATE_MANIFEST" -eq 0 ] && [ -d "$HERE/generated" ]; then
   cp -p "$HERE/generated"/* "$STAGE/"
 fi
@@ -88,7 +91,7 @@ for f in "$SAIL_PREFIX"/share/sail/lib/sv/*.sv; do
     cat "$f"
   } > "$STAGE/$n"
 done
-for g in $GROUPS; do
+for g in $entry_groups; do
   "$HERE/fix_sailref.sh" "$OUT/nounion/rvy_ref_$g.sv" "$OUT/$g.sv"
   python3 -I "$HERE/fix_globals.py" "$OUT/$g.sv" "$OUT/$g.fixed.sv"
   python3 -I "$HERE/prune_sailref.py" "$OUT/$g.fixed.sv" "$OUT/$g.pruned.sv" \
@@ -113,15 +116,9 @@ for g in $GROUPS; do
     cat "$OUT/$g.merged.sv"
   } > "$STAGE/rvy_ref_$g.sv"
 done
-for req in sail_memory.sv sail_modules.sv; do
+for req in $required_outputs; do
   if [ ! -f "$STAGE/$req" ]; then
     echo "make_sailref: missing staged output $req" >&2
-    exit 1
-  fi
-done
-for g in $GROUPS; do
-  if [ ! -f "$STAGE/rvy_ref_$g.sv" ]; then
-    echo "make_sailref: missing staged output rvy_ref_$g.sv" >&2
     exit 1
   fi
 done

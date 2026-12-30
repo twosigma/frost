@@ -198,6 +198,20 @@ hyb = "1" if "hybrid" in cfg else "0"
         for v in data["model_sources"].values()
     )
     assert re.fullmatch(r"[0-9a-f]{64}", data["model_sources_sha256"])
+    expected_files = [
+        "rvy_ref_g1.sv",
+        "rvy_ref_g3a.sv",
+        "rvy_ref_g4.sv",
+        "rvy_ref_g5.sv",
+        "rvy_ref_g6.sv",
+        "sail_memory.sv",
+        "sail_modules.sv",
+    ]
+    assert sorted(data["generated"]) == expected_files
+    assert (
+        sorted(p.name for p in (sailref_copy / "generated").iterdir() if p.is_file())
+        == expected_files
+    )
     assert mod.verify_offline(sailref_copy, manifest_path) == []
     assert (
         mod.verify_inputs(
@@ -243,14 +257,60 @@ def test_make_sailref_fails_when_library_file_missing(tmp_path: Path) -> None:
     assert (sailref_copy / "generated/sail_memory.sv").read_bytes() == old_mem
 
 
-def test_verify_offline_reports_unset_model_source_digests() -> None:
+def test_verify_refuses_manifest_missing_one_group(tmp_path: Path) -> None:
+    """A manifest and directory missing one group fail verify-offline and verify-inputs."""
+    sailref_copy, model_dir, _, _ = _make_stub_env(tmp_path)
+    mod = load_check_sailref()
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    (sailref_copy / "generated/rvy_ref_g6.sv").unlink()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    data["generated"].pop("rvy_ref_g6.sv")
+    data["generated_sha256"] = mod.combined_sha256(data["generated"])
+    manifest_path.write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    off_errors = mod.verify_offline(sailref_copy, manifest_path)
+    assert any("rvy_ref_g6.sv" in err for err in off_errors), off_errors
+    in_errors = mod.verify_inputs(
+        sailref_copy,
+        manifest_path,
+        model_dir,
+        [
+            sailref_copy / "rv64_rvy_purecap.json",
+            sailref_copy / "rv64_rvy_hybrid.json",
+        ],
+    )
+    assert any("rvy_ref_g6.sv" in err for err in in_errors), in_errors
+
+
+def test_verify_offline_reports_unset_model_source_digests(tmp_path: Path) -> None:
     """CLI verify-offline exits 0 and names every unset model source digest."""
+    sailref_copy = tmp_path / "sailref"
+    shutil.copytree(SAILREF, sailref_copy)
+    mod = load_check_sailref()
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    clause_hash = mod.parse_entry_header(sailref_copy / "rvy_entry.sail")[1][
+        f"model/{mod.CLAUSE_SOURCE}"
+    ]
+    data["model_sources"] = {
+        rel: (clause_hash if rel == mod.CLAUSE_SOURCE else None)
+        for rel in sorted(set(mod.parse_gen_srcs(sailref_copy)) | {mod.CLAUSE_SOURCE})
+    }
+    data["model_sources_sha256"] = None
+    manifest_path.write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     res = subprocess.run(
         [
             "python3",
             "-I",
             str(SAILREF / "check_sailref.py"),
             "verify-offline",
+            "--sailref-dir",
+            str(sailref_copy),
+            "--manifest",
+            str(manifest_path),
         ],
         capture_output=True,
         text=True,
