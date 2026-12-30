@@ -13105,6 +13105,28 @@ def rvy_directed_ruled_console(
     return f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
 
 
+def _strip_accepted_transcript(output: str, expected: list[str]) -> str:
+    """Remove exact occurrences of an accepted console transcript, keeping any tail."""
+    lines = output.splitlines(keepends=True)
+    kept: list[str] = []
+    span = len(expected)
+    i = 0
+    while i < len(lines):
+        if (
+            i + span <= len(lines)
+            and all(lines[i + k].rstrip("\r\n") == expected[k] for k in range(span - 1))
+            and lines[i + span - 1].startswith(expected[-1])
+        ):
+            tail = lines[i + span - 1][len(expected[-1]) :]
+            if tail:
+                kept.append(tail)
+            i += span
+            continue
+        kept.append(lines[i])
+        i += 1
+    return "".join(kept)
+
+
 def rvy_directed_expected_console(
     profile: str, source: str, *, suite_root: Path | None = None
 ) -> str:
@@ -14661,6 +14683,15 @@ class CocotbRunner:
         # Verilator arguments like -GMEM_RESPONSE_ERRORS=1 are ordinary text.
         output = f"{simulation_result.stdout or ''}\n{simulation_result.stderr or ''}"
         output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        if self.app_name == "rvy_directed":
+            expected_path = self._resolve_rvy_directed_console(
+                self._effective_rvy_profile(), announce=False
+            )
+            if expected_path is not None:
+                ref_file = self.repository_root_directory / expected_path
+                output = _strip_accepted_transcript(
+                    output, ref_file.read_text(encoding="utf-8").splitlines()
+                )
         diagnostic = re.search(
             r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"
             r"AssertionError\b|Test Failed:|\*\* TEST FAILED \*\*|FAIL:|FAILED\b|failed:)",

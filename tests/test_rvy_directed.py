@@ -415,6 +415,36 @@ def test_runner_validates_reference_and_drops_it_for_custom_flags(
         _VR.validate_record(suite_flags, "purecap", "tests/purecap/capmem.S")
 
 
+def test_captured_check_for_failures_ignores_only_accepted_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expected FAIL lines in capatomic_lowram pass; any FAIL outside still fails."""
+    import subprocess
+
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_capatomic_lowram")
+    ruled = (SUITE / "expected/ruled/capatomic_lowram.console").read_text(
+        encoding="utf-8"
+    )
+    boot1 = ruled.rstrip("\n") + " 1000.00ns INFO     test    Run 1 PASSED: ok\n"
+    boot2 = ruled.rstrip("\n") + " 2000.00ns INFO     test    Run 2 PASSED: ok\n"
+    good = subprocess.CompletedProcess([], 0, stdout=boot1 + boot2, stderr="")
+    assert runner.check_for_failures(good) is False
+
+    extra_fail = subprocess.CompletedProcess(
+        [], 0, stdout=boot1 + boot2 + "  FAIL: unexpected\n", stderr=""
+    )
+    assert runner.check_for_failures(extra_fail) is True
+
+    bad_boot2 = boot2.replace(
+        "PASS: ly in low RAM: value", "FAIL: ly in low RAM: value"
+    )
+    corrupt = subprocess.CompletedProcess([], 0, stdout=boot1 + bad_boot2, stderr="")
+    assert runner.check_for_failures(corrupt) is True
+
+
 @pytest.mark.parametrize(
     ("program_profile", "args", "valid"),
     [
