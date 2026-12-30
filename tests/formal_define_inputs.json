@@ -2459,6 +2459,8 @@
   "rvy_tag_table_pma:bmc_rvy_ext_1g": ["design 0 before read 1: verilog_defines -DFROST_RVY=1", "design 0 before read 1: verilog_defines -DFROST_RVY_EXTERNAL_TAGS=1", "design 0 read 1: read -formal -sv riscv_pkg.sv", "design 0 read 2: read -sv -DSYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv", "design 0 read 3: read -formal -sv rvy_tag_table_pma.sv"],
   "rvy_tag_table_pma:bmc_rvy_table_1g": ["design 0 before read 1: verilog_defines -DFROST_RVY=1", "design 0 before read 1: verilog_defines -DRVY_TAG_TABLE_EXPECTED", "design 0 read 1: read -formal -sv riscv_pkg.sv", "design 0 read 2: read -sv -DSYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv", "design 0 read 3: read -formal -sv rvy_tag_table_pma.sv"],
   "rvy_tag_table_pma:bmc_rvy_table_2g": ["design 0 before read 1: verilog_defines -DFROST_RVY=1", "design 0 before read 1: verilog_defines -DRVY_TAG_TABLE_EXPECTED", "design 0 before read 1: verilog_defines -DFROST_DDR_CAPACITY_LOG2_BYTES=31", "design 0 read 1: read -formal -sv riscv_pkg.sv", "design 0 read 2: read -sv -DSYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv", "design 0 read 3: read -formal -sv rvy_tag_table_pma.sv"],
+  "rvy_trap_entry:hybrid_prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DTRAP_ENTRY_ENABLE_LOCAL_PROOF riscv_pkg.sv trap_unit.sv"],
+  "rvy_trap_entry:prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DTRAP_ENTRY_ENABLE_LOCAL_PROOF riscv_pkg.sv trap_unit.sv"],
   "sc_head_query:bmc": ["design 0 read 2: read -formal -sv -DSC_HEAD_QUERY_LOCAL_PROOF sc_pending_unit.sv"],
   "sdp_dist_ram:cover": [],
   "sdp_dist_ram:prove": [],

@@ -782,7 +782,14 @@ module trap_unit #(
   assign o_trap_enter_d = trap_taken_prev ? enter_d_on_exception : trap_enter_d_raw;
   assign o_assist_start = trap_taken_prev ? assist_on_exception : assist_start_raw;
   assign o_dbg_go_taken = take_trap_d && i_debug_mode;
+`ifdef FROST_RVY
+  // Debug Mode masks both architectural interrupt classes, including
+  // their retries. Only a debug request can supersede a park exception.
+  // Keep the live interrupt arbitration out of the PCC selection.
+  assign o_dbg_park_entry = base_take_gate && exception_in_debug && !d_int_take_ready;
+`else
   assign o_dbg_park_entry = exception_take && exception_in_debug;
+`endif
   assign o_dbg_park_exception = o_dbg_park_entry && !exception_ebreak_q;
   // dcsr.cause: haltreq beats step (spec priority); an ebreak entry is 1.
   assign o_dbg_cause = d_int_take_ready ? (i_dbg_haltreq ? riscv_pkg::DcsrCauseHaltreq :
@@ -978,6 +985,9 @@ module trap_unit #(
                                              (!d_int_take_ready && !m_int_take_ready &&
                                               !s_int_take_ready && exception_enters_d))));
     p_assist_start_plain : assert (o_assist_start == (exception_take && exception_assist));
+`ifdef FROST_RVY
+    p_debug_park_plain : assert (o_dbg_park_entry == (exception_take && exception_in_debug));
+`endif
   end
 
   // The exception's trap value applies the pointer-masking transform after

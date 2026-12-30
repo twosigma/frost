@@ -4245,6 +4245,12 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(
+        "rvy_trap_entry.sby",
+        "RVY debug park agrees with the full trap arbiter in every state. "
+        "Checks both capability modes and all entry enables without assumptions",
+        tasks=("prove", "hybrid_prove"),
+    ),
+    FormalTarget(
         "rvy_pcc.sby",
         "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
         "JALR install, each install writes what the Sail writes, the head's JALR side "
