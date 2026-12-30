@@ -178,10 +178,12 @@ staged load's age at its winning masks, in three-entry groups. The winning
 masks are preserved at each group's inputs. Each group uses one LUT6 when
 primitives are enabled. The ROB-head entry's age is compared directly from its
 tag, since at most one entry matches the head. The selector passes each drain
-case's groups and head-candidate flags to the LQ, which forms replacement: the
-pending, gate, drain and address-update selects arrive before the groups, so
-each case's select meets its groups in one kept term, and the four terms and
-the head term meet in one more before the final capture LUTs. Both cases use
+case's groups and head-candidate flags to the LQ. Normally each case's
+enable meets its groups in one kept term and the four terms and the head
+term meet in the next. With RVY the authority check can hold an address
+update. The queue prepares both outcomes of the head and scan choice for
+each drain state, leaving the address update to select the final result.
+Both forms use
 the same ROB-head-relative age order and ROB-head priority. Each entry has a
 precedence mask derived from pairwise comparisons of `lq_entry_age_q`, broken
 by physical index. An eligible entry wins when none of its predecessors is

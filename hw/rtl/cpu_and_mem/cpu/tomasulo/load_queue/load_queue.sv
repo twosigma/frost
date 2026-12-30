@@ -2887,14 +2887,41 @@ module load_queue #(
       (i_addr_update.valid ? replace_with_update : replace_without_update);
   wire coherent_stage_replace;
   // Replacement takes the head age when a head entry is a candidate and the
-  // scan winner's age groups otherwise, for the drain state and address-update
-  // case that hold. Those selects are early and the age groups late, so each
-  // case's enable is formed first and meets its groups in one kept term, and
-  // the four terms and the head term meet in one more: the groups pass two
-  // gates before the final take instead of four.
+  // scan winner's age groups otherwise. Each drain state has a choice
+  // with the new address and one without it. Keep the age groups within
+  // two gates of the capture decision in the eight-entry queue.
   if (1'b1) begin : gen_coherent_replace_gate
     (* keep = "true" *) wire replace_allowed;
     assign replace_allowed = sq_check_pending && sq_check_gate_early;
+`ifdef FROST_RVY
+    // The authority check can hold the address update. Choose head or
+    // scan for each case first, so the update selects only the final
+    // result. Three groups, the head test, head age and drain state fit
+    // in one LUT per case.
+    (* keep = "true" *) wire [1:0] with_update, without_update;
+    for (genvar drained = 0; drained < 2; drained++) begin : gen_drained
+      assign with_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+          (coherent_head_found[drained] ? staged_younger_than_head :
+           |coherent_merged_older[drained]);
+      assign without_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+          (coherent_head_stored_found[drained] ? staged_younger_than_head :
+           |coherent_stored_older[drained]);
+    end
+    (* keep = "true" *) wire stage_replace;
+    assign stage_replace = replace_allowed &&
+        (i_addr_update.valid ? (|with_update) : (|without_update));
+`ifdef COHERENT_LQ_PARKED_PROOF
+    // Compare against the selector's choice for the live drain state.
+    wire head = i_addr_update.valid ? coherent_head_found[i_sq_committed_empty] :
+        coherent_head_stored_found[i_sq_committed_empty];
+    wire older = i_addr_update.valid ? |coherent_merged_older[i_sq_committed_empty] :
+        |coherent_stored_older[i_sq_committed_empty];
+    always_comb
+      p_parked_fault_replace_exact :
+      assert (stage_replace == (sq_check_pending && sq_check_gate_early &&
+          (head ? staged_younger_than_head : older)));
+`endif
+`else
     (* keep = "true" *) wire [1:0] scan_with_en, scan_without_en;
     (* keep = "true" *) wire [1:0] scan_with_term, scan_without_term;
     (* keep = "true" *) wire head_term;
@@ -2914,6 +2941,7 @@ module load_queue #(
     (* keep = "true" *) wire stage_replace;
     assign stage_replace =
         (|scan_with_term) || (|scan_without_term) || head_term;
+`endif
     assign coherent_stage_replace = stage_replace;
   end
   wire [3:0] coherent_pending = {sq_check_pending_copy, sq_check_pending};
