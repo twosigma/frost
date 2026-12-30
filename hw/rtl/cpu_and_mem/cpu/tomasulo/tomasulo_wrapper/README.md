@@ -419,6 +419,11 @@ cannot publish data, forward, complete or commit. A load cannot launch.
 A refusal parks a fault in the load queue or takes the store fault path.
 It takes precedence over alignment, page and physical access faults.
 
+A capability-width load or store always uses S1 under translation.
+The physical region check uses S2's resolved page directly. When a
+clean translation reaches a region that cannot hold the access, the
+fault reports the original virtual address from the same S2 packet.
+
 ## Store-conditional resolution
 
 MEM_RS issues an SC like a store: its address and data go to the SQ. The SC

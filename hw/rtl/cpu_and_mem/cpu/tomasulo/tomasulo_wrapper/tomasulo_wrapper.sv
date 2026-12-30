@@ -2151,7 +2151,7 @@ module tomasulo_wrapper #(
   // physical address is outside pma_cap_ok: an access fault at its virtual
   // address (dmmu_out_va).
   logic dmmu_out_cap_pma_fault;
-  logic [riscv_pkg::XLEN-1:0] dmmu_out_va;
+  logic [riscv_pkg::XLEN-1:0] dmmu_out_va, dmmu_out_cap_pa;
   // RVY: the CHERI page-table cause of the op leaving S2 (the MMU part's
   // o_iss_out_y_fault: 1 store/AMO page fault, cause 36; 2 load capability
   // fault, cause 35), and its request to clear a loaded tag.
@@ -5741,6 +5741,8 @@ module tomasulo_wrapper #(
       .i_iss_range_pending(mem_range_pending),
       .i_range_denied(mem_range_denied),
       .o_iss_out_range_denied(dmmu_out_range_denied),
+      .o_iss_out_y_va(dmmu_out_va),
+      .o_iss_out_y_pa(dmmu_out_cap_pa),
 `endif
       .o_iss_out_cheri(dmmu_out_cheri),
       // RVY: the page-table rules for capability loads and stores
@@ -6080,22 +6082,19 @@ module tomasulo_wrapper #(
     // capability atomic; a provisional capability alignment fault, which
     // a later bounds refusal overrides; the load rules; an SY's, SC.Y's or
     // AMOSWAP.Y's high dword and stored tag (the MMU's store-data sideband is
-    // XLEN wide); and the virtual address, for a capability access that
-    // resolves to a physical address it may not use. Every op issues from
-    // MEM_RS before it leaves the MMU, and a ROB tag is reused only after its
-    // instruction has left the ROB.
+    // XLEN wide). S2 holds the virtual address for a physical access
+    // fault. Every op issues from MEM_RS before it leaves the MMU, and a
+    // ROB tag is reused only after its instruction has left the ROB.
     typedef struct packed {
-      logic                       is_cap;
-      logic                       is_cap_atomic;
-      logic                       cap_fault;
-      riscv_pkg::yauth_t          yauth;
-      logic [riscv_pkg::XLEN:0]   store_hi_tag;
-      logic [riscv_pkg::XLEN-1:0] va;
+      logic                     is_cap;
+      logic                     is_cap_atomic;
+      logic                     cap_fault;
+      riscv_pkg::yauth_t        yauth;
+      logic [riscv_pkg::XLEN:0] store_hi_tag;
     } mem_iss_y_t;
     mem_iss_y_t mem_iss_y, dmmu_out_y;
     assign mem_iss_y = {
-      mem_iss_is_cap, mem_iss_is_cap_atomic, mem_iss_cap_fault, mem_iss_yauth,
-      mem_iss_store_hi_tag, lq_effective_addr
+      mem_iss_is_cap, mem_iss_is_cap_atomic, mem_iss_cap_fault, mem_iss_yauth, mem_iss_store_hi_tag
     };
     logic mem_iss_fire;
     assign mem_iss_fire = lq_addr_update.valid ||
@@ -6118,7 +6117,6 @@ module tomasulo_wrapper #(
     assign dmmu_out_cap_fault = 1'b0;
 `endif
     assign dmmu_out_store_hi_tag = dmmu_out_y.store_hi_tag;
-    assign dmmu_out_va = dmmu_out_y.va;
     // The page may clear the tag an LY, LR.Y or AMOSWAP.Y loads (the MMU
     // part's o_iss_out_y_load_clear): the load then behaves as without C.
     // Only the load rules change: the tag an AMOSWAP.Y stores was fixed at
@@ -6149,7 +6147,7 @@ module tomasulo_wrapper #(
     endfunction
     assign dmmu_out_cap_pma_fault = dmmu_out_is_cap &&
         (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-        cap_region_denied(dmmu_out_addr, dmmu_out_y.is_cap_atomic, LOW_RAM_CAPS);
+        cap_region_denied(dmmu_out_cap_pa, dmmu_out_y.is_cap_atomic, LOW_RAM_CAPS);
 `ifndef SYNTHESIS
 `ifndef FORMAL
     always_ff @(posedge i_clk) begin
@@ -6252,6 +6250,7 @@ module tomasulo_wrapper #(
     assign dmmu_out_cap_pma_fault = 1'b0;
     assign dmmu_out_store_hi_tag = '0;
     assign dmmu_out_va = '0;
+    assign dmmu_out_cap_pa = '0;
     assign dmmu_out_yauth = '0;
     assign mem_iss_y_cap = 1'b0;
     assign mem_iss_y_store_tag = 1'b0;

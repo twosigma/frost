@@ -116,6 +116,10 @@ module dmmu (
     input logic i_iss_range_pending = 1'b0,
     input logic i_range_denied = 1'b0,
     output logic o_iss_out_range_denied,
+    // Capability-width operations always resolve through S1. Keep both
+    // S2 addresses available for the physical region check and its trap.
+    output logic [riscv_pkg::XLEN-1:0] o_iss_out_y_va,
+    output logic [riscv_pkg::XLEN-1:0] o_iss_out_y_pa,
 `endif
     // RVY, from the memory part: the access is capability-width; it is a
     // store-class access whose stored capability tag is set; it is a
@@ -1423,6 +1427,12 @@ module dmmu (
   assign o_iss_out_sq_capture_valid = s2_valid_q && s2_needs_sq_q;
   assign o_iss_out_rob_tag = s2_tag_q;
   assign o_iss_out_addr = s2_pa_q ? riscv_pkg::XLEN'({s2_ppn_q, s2_va_q[11:0]}) : s2_va_q;
+`ifdef FROST_RVY
+  // The resolved page is meaningful here only on a clean capability
+  // translation. Its path does not include the issue bypass's page mux.
+  assign o_iss_out_y_va = s2_va_q;
+  assign o_iss_out_y_pa = riscv_pkg::XLEN'({s2_resolve_ppn_q, s2_va_q[11:0]});
+`endif
   assign o_iss_out_is_mmio = s2_is_mmio_q;
   assign o_iss_out_pbmt_io = |(s2_ppn_select_q & s2_pbmt_io_q);
   assign o_iss_out_fault = s2_fault_q;
@@ -2305,6 +2315,13 @@ module dmmu (
       end
       if (f_capture_past_valid && s2_valid_q) begin
         p_rvy_bypass_not_cap : assert (!f_bypass_expected_q || !f_capture_y_q.cap);
+        if (f_capture_y_q.cap) begin
+          p_rvy_region_va : assert (o_iss_out_y_va == f_capture_op_q.va);
+          if (o_iss_out_fault == riscv_pkg::DFAULT_NONE)
+            p_rvy_region_pa : assert (o_iss_out_y_pa == o_iss_out_addr);
+          c_rvy_different_page :
+          cover (o_iss_out_fault == riscv_pkg::DFAULT_NONE && o_iss_out_y_pa != o_iss_out_y_va);
+        end
         if (o_iss_out_y_fault != riscv_pkg::YPTE_FAULT_NONE) begin
           p_rvy_cause_packet :
           assert (f_capture_y_q.cap && o_iss_out_fault == riscv_pkg::DFAULT_PAGE &&

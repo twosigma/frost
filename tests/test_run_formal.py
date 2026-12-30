@@ -4259,7 +4259,8 @@ FORMAL_TARGETS = [
         "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
         "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
         "the tag clear) follow the translation order through misalignment, and "
-        "clean capability translations resolve to Normal memory",
+        "clean capability translations resolve to Normal memory. The two addresses "
+        "for the physical region check belong to the same operation",
         tasks=(
             "ptw_bmc",
             "ptw_cover",
