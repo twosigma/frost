@@ -3738,7 +3738,38 @@ def _debug_stage(
     )
 
 
-def finish_line(serial_fd: int, serial_buf: str, grace_s: float) -> str:
+class LinuxFailureScanner:
+    """Track failure markers split across reads of one Linux console."""
+
+    def __init__(self) -> None:
+        """Start with no pending line and no detected marker."""
+        self._pending = ""
+        self.matched = False
+
+    def reset(self) -> None:
+        """Clear pending text and match state when a new Linux boot starts."""
+        self._pending = ""
+        self.matched = False
+
+    def feed(self, chunk: str) -> bool:
+        """Search ``chunk`` joined to the unfinished line after escape removal."""
+        raw = self._pending + chunk
+        cleaned = console_text(raw)
+        if any(marker in cleaned for marker in LINUX_FAILURE_MARKERS):
+            self.matched = True
+        self._pending = raw.rpartition("\n")[2]
+        return self.matched
+
+
+_linux_console_scanner = LinuxFailureScanner()
+
+
+LINUX_FAILURE_NOTE = "Linux failure while running CoreMark"
+
+
+def finish_line(
+    serial_fd: int, serial_buf: str, grace_s: float, *, scan: bool = False
+) -> str:
     """Read the rest of the buffer's last line, for ``grace_s`` at most.
 
     Return the text read (echoed like the rest of the capture).
@@ -3754,13 +3785,15 @@ def finish_line(serial_fd: int, serial_buf: str, grace_s: float) -> str:
         data = read_available(serial_fd)
         if data:
             chunk = data.decode("utf-8", errors="replace")
+            if scan:
+                _linux_console_scanner.feed(chunk)
             text += chunk
             sys.stdout.write(chunk)
             sys.stdout.flush()
     return text
 
 
-def read_for_duration(serial_fd: int, duration_s: float) -> str:
+def read_for_duration(serial_fd: int, duration_s: float, *, scan: bool = False) -> str:
     """Keep reading and echoing UART output for ``duration_s`` seconds.
 
     Return every chunk read during the window so callers can record and judge it.
@@ -3779,6 +3812,8 @@ def read_for_duration(serial_fd: int, duration_s: float) -> str:
                 time.sleep(min(remaining, 0.05))
             continue
         chunk = data.decode("utf-8", errors="replace")
+        if scan:
+            _linux_console_scanner.feed(chunk)
         text += chunk
         sys.stdout.write(chunk)
         sys.stdout.flush()
@@ -3835,6 +3870,9 @@ def run_uart_stage(
     ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
     """
+    scanner = _linux_console_scanner if stage.app == LINUX_STAGE else None
+    if scanner is not None:
+        scanner.reset()
     drain(serial_fd)
     cmd = [
         "./fpga/load_software/load_software.py",
@@ -3892,6 +3930,8 @@ def run_uart_stage(
                 # Drop UART output from the previous image.
                 program_started = True
                 serial_buf = ""
+                if scanner is not None:
+                    scanner.reset()
 
     while time.monotonic() < deadline:
         rlist: list[Any] = [serial_fd]
@@ -3903,6 +3943,8 @@ def run_uart_stage(
                 data = read_available(serial_fd)
                 if data:
                     text = data.decode("utf-8", errors="replace")
+                    if scanner is not None and program_started:
+                        scanner.feed(text)
                     serial_buf += text
                     if program_started and timer is not None:
                         timer.observe(serial_buf)
@@ -3941,12 +3983,19 @@ def run_uart_stage(
         if (
             loader_done
             and program_started
-            and (success_ready() or stage.failure_done(serial_buf))
+            and (
+                success_ready()
+                or stage.failure_done(serial_buf)
+                or (scanner is not None and scanner.matched)
+            )
         ):
             if not success_ready():
                 if stage.failure_line_grace_s:
                     serial_buf += finish_line(
-                        serial_fd, serial_buf, stage.failure_line_grace_s
+                        serial_fd,
+                        serial_buf,
+                        stage.failure_line_grace_s,
+                        scan=scanner is not None,
                     )
                 post_wait_s = (
                     stage.failure_post_wait_s(serial_buf)
@@ -3959,7 +4008,9 @@ def run_uart_stage(
                         f"{post_wait_s:.0f}s before ending stage",
                         flush=True,
                     )
-                    post_failure_output = read_for_duration(serial_fd, post_wait_s)
+                    post_failure_output = read_for_duration(
+                        serial_fd, post_wait_s, scan=scanner is not None
+                    )
                     serial_buf += post_failure_output
             break
 
@@ -3975,6 +4026,9 @@ def run_uart_stage(
     elif not program_started:
         status = "LOAD_FAIL"
         note = f"load_software.py exited without {LOAD_COMPLETE_SENTINEL}"
+    elif scanner is not None and scanner.matched and not stage.failure_done(serial_buf):
+        status = "FAIL"
+        note = "Linux failure marker on console"
     elif success_ready() or stage.failure_done(serial_buf):
         ok, note = stage.judge(serial_buf)
         status = "PASS" if ok else "FAIL"
@@ -4037,8 +4091,8 @@ def _linux_coremark_report(
         chunk = read_available(fd).decode(errors="replace")
         print(chunk, end="", flush=True)
         output += chunk
-        if any(marker in output for marker in LINUX_FAILURE_MARKERS):
-            raise ValueError("Linux failure while running CoreMark")
+        if _linux_console_scanner.feed(chunk):
+            raise ValueError(LINUX_FAILURE_NOTE)
         text = console_text(output).replace("\r", "")
         timer.observe(text)
         end = re.search(rf"^{tag} exit=(\d+)\n", text, re.M)
@@ -4127,6 +4181,8 @@ def run_coremark_variant(
     start = time.monotonic()
     status = "PASS"
     notes = []
+    timed_out = False
+    env_error: str | None = None
     if tolerance is None:
         tolerance = (
             DEFAULT_SCORE_TOLERANCE_PCT
@@ -4135,6 +4191,7 @@ def run_coremark_variant(
         )
     for dataset in CRCS:
         print(f"\nCoreMark {variant} {dataset}", flush=True)
+        ran_report = False
         try:
             if variant.startswith("linux-"):
                 if not isinstance(linux, LinuxCoreMark):
@@ -4142,10 +4199,12 @@ def run_coremark_variant(
                 iterations = coremark_iterations(
                     record.board, round(record.cpu_mhz * 1e6)
                 )
+                ran_report = True
                 report = _linux_coremark_report(fd, linux, dataset, timeout, iterations)
                 hashes = {"elf": linux.sha256}
                 options = linux.port_flags
             else:
+                ran_report = True
                 report = _bare_coremark_report(
                     repo,
                     fd,
@@ -4166,8 +4225,12 @@ def run_coremark_variant(
                 status = "FAIL"
                 note = "regression: " + note
         except TimeoutError as error:
-            status = "TIMEOUT"
-            notes.append(f"{dataset} {error}")
+            timed_out = True
+            if status == "PASS":
+                status = "TIMEOUT"
+                notes.append(f"{dataset} {error}")
+            else:
+                notes.append(f"{dataset} TIMEOUT: {error}")
             break
         except (
             OSError,
@@ -4176,19 +4239,33 @@ def run_coremark_variant(
             LinuxEnvironmentError,
             subprocess.SubprocessError,
         ) as error:
-            status = (
-                ENV_FAIL_STATUS if isinstance(error, LinuxEnvironmentError) else "FAIL"
-            )
-            note = str(error)
+            is_env = isinstance(error, LinuxEnvironmentError)
+            if ran_report and (is_env or error.args == (LINUX_FAILURE_NOTE,)):
+                env_error = str(error)
+            if not is_env:
+                status = "FAIL"
+                note = str(error)
+            elif status == "PASS":
+                status = ENV_FAIL_STATUS
+                note = str(error)
+            else:
+                note = f"{ENV_FAIL_STATUS}: {error}"
         notes.append(f"{dataset} {note}")
-        if status != "PASS" and (not keep_going or status == ENV_FAIL_STATUS):
+        if status != "PASS" and (
+            not keep_going or status == ENV_FAIL_STATUS or env_error is not None
+        ):
             break
-    return {
+    result: dict[str, Any] = {
         "stage": f"coremark-{variant}",
         "status": status,
         "elapsed": time.monotonic() - start,
         "note": "; ".join(notes),
     }
+    if timed_out:
+        result["timed_out"] = True
+    if env_error is not None:
+        result["env_error"] = env_error
+    return result
 
 
 def run_sweep_stage(
@@ -4995,9 +5072,13 @@ def _main() -> int:
                         args.score_tolerance,
                         args.keep_going,
                     )
-                    if result["status"] == "TIMEOUT" and variant.startswith("linux-"):
-                        linux_ready = False
-                        linux_env_error = "Linux console timed out"
+                    if variant.startswith("linux-"):
+                        if result.get("timed_out"):
+                            linux_ready = False
+                            linux_env_error = "Linux console timed out"
+                        elif result.get("env_error") is not None:
+                            linux_ready = False
+                            linux_env_error = str(result["env_error"])
             elif stage_name == ECC_STAGE:
                 check_walk = index > 1 and selected[index - 2] == WALK_STAGE
                 result = run_ecc_stage(
@@ -5034,6 +5115,7 @@ def _main() -> int:
                     serial_fd = configure_serial(serial)
                 loader_env = None
                 if stage_name == LINUX_STAGE:
+                    _linux_console_scanner.reset()
                     assert linux_root is not None
                     isa_expect = args.linux_isa_expect
                     if isa_expect is None:
