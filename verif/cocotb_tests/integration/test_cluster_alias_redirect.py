@@ -49,8 +49,8 @@ from encoders.instruction_encode import (
 
 VALUE = 0x87654321ABCDEF71
 PRIME = 0xC0000080
-EARLY_DELAYS = [2, 4, 6, 8, 10, 12]
-LATE_DELAYS = [14, 16]
+EARLY_DELAYS = [2, 4, 6, 8, 10, 12, 14]
+LATE_DELAYS = [16]
 DELAYS = EARLY_DELAYS + LATE_DELAYS
 
 
