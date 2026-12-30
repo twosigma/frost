@@ -407,8 +407,8 @@ are the integer builds, the same as without RVY; capability code turns
 Capability Pointer Mode on. The vector unit checks each memory access against
 its authorising capability.
 
-On the VCU118, the RVY design does not yet close timing at the rated clocks, so
-it has default clocks of its own; the X3 keeps its default divider (1):
+The X3 defaults to CPU clock divider 1 with or without RVY. The VCU118 selects
+its default clock from the RVY and vector settings:
 
 | Board | Default (RVY hybrid) | `--no-rvy` |
 |---|---|---|

@@ -245,7 +245,7 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     # Every accepted sample means the same in pinned pytest (one direction).
     accepted_samples = [
         "tag_controller",
-        "TAG_CONTROLLER",
+        "test_formal[RVY_SAIL_REF_]",
         "(rvy and hybrid)",
         "( rvy and hybrid )",
         "test_formal[rvy_sail_ref_]",
@@ -299,6 +299,12 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
         "a:b",
         "a.b",
         "a-b",
+        "parametrize",
+        "not parametrize",
+        "pytestmark",
+        "formal",
+        "tests",
+        "test_formal",
     ]
     for expr in refused_samples:
         with pytest.raises(ValueError):

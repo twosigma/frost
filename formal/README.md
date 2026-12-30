@@ -2829,10 +2829,9 @@ The 25 formal tasks below use `aiger rIC3`, which the project container image
 does not install. They are listed once in `tests/ci_formal.py`
 (`RIC3_UNAVAILABLE_TASKS`) and kept in `LOCAL_FORMAL_TARGETS` or `local_tasks`
 in `tests/test_run_formal.py`, outside the required `test-formal` CI selection.
-Each affected shard logs its excluded tasks as not run on both fresh runs and
-reused hits (from `formal-queue.json` when the queue runs, and from
-`tests/ci_formal.py ric3-not-run` when results are reused without loading the
-image). Where `rIC3` is on `PATH`, run them explicitly by target:
+Each affected shard reports its excluded tasks on fresh runs and on complete
+reuse. The proof summary reads the filter with `tests/ci_formal.py ric3-not-run`
+in both cases. Where `rIC3` is on `PATH`, run them explicitly by target:
 
 ```bash
 python3 tests/test_run_formal.py --target frost_tag_controller_open

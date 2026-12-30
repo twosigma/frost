@@ -423,8 +423,9 @@ CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
 # build is rated at 200 MHz and takes VCU118_CPU_CLOCK_HZ_CHOICES. The vector
 # build's clock is VCU118_VECTOR_CLOCK_FREQ, the only one it has without RVY;
 # with RVY it takes VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES, some of them faster
-# (both lists are in vcu118_metadata.py). On the VCU118, the RVY design does
-# not close timing at the rated clocks, so its default clock is its own.
+# (both lists are in vcu118_metadata.py). The X3 defaults to CPU clock divider
+# 1 with or without RVY. The VCU118 selects its default clock from the RVY and
+# vector settings.
 # build.py exports a
 # clock other than the build's rated one as FROST_VCU118_CPU_CLK_HZ, which
 # build_step.tcl passes to synthesis as CPU_CLK_HZ and vcu118_ddr_bd.tcl gives
@@ -437,9 +438,9 @@ VCU118_CPU_CLOCK_ENV = "FROST_VCU118_CPU_CLK_HZ"
 def resolve_design_defaults(args: argparse.Namespace) -> None:
     """Fill the design options the command line leaves open.
 
-    The default design has RVY with Zyhybrid and the vector unit. On the
-    VCU118, the RVY design does not close timing at the rated clocks yet, so it
-    takes a slower clock by default. --no-rvy alone restores the design without
+    The default design has RVY with Zyhybrid and the vector unit. The X3
+    defaults to CPU clock divider 1 with or without RVY. The VCU118 selects its
+    default clock from the RVY and vector settings. --no-rvy alone restores the design without
     RVY and its defaults: the rated clock and, on the VCU118, no vector unit.
     """
     if args.rvy is None:
