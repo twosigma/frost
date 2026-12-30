@@ -20,7 +20,8 @@ smtbmc boolector
 # SYNTHESIS so that its own exactness checks are left out and a mutant must
 # be reported by these two. With RVY also check that the fault consumes
 # its staged entry exactly when permitted, including during a store drain.
-# Check replacement against head priority and scan age at the live drain state.
+# Check replacement against head priority and scan age at the live drain state,
+# and the store exclusion against the incoming fault and beat.
 rvy: verilog_defines -D FROST_RVY=1
 read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
 read -sv -D SYNTHESIS load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
@@ -35,7 +36,7 @@ prep -flatten -top load_queue
 # Keep the parked-fault checks and, with RVY, the exact release decisions.
 delete t:$check r:FLAVOR=assert %i n:*p_parked_fault* %d
 ~rvy: select -assert-count 2 t:$check r:FLAVOR=assert %i
-rvy: select -assert-count 8 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 9 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
