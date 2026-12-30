@@ -6621,7 +6621,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "RVY: the vector head's capability check of every form against a model: "
                 "refusal at the first, a middle and the last element, inactive elements, "
                 "whole segments and their first refused field, sector groups, prepared "
-                f"spans, translation and reuse, and ddc in Integer Pointer Mode, at VLEN {vlen}"
+                "spans, translation and reuse, tiles that end at the bound, cross a page, "
+                "resume at vstart or run as one span, and ddc in Integer Pointer Mode, "
+                f"at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
             include_in_pytest=False,
