@@ -2080,7 +2080,65 @@ module pd_stage #(
   // as a live one; any redirect it makes is discarded by the trap.
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_check
     logic cheri_1, cheri_1_q;
-    logic [1:0] sequential_q, target_q;
+    logic [1:0] target_q;
+    // The sequential PC arrives late from the parcel queue. Compare
+    // 16-bit pieces in parallel and finish the check at the PD output.
+    typedef struct packed {
+      logic [3:0] base_gt, base_lt;
+      logic [6:0] upper;
+      logic [3:0] borrow;
+      logic two, four, allowed, wraps, wrap_ok, low_va, high_va;
+    } parcel_cmp_t;
+
+    function automatic parcel_cmp_t parcel_cmp(input riscv_pkg::ypcc_chk_t c,
+                                               input logic [63:0] pc, input logic translated);
+      parcel_cmp_t p;
+      logic [16:0] difference;
+      logic [3:0] greater, less, borrow;
+      logic [7:0] pieces;
+      logic check_va;
+      p = '0;
+      // The most significant differing piece decides the base check.
+      for (int i = 0; i < 4; i++) begin
+        greater[i] = pc[i*16+:16] > c.base[i*16+:16];
+        less[i] = pc[i*16+:16] < c.base[i*16+:16];
+        difference = {1'b0, c.top[i*16+:16]} - {1'b0, pc[i*16+:16]};
+        borrow[i] = difference[16];
+        // The next piece owes only 0 or 1 for the borrow. Values
+        // above 1 compare alike, so two bits suffice for each piece.
+        pieces[i*2+:2] = {|difference[15:1], difference[0]};
+        if (i == 0) p.four = |difference[15:2];
+      end
+      p.two = pieces[1];
+      p.upper = {c.top[64], pieces[7:2]};
+      p.base_gt = greater;
+      p.base_lt = less;
+      p.borrow = borrow;
+      p.allowed = c.ok;
+      p.wraps = &pc[63:1];
+      p.wrap_ok = c.wrap_ok;
+      check_va = translated && !c.infinite;
+      p.low_va = !check_va || riscv_pkg::sv39_va_canonical(pc);
+      // At the carry into bit 38, pc+2 is canonical only for an
+      // incoming prefix of -2 or -1, including wrap to address zero.
+      p.high_va = !check_va || ((&pc[37:1]) ? (&pc[63:39]) : p.low_va);
+      parcel_cmp = p;
+    endfunction
+
+    function automatic logic [1:0] parcel_fault(input parcel_cmp_t p);
+      logic [6:0] correction;
+      logic lo_ok, hi_ok;
+      // top - pc is the concatenation of the piece differences minus
+      // each borrow in the next piece. Compare the upper pieces first.
+      // On equality the low piece alone decides room for 2 or 4 bytes.
+      correction = {p.borrow[3], 1'b0, p.borrow[2], 1'b0, p.borrow[1], 1'b0, p.borrow[0]};
+      lo_ok = p.allowed && p.low_va && (p.base_gt >= p.base_lt) &&
+          ({p.upper, p.two} > {correction, 1'b0});
+      hi_ok = p.high_va && (p.wraps ? p.wrap_ok : ({p.upper, p.four} > {correction, 1'b0}));
+      parcel_fault = {!lo_ok, !hi_ok};
+    endfunction
+
+    parcel_cmp_t sequential_q;
     assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
         riscv_pkg::ypcc_fetch_fault(
             i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
@@ -2090,16 +2148,16 @@ module pd_stage #(
         pd_sel_compressed
     );
     // IF carries a sequential PC even for the partner of a taken
-    // transfer. Check both possible addresses in parallel. The registered
-    // prediction selects the parcel faults just as it selects the partner
-    // PC. Size and IF fault priority come from that same held packet.
+    // transfer. Check the target in parallel with the pieces of the
+    // sequential comparison. The held packet selects the right faults
+    // and supplies the instruction size and IF fault priority.
     always_ff @(posedge i_clk) begin
       if (i_pipeline_ctrl.reset) cheri_1_q <= 1'b0;
       else if (!i_pipeline_ctrl.stall)
         cheri_1_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !i_from_if_to_pd.sel_nop &&
             cheri_1;
       if (!i_pipeline_ctrl.stall) begin
-        sequential_q <= riscv_pkg::ypcc_fetch_fault(
+        sequential_q <= parcel_cmp(
             i_rvy_pcc_chk, i_from_if_to_pd_2.program_counter, i_rvy_fetch_translation_active);
         target_q <= riscv_pkg::ypcc_fetch_fault(
             i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_target, i_rvy_fetch_translation_active);
@@ -2107,7 +2165,7 @@ module pd_stage #(
     end
     assign o_rvy_fetch_cheri = cheri_1_q;
     assign o_rvy_fetch_cheri_2 = !o_from_pd_to_id_2.inject_nop && riscv_pkg::ypcc_fetch_cheri(
-        o_from_pd_to_id.btb_predicted_taken ? target_q : sequential_q,
+        o_from_pd_to_id.btb_predicted_taken ? target_q : parcel_fault(sequential_q),
         o_from_pd_to_id_2.fetch_fault, o_from_pd_to_id_2.fetch_fault_hi,
         o_from_pd_to_id_2.is_compressed);
 
