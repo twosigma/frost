@@ -273,7 +273,7 @@ In a shared system the hart can change memory independently.
 | `platform_ext_dma_b_visibility` | At the real L2, B after the last Release for a four-beat write, immediate strobe-merged readback, and propagation of a final-line error |
 | `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure, synchronous reset cancellation and individual input perturbations with all five channels empty and full |
-| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
+| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, DMA copies and NIC rings crossing the upper limit, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and core reset after external read acceptance with one zero doubleword response |
 | `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and bounded read service under sustained writes |
 | `axi_checker` | Cold-start history, causal stalls on all five channels, leading W bursts, narrow lanes, 256 beats, queue turnover, interleaved IDs and exclusive pairing |
@@ -365,8 +365,11 @@ accelerator, to `dma_interconnect`.
   attaches an `axi_checker` to each external port.
 - Burst and coherence rules: FIXED, INCR and WRAP bursts follow AXI4 rules
   (see `axi_coherent_bridge` above). Legal bursts starting inside
-  `[CACHED_BASE, CACHED_BASE + CACHED_SIZE_BYTES)` execute coherently through
-  the L2 home, probing L1D without software cache maintenance. Out-of-range
+  `[CACHED_BASE, CACHED_BASE + DmaApertureBytes)` execute coherently through
+  the L2 home, probing L1D without software cache maintenance. The aperture
+  covers DDR up to the internal RVY tag table, or all DDR when there is
+  no table. Both NICs and the test engine check the entire transfer
+  against that limit before issuing a request. Out-of-range
   bursts return DECERR; illegal bursts (over-wide AxSIZE, invalid WRAP length
   or alignment, INCR crossing a 4 KiB boundary) return SLVERR.
 - Cache allocation hints: `AWCACHE[3] = 0` or `ARCACHE[2] = 0` marks a burst

@@ -2097,6 +2097,9 @@ AxilPorts
     localparam int unsigned DmaWriteDepth = 4;
 `endif
     localparam int unsigned DmaPorts = BaseDmaPorts + EXT_DMA_PORTS;
+    // Only the tag controller can use the reserved tail of physical DDR.
+    localparam longint unsigned DmaApertureBytes = riscv_pkg::RvyTagTable ?
+        riscv_pkg::PmaCachedLimit - riscv_pkg::DdrBase : CACHED_SIZE_BYTES;
     localparam int unsigned DmaAxiAddrBits = 64;
     localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
     localparam int unsigned DmaStrbBits = DmaAxiDataBits / 8;
@@ -2164,7 +2167,7 @@ AxilPorts
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L1LineBytes),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
         .RX_FIFO_DEPTH(NicRxFifoDepth),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -2373,7 +2376,7 @@ AxilPorts
         .LINE_BYTES(L1LineBytes),
         .ID_BITS(2),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
         .DMA_AXI_ID_BITS(DmaUpIdBits)
     ) dma_engine (
@@ -2466,7 +2469,7 @@ AxilPorts
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
           .LINE_BYTES(L1LineBytes),
           .APERTURE_BASE(64'(CACHED_BASE)),
-          .APERTURE_BYTES(CACHED_SIZE_BYTES),
+          .APERTURE_BYTES(DmaApertureBytes),
           .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
           .RX_FIFO_DEPTH(NicRxFifoDepth),
           .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -3145,7 +3148,7 @@ AxilPorts
         .WRITE_BURSTS(8),
         .READ_BURSTS(8),
         .REGION_BASE(64'(CACHED_BASE)),
-        .REGION_BYTES(CACHED_SIZE_BYTES)
+        .REGION_BYTES(DmaApertureBytes)
     ) dma_bridge (
         .i_clk(core_clk),
         .i_rst(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),

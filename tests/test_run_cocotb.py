@@ -10381,7 +10381,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         description=(
             "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention and "
-            "low BRAM exclusion, "
+            "low BRAM exclusion, DMA and NIC rejection at the DDR data limit, "
             "exported external MAC AXI4-Stream/ready-bit isolation, APLIC source 2 "
             "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top "
             "including full-width read cancellation after external acceptance"

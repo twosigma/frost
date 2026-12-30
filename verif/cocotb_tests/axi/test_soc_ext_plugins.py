@@ -23,7 +23,7 @@ from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer
 
-from config import RVY
+from config import RVY, pma_cached_limit
 
 DDR_BASE = 0x8000_0000
 DMA_BASE = 0x4002_0000
@@ -38,6 +38,7 @@ DMA_SRC = 0x08
 DMA_DST = 0x0C
 DMA_LEN = 0x10
 DMA_MODE = 0x14
+DMA_STATUS_ADDR = 0x1C
 
 NIC_ID = 0x000
 NIC_CTRL = 0x004
@@ -723,6 +724,64 @@ async def ext_dma_coherent_bursts(dut: Any) -> None:
             assert seen_bids[p] == list(port_ids[p]), (
                 f"port {p}: seen_bids={seen_bids[p]}, expected {list(port_ids[p])}"
             )
+    finally:
+        mem_task.cancel()
+
+
+@cocotb.test()
+async def dma_upper_limit(dut: Any) -> None:
+    """Reject a whole descriptor crossing the data limit, including its legal prefix."""
+    bus = SocCpuBus(dut)
+    await bus.init_and_reset()
+    dma = PackedExtDmaDriver(dut)
+    limit = pma_cached_limit(int(dut.CACHED_SIZE_BYTES.value).bit_length() - 1)
+    last = limit - 32
+    other = limit - 128
+    mem = CoherentLineMemory(dut, base=limit - 4096, size=4096)
+    mem_task = cocotb.start_soon(mem.run())
+    try:
+        pattern = bytes(range(32))
+        await dma.write_burst(0, 1, last, [pattern], [0xFFFF_FFFF])
+        await _start_internal_dma_copy(bus, last, other, 32)
+        await _wait_internal_dma_done(bus)
+        assert mem.read_bytes(other, 32) == pattern
+        mem.requests.clear()
+
+        # Both starts are legal. The second line of either the read or
+        # the write would reach the first reserved byte.
+        for src, dst in ((last, other), (other, last)):
+            await _start_internal_dma_copy(bus, src, dst, 64)
+            assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
+            await bus.write(DMA_BASE + DMA_ACK, 1)
+            assert not mem.requests
+
+        # Refuse a bad completion address before starting a legal fill.
+        await bus.write(DMA_BASE + DMA_LEN, 32)
+        await bus.write(DMA_BASE + DMA_MODE, 3)
+        await bus.write(DMA_BASE + DMA_STATUS_ADDR, limit)
+        await bus.write(DMA_BASE + DMA_CTRL, 1)
+        assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
+        assert not mem.requests
+
+        # An AXI burst cannot straddle this page boundary. The first burst
+        # on the other side must complete with DECERR on every beat.
+        await dma.write_burst(
+            0, 2, limit, [pattern] * 2, [0xFFFF_FFFF] * 2, expect_resp=3
+        )
+        assert await dma.read_burst(1, 3, limit, 2, expect_resp=3) == bytes(64)
+        assert not mem.requests
+        assert await dma.read_burst(1, 4, last, 1) == pattern
+
+        # Four 16-byte descriptors need two lines. A ring based on the
+        # last line cannot be enabled in either direction on either NIC.
+        dut.i_ext_mac_ready.value = MAC_READY_RX | MAC_READY_TX
+        for nic in (NIC_BASE, NIC_1G_BASE):
+            for base, size in ((NIC_RX_BASE, NIC_RX_SIZE), (NIC_TX_BASE, NIC_TX_SIZE)):
+                await bus.write(nic + base, last)
+                await bus.write(nic + size, 2)
+            await bus.write(nic + NIC_CTRL, 3)
+            assert (await bus.read(nic + NIC_STATUS)) & 0xC0 == 0xC0
+            assert (await bus.read(nic + NIC_CTRL)) & 3 == 0
     finally:
         mem_task.cancel()
 
