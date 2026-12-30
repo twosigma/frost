@@ -345,7 +345,7 @@ async def test_dma_admit_inval_release_same_line(dut: Any) -> None:
 @cocotb.test()
 async def test_dma_atomic_windows(dut: Any) -> None:
     """Hold an AMO write or successful SC open. Only a different line may enter."""
-    for kind in ("amo", "sc"):
+    for kind, commit_delay in (("amo", 0), ("sc", 0), ("sc", 6)):
         p = Peer(dut)
         await p.reset()
         if kind == "sc":
@@ -378,12 +378,16 @@ async def test_dma_atomic_windows(dut: Any) -> None:
             await p.step()
             dut.i_sc_reply.value = 0
             assert p.sc_results.pop() == (1, 0)
+            # An empty committed queue before the SC retires cannot
+            # release its line. Exercise both immediate and late commit.
+            await p.cycles(commit_delay)
+            assert p.admitted == {0: B} and not dut.o_admit_ready.value
             dut.i_sq_committed_empty.value = 0
             dut.i_sc_commit.value = 1
             await p.step()
             dut.i_sc_commit.value = 0
             await p.cycles(6)
-            assert p.admitted == {0: B}
+            assert p.admitted == {0: B} and not dut.o_admit_ready.value
             dut.i_sq_committed_empty.value = 1
         await p.wait(lambda: len(p.admitted) == 2)
         await p.release(0)

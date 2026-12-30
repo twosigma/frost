@@ -1741,8 +1741,10 @@ responses (seed 3731). The suffix selects the L2 line size in bytes.
 `cache_dma_peer` connects the DMA sequencer directly to the load queue,
 `lq_coherence_port` and `sc_pending_unit`. The bench drives dispatch, the
 probe responder and memory. `test_dma_atomic_windows` holds an older AMO
-or successful SC while a different line proceeds. Admission reserves the
-line before the probe. `test_dma_admit_inval_release_same_line` checks the
+or successful SC while a different line proceeds. For an SC it checks
+both immediate and delayed commit. An empty queue before commit cannot
+release the line. Admission waits for the committed store to drain,
+then reserves the line before the probe. `test_dma_admit_inval_release_same_line` checks the
 exact replay mask and cancellation of a matching LR before the DMA write
 can enter L2. `test_dma_late_reply` checks that a stale reply cannot refill
 L0 and that a new LR or AMO waits for release. This pairing exercises the
