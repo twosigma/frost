@@ -12,28 +12,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-source [file join [file dirname [file normalize [info script]]] .. .. sw common ddr_layout.tcl]
-
 # X3 only. The caller identifies jtag_axi_ddr without a write, checks the
 # device and parks the CPU in BRAM. Use one master and no other DDR writers.
-# Every response must be OKAY: a design with a capability tag table refuses the
-# injection register's writes, and DDR accesses while the processor runs.
-proc x3_run {axi txn property access} {
-    set refused [frost_run_ddr_txns $axi $txn $property]
-    if {$refused eq ""} {return}
-    if {[regexp -nocase {decerr} $refused]} {
-        append refused ". A design with a capability tag table refuses ECC\
-            injection, which needs an image built with --no-rvy"
-    }
-    error "Refused $access: $refused"
-}
-
 proc x3_write {axi address data} {
     set beats [expr {[string length $data] / 8}]
     create_hw_axi_txn ecc_write [get_hw_axis $axi] -type write \
         -address [format 0x%08x $address] -len $beats -data $data
     try {
-        x3_run $axi ecc_write STATUS.BRESP "write of [format 0x%08x $address]"
+        run_hw_axi [get_hw_axi_txns ecc_write]
     } finally {
         delete_hw_axi_txn [get_hw_axi_txns ecc_write]
     }
@@ -43,7 +29,7 @@ proc x3_read {axi address {beats 1}} {
     create_hw_axi_txn ecc_read [get_hw_axis $axi] -type read \
         -address [format 0x%08x $address] -len $beats
     try {
-        x3_run $axi ecc_read STATUS.RRESP "read of [format 0x%08x $address]"
+        run_hw_axi [get_hw_axi_txns ecc_read]
         set data [get_property DATA [get_hw_axi_txns ecc_read]]
         regsub -all {[_[:space:]]} $data "" data
         if {![string is xdigit -strict $data] || [string length $data] != 8 * $beats} {

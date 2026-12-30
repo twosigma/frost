@@ -56,7 +56,16 @@ proc run_ddr_write_batch {axi checked} {
     if {$checked} {
         set refused [frost_run_ddr_txns $axi ddrwr* STATUS.BRESP]
         if {$refused ne ""} {
-            error "DDR write refused: $refused"
+            # The master keeps only the last response: repeat the writes one
+            # by one to name the first that fails.
+            foreach txn [get_hw_axi_txns ddrwr*] {
+                set one [frost_run_ddr_txns $axi $txn STATUS.BRESP]
+                if {$one ne ""} {
+                    set refused "$one (transfer $txn)"
+                    break
+                }
+            }
+            error "DDR write refused: $refused. STATUS: [frost_axi_status $axi]"
         }
     } else {
         run_hw_axi [get_hw_axi_txns ddrwr*]

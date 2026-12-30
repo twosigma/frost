@@ -1943,11 +1943,13 @@ def main() -> None:
     recorded_clock: int | None = None
     # Whether the recorded design runs purecap code only; None when unknown.
     purecap_only: bool | None = None
+    # Whether the recorded design has capabilities; None when unknown.
+    recorded_rvy: bool | None = None
     image_switches: dict[str, str] = {}
 
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
-        nonlocal recorded_clock, purecap_only
+        nonlocal recorded_clock, purecap_only, recorded_rvy
         try:
             vcu118_meta = read_profile(target)
             if vcu118_meta is not None:
@@ -1960,6 +1962,7 @@ def main() -> None:
         if vcu118_meta is not None:
             recorded_clock = int(vcu118_meta["cpu_clock_hz"])
             recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            recorded_rvy = bool(vcu118_meta.get("rvy", False)) or recorded_hybrid
             purecap_only = bool(vcu118_meta.get("rvy", False)) and not recorded_hybrid
             if purecap_only:
                 error = purecap_only_app_error(
@@ -2388,7 +2391,9 @@ def main() -> None:
         "1" if BOARD_CONFIG[args.board]["has_ddr"] else "0",
         args.hw_server_url or "",
         args.board,
-        "1" if tag_table else "0",
+        # "" leaves the script with nothing to check: a plain image for a
+        # design recorded without capabilities loads as on any such design.
+        "1" if tag_table else "" if recorded_rvy is False else "0",
     ]
     subprocess.run(vivado_command, check=True)
 
