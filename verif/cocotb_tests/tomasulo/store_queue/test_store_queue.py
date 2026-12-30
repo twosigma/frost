@@ -3962,6 +3962,12 @@ if RVY:
             assert not fwd.match, f"offset {offset}"
         fwd = await probe(dut_if, granule + 16, 9, MEM_SIZE_DOUBLE, cap=True)
         assert not fwd.match
+        # Every high bit, including the PBMT alias bit, distinguishes
+        # granules. The alias exception is for cache management only.
+        for bit in range(4, 64):
+            other = granule ^ (1 << bit)
+            fwd = await probe(dut_if, other, 9, MEM_SIZE_DOUBLE, cap=True)
+            assert not fwd.match, f"address bit {bit} was ignored"
         # A newer scalar byte store into the high dword blocks the forward:
         # the capability load waits for memory, where the tag is cleared.
         await alloc_addr_data(

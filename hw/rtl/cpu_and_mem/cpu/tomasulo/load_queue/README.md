@@ -1087,13 +1087,27 @@ bits, ROB tag, size, and a 4-bit AMO operation code (encoding the nine AMO
 operations one-to-one). The code is written one cycle after allocation, always
 before the AMO can launch (checked in simulation). The address and the AMO
 `rs2` operand are in LUTRAM, read only after `lq_addr_valid` is set; the
-address CAM matches ROB tags, not addresses. Results are in one 64-bit LUTRAM
+address CAM matches ROB tags, not addresses. Results are in one `ValW`-bit LUTRAM
 with two write ports (memory responses on port 0; L0 hits, forwarded values
 and AMO completions on port 1), so a response for one load and a hit for the
 next can land in the same cycle. A dword load stores the whole beat, other
 loads the value `load_unit` extracted and sign- or zero-extended (FLH/FLW
 their raw halfword/word). FLH and FLW results are NaN-boxed at every CDB
 path, including store forwarding and the L0 and memory response bypasses.
+
+With RVY, a capability load takes the full granule and stored tag from
+memory or a forwarding store. Each source applies its own load authority
+before the result can bypass or enter the RAM. AMOSWAP.Y retains that
+register value until its write completes. An active AMO owns the second
+RAM port throughout the wait. The wide result and address are selected
+in advance, and only the acknowledgement enables the write. On that
+edge AMOSWAP.Y invalidates the whole L0 block to cover both dwords.
+The block decoder uses the swap address while the store tag RAM
+continues to read the SQ address.
+
+Applying the load rules at the two sources keeps the register format
+identical on the immediate and queued paths without delaying a scalar
+load. Address faults and bus errors carry scalar values.
 
 ## Performance counters
 

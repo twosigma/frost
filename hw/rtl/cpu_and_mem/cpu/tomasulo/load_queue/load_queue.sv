@@ -586,18 +586,17 @@ module load_queue #(
   logic mem_read_en, fast_capture;
   logic [DEPTH-1:0] lq_is_fp;
   // RVY capability loads (driven in gen_rvy_cap; zero without RVY): the
-  // staged, the responding and the CDB-captured entry is an LY; the granule
-  // from the response and from a forwarded store; the LY's register value.
-  logic staged_is_cap, issued_is_cap, cdb_capture_is_cap;
+  // staged or responding entry is an LY. The two sources supply register
+  // values with the load permissions already applied.
+  logic staged_is_cap, issued_is_cap;
   // RVY: the entry is an LY, LR.Y or AMOSWAP.Y, from its allocation.
   logic [DEPTH-1:0] lq_is_cap;
   // RVY: staged_is_cap from a register beside the staging registers.
   logic sq_check_is_cap_q;
-  logic [ValW-1:0] resp_cap_value, fwd_cap_value, cdb_cap_value;
+  logic [ValW-1:0] resp_cap_value, fwd_cap_value;
   // RVY capability atomics (gen_rvy_cap; zero without RVY): the AMO in the
-  // write machine is an AMOSWAP.Y; the granule it read, {tag, high dword,
-  // low dword}; its write's pulse that also invalidates the L0 copy of the
-  // granule's high dword.
+  // write machine is an AMOSWAP.Y, its register result, and the write
+  // pulse that also invalidates the L0 copy of the granule's high dword.
   logic amo_is_cap_q;
   logic [ValW-1:0] amo_cap_old_value;
   logic amo_cap_cache_inv;
@@ -739,9 +738,10 @@ module load_queue #(
   // Writes come from two independent sources that can overlap:
   //   Port 0 (mem resp): memory response (dedicated)
   //   Port 1 (local):    cache hit / SQ forward / AMO write completion
-  // Value semantics: DOUBLE loads store the full aligned beat; every other
-  // load stores its extracted-int result (or, for FLW, the addressed raw
-  // word) zero-extended into ValW. NaN-boxing happens at CDB broadcast.
+  // Capability loads store the register value. Scalar DOUBLE loads store
+  // the full aligned beat. Other loads store the extracted integer (or,
+  // for FLW, the addressed raw word) zero-extended into ValW. NaN-boxing
+  // happens at CDB broadcast.
 
   // Forward declaration (used as LUTRAM read address)
   logic       [IdxWidth-1:0]               issue_cdb_idx;
@@ -3426,22 +3426,17 @@ module load_queue #(
       .i_fill_addr (cache_fill_addr),
       .i_fill_data (cache_fill_data),
 
-      // SQ launches and head-serialized invalidations use separate ports.
+      // AMOSWAP.Y clears the whole block to cover both dwords. Only
+      // the block decoder needs its address. Keep the store tag RAM
+      // addressed by the SQ even while an AMO is completing.
+`ifdef FROST_RVY
+      .i_swap_block(amo_cap_cache_inv),
+      .i_swap_addr(amo_write_addr_q),
 `endif
-`ifdef L0_STORE_BOUNDARY_PROOF
+`endif
       .i_invalidate_valid(i_cache_invalidate_valid),
       .i_invalidate_addr(cache_invalidate_addr),
       .i_invalidate_block(i_cache_invalidate_block),
-`else
-      // RVY: an AMOSWAP.Y writes both dwords of its granule, so its
-      // completion also takes the SQ port (and its index bits) as a capability
-      // store's drain does: the whole block, which covers the high dword.
-      // (The boundary proof is of the build without RVY.)
-      .i_invalidate_valid(i_cache_invalidate_valid || (riscv_pkg::RVY && amo_cap_cache_inv)),
-      .i_invalidate_addr((riscv_pkg::RVY && amo_cap_cache_inv) ? amo_write_addr_q :
-                                                                  cache_invalidate_addr),
-      .i_invalidate_block(i_cache_invalidate_block || (riscv_pkg::RVY && amo_cap_cache_inv)),
-`endif
       .i_store_data(i_cache_store_data),
       .i_store_strb(cache_store_strb),
 
@@ -3480,9 +3475,7 @@ module load_queue #(
       // Registered index bits [2:0] beside each address.
       .i_lookup_index_lo(sq_check_l0_lo_q),
       .i_fill_index_lo(issued_l0_lo),
-      .i_invalidate_index_lo((riscv_pkg::RVY && amo_cap_cache_inv) ?
-          l0_index_lo(amo_write_addr_q[5:3], amo_write_addr_q[(3+L0IndexWidth)+:3]) :
-          L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo : l0_index_lo(
+      .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo : l0_index_lo(
           cache_invalidate_addr[5:3], cache_invalidate_addr[(3+L0IndexWidth)+:3])),
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
@@ -3928,11 +3921,13 @@ module load_queue #(
 
   // Apply the L0 hit after the other write permissions. Reset clears every
   // valid bit, so a write in a reset cycle reaches no live entry.
-  // AMO write completion is mutually exclusive with L0 hits and SQ forwards
-  // (head AMO serialization blocks younger loads), so select port-1's address
-  // and data on amo_data_wr_fire directly rather than gating them on the late
-  // cache_hit_fast_path/sq_do_forward cones.
+  // The head AMO excludes both L0 hits and SQ forwards throughout its
+  // write. With RVY, preselect the wide result and address as soon as
+  // the write is active. Only the enable needs the acknowledgement.
   wire amo_data_wr_fire = (amo_state == AMO_WRITE_ACTIVE) && i_amo_mem_write_done;
+`ifdef FROST_RVY
+  wire amo_port_select = amo_state == AMO_WRITE_ACTIVE;
+`endif
   (* keep = "true" *) wire ram_hit_write_eligible;
   assign ram_hit_write_eligible = cache_hit_eligible;
   (* keep = "true" *) wire ram_non_hit_write;
@@ -3946,18 +3941,28 @@ module load_queue #(
         ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
-    lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
-    // RVY: an AMOSWAP.Y's result is the granule it read, converted to the
-    // register value at the CDB capture as an LY's is.
-    lq_data_wd[1] = amo_data_wr_fire ?
-        ((riscv_pkg::RVY && amo_is_cap_q) ? amo_cap_old_value : ValW'(amo_old_value)) :
+`ifdef FROST_RVY
+    lq_data_wr_addr[1] = amo_port_select ? amo_entry_idx : sq_check_idx;
+    // AMOSWAP.Y keeps the filtered read result until the write finishes.
+    lq_data_wd[1] = amo_port_select ?
+        (amo_is_cap_q ? amo_cap_old_value : ValW'(amo_old_value)) :
         ram_sq_payload;
+`else
+    lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
+    lq_data_wd[1] = amo_data_wr_fire ? ValW'(amo_old_value) : ram_sq_payload;
+`endif
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
+`ifdef FROST_RVY
+  assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
+      !((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)))
+  else $error("LQ: active AMO write coincided with L0 hit or SQ forward on port 1");
+`else
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)))
   else $error("LQ: AMO write completion collided with L0 hit or SQ forward on port 1");
+`endif
 `endif
 `endif
 
@@ -5486,12 +5491,11 @@ module load_queue #(
   // has: the memory response (resp_cap_value) and a forwarded capability
   // store (fwd_cap_value). It never takes an L0 hit: the L0 cache holds
   // single dwords and refuses its lookup (i_lookup_cap).
-  // That raw granule is what the entry's data RAM holds. Where the result is
-  // captured for the CDB it becomes the register value: the load rules of
-  // the authorising capability, kept per entry from the address update, are
-  // applied to the metadata and tag (riscv_pkg::yload_value). A faulting LY
-  // completes with its address as any load does, a scalar. Every other
-  // entry's value is a scalar from every source.
+  // Apply the load rules from the address update at each source, before
+  // either bypass or RAM write. The sources can coincide for different
+  // entries, so each uses its own authority. The CDB picker sees complete
+  // register values. A fault bypass carries only the address, and a bus
+  // error returns the same scalar zero as for an ordinary load.
   if (riscv_pkg::RVY) begin : gen_rvy_cap
     riscv_pkg::yauth_t lq_yauth[DEPTH];
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
@@ -5510,17 +5514,11 @@ module load_queue #(
     assign o_sq_check_cap = staged_is_cap;
     assign o_mem_read_cap = staged_is_cap;
     assign issued_is_cap = lq_is_cap[issued_idx];
-    assign resp_cap_value = ValW'({i_mem_read_ctag, i_mem_read_hi, i_mem_read_data});
-    assign fwd_cap_value = ValW'(i_sq_forward.data[riscv_pkg::YMemW-1:0]);
-    logic [IdxWidth-1:0] cdb_capture_idx;
-    assign cdb_capture_idx = issue_cdb_found ? issue_cdb_idx : bypass_idx;
-    assign cdb_capture_is_cap = lq_is_cap[cdb_capture_idx];
-    logic cdb_capture_exception;
-    assign cdb_capture_exception =
-        issue_cdb_found ? issue_cdb_result.exception : misalign_bypass_data_sel;
-    assign cdb_cap_value = cdb_capture_exception ? ValW'(cdb_value_next[XLEN-1:0]) :
-        ValW'(riscv_pkg::yload_value(
-        cdb_value_next[riscv_pkg::YMemW-1:0], lq_yauth[cdb_capture_idx]
+    assign resp_cap_value = ValW'(riscv_pkg::yload_value(
+        {i_mem_read_ctag, i_mem_read_hi, i_mem_read_data}, lq_yauth[issued_idx]
+    ));
+    assign fwd_cap_value = ValW'(riscv_pkg::yload_value(
+        i_sq_forward.data[riscv_pkg::YMemW-1:0], lq_yauth[sq_check_idx]
     ));
 
     // LR.Y is an LR entry with lq_is_cap: it reads its granule as an LY does
@@ -5538,22 +5536,47 @@ module load_queue #(
     // invalidates the L0 copy of the granule's high dword too
     // (amo_cap_cache_inv).
     logic [XLEN:0] lq_store_hi_tag[DEPTH];
-    logic [XLEN:0] amo_old_hi_tag_q, amo_store_hi_tag_q;
+    logic [XLEN:0] amo_store_hi_tag_q;
+    logic [riscv_pkg::YValW-1:XLEN] amo_old_hi_q;
     always_ff @(posedge i_clk) begin
       if (lq_addr_update_we) lq_store_hi_tag[lq_addr_update_idx] <= i_addr_update_store_hi_tag;
       if (amo_response_capture) begin
         amo_is_cap_q <= issued_is_cap;
-        amo_old_hi_tag_q <= {i_mem_read_ctag, i_mem_read_hi};
+        amo_old_hi_q <= resp_cap_value[riscv_pkg::YValW-1:XLEN];
         amo_store_hi_tag_q <= lq_store_hi_tag[issued_idx];
       end
     end
-    assign amo_cap_old_value = ValW'({amo_old_hi_tag_q, amo_old_value});
+    assign amo_cap_old_value = ValW'({amo_old_hi_q, amo_old_value});
     assign amo_cap_cache_inv = amo_cache_inv && amo_is_cap_q;
     assign o_amo_mem_write_cap = (amo_state == AMO_WRITE_ACTIVE) && amo_is_cap_q;
     assign o_amo_mem_write_hi = o_amo_mem_write_cap ? amo_store_hi_tag_q[XLEN-1:0] : '0;
     assign o_amo_mem_write_ctag = o_amo_mem_write_cap && amo_store_hi_tag_q[XLEN];
 `ifndef SYNTHESIS
 `ifndef FORMAL
+    // Mirror the raw granule until capture and apply the load rules at
+    // that point as a check on both the stored and bypassed results.
+    typedef logic [riscv_pkg::YMemW-1:0] granule_t;
+    granule_t raw_result[DEPTH];
+    wire [IdxWidth-1:0] capture_idx = issue_cdb_found ? issue_cdb_idx : bypass_idx;
+    wire capture_exception =
+        issue_cdb_found ? issue_cdb_result.exception : misalign_bypass_data_sel;
+    wire granule_t response_raw = {i_mem_read_ctag, i_mem_read_hi, i_mem_read_data};
+    wire granule_t forward_raw = i_sq_forward.data[riscv_pkg::YMemW-1:0];
+    wire granule_t capture_raw = issue_cdb_found ? raw_result[issue_cdb_idx] :
+        resp_bypass_data_sel ? response_raw : forward_raw;
+    always_ff @(posedge i_clk) begin
+      if (accept_mem_response && issued_is_cap) raw_result[issued_idx] <= response_raw;
+      if (sq_do_forward && staged_is_cap) raw_result[sq_check_idx] <= forward_raw;
+      if (sim_reset_seen_q && i_rst_n && (issue_cdb_fire || bypass_fire)) begin
+        if (lq_is_cap[capture_idx] && !capture_exception) begin
+          p_cap_load_result :
+          assert (cdb_value_next == riscv_pkg::yload_value(capture_raw, lq_yauth[capture_idx]));
+        end else begin
+          p_rvy_scalar_load_value : assert (riscv_pkg::val_is_scalar(cdb_value_next));
+        end
+      end
+    end
+
     // A capability load (LY, LR.Y, the read of an AMOSWAP.Y) is a
     // doubleword access at a 16-byte boundary, and its result is never an
     // L0 hit. The only capability AMO is AMOSWAP.Y, a swap of the whole
@@ -5579,12 +5602,6 @@ module load_queue #(
         assert (amo_is_d_q && !amo_is_minmax_q && (amo_kind_q == AMO_KIND_SWAP) &&
                 (amo_write_addr_q[3:0] == '0) && amo_write_is_cached_q);
       end
-      // Only an LY's, LR.Y's or AMOSWAP.Y's result is more than a scalar (no
-      // tag or metadata reaches a register from a scalar load, an LR or an
-      // AMO).
-      if (i_rst_n && (issue_cdb_fire || bypass_fire) && !cdb_capture_is_cap) begin
-        p_rvy_scalar_load_value : assert (riscv_pkg::val_is_scalar(cdb_value_next));
-      end
     end
 `endif
 `endif
@@ -5597,8 +5614,6 @@ module load_queue #(
     assign issued_is_cap = 1'b0;
     assign resp_cap_value = '0;
     assign fwd_cap_value = '0;
-    assign cdb_capture_is_cap = 1'b0;
-    assign cdb_cap_value = '0;
     assign amo_is_cap_q = 1'b0;
     assign amo_cap_old_value = '0;
     assign amo_cap_cache_inv = 1'b0;
@@ -6440,10 +6455,8 @@ module load_queue #(
     // cdb_stage_data.value is only read while cdb_stage_valid is set; updating
     // it whenever the stage can accept a new result decouples its clock enables
     // from the late bypass-fire cone while preserving any held valid value.
-    // RVY: a capability load's value is converted at this capture.
     if (cdb_stage_slot_available) begin
-      cdb_stage_data.value <= (riscv_pkg::RVY && cdb_capture_is_cap) ? cdb_cap_value :
-          cdb_value_next;
+      cdb_stage_data.value <= cdb_value_next;
     end
     if (issue_cdb_fire || bypass_fire) begin
       cdb_stage_data.exc_cause <= coherent_cdb_cause_next;
@@ -8429,7 +8442,7 @@ module load_queue #(
   always_comb begin
     if (i_rst_n) begin
       p_amo_port1_exclusive :
-      assert (!(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)));
+      assert (!((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)));
       p_amo_port1_rob_invariants : assert (f_port1_rob_invariants);
       p_amo_port1_dep_invariants : assert (f_port1_dep_invariants);
       p_amo_port1_stage_invariants : assert (f_port1_stage_invariants);

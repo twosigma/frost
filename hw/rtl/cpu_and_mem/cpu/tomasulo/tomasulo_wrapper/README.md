@@ -398,6 +398,32 @@ active. The wrapper combines each copy with the translation-qualified MMU
 result.
 The MMU virtual address and its two-cycle packet delay use the original fields.
 
+## Memory authority with RVY
+
+The queues allocate at dispatch. Before an address update, MEM_RS checks
+the base capability or, in Integer Pointer Mode, the default data capability.
+Invalid authorities and the root take the direct path. For finite bounds
+the wrapper registers the bounds and the first and last byte addresses.
+
+Without translation, stage 2 holds the operands for one cycle. Another
+stall can overlap that cycle. With translation, the data MMU takes the
+operation at once. A pending check suppresses the one-cycle issue bypass.
+The answer arrives alongside the S1 lookup or follows the packet into
+the skid register behind an older miss. Hits can still issue every cycle.
+A refused miss suppresses the walk immediately and resolves on the next
+cycle if no translation result was ready. A covering flush discards the
+packet and its check.
+
+While the decision is pending a store can have an early address but
+cannot publish data, forward, complete or commit. A load cannot launch.
+A refusal parks a fault in the load queue or takes the store fault path.
+It takes precedence over alignment, page and physical access faults.
+
+A capability-width load or store always uses S1 under translation.
+The physical region check uses S2's resolved page directly. When a
+clean translation reaches a region that cannot hold the access, the
+fault reports the original virtual address from the same S2 packet.
+
 ## Store-conditional resolution
 
 MEM_RS issues an SC like a store: its address and data go to the SQ. The SC

@@ -5340,7 +5340,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "load_queue_sq_forward": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
-        description="Load-queue behavior with store-to-load forwarding enabled for every integer size, lane and extension",
+        description=(
+            "Load-queue forwarding for every integer size, lane and extension, "
+            "and coincident RVY replies with different load permissions"
+        ),
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
     ),
@@ -5379,8 +5382,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed-index L0 load-cache data, coherence and cbo.zero block "
-            "invalidation",
+            description=f"{depth}-entry hashed L0 load cache, coherence and block invalidation "
+            "by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}",),
             extra_env=(("FROST_TEST_L0_DEPTH", str(depth)),),
         )
@@ -5390,7 +5393,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}_defer": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed L0 load cache with the deferred store write",
+            description=f"{depth}-entry hashed L0 load cache with the deferred store write "
+            "and block invalidation by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}", "-GSTORE_DEFER=1"),
             extra_env=(
                 ("FROST_TEST_L0_DEPTH", str(depth)),
@@ -5426,7 +5430,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
         description="Store-queue allocation, rejection at capacity and refill with "
-        "byte checks, concurrent address updates, forwarding, "
+        "byte and capability granule checks, concurrent address updates, forwarding, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
@@ -11367,7 +11371,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dmmu_rvy_4g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_dmmu",
         hdl_toplevel_module="dmmu",
-        description="Sv39 data translation at 4 GiB DDR: RVY gigapages clear of the tag table",
+        description="Sv39 translation at 4 GiB DDR with RVY gigapages and pending bounds checks",
         include_in_pytest=False,
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
@@ -11567,7 +11571,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
-            "MEM and FP issue and dual retirement"
+            "MEM and FP issue, dual retirement and RVY authority checks through "
+            "stalls, translation, flushes, same-address replay and delayed AMOSWAP.Y replies"
         ),
         # --assert compiles the wrapper's immediate assertions (the CDB value
         # checks among them); without it Verilator drops them.
@@ -11806,8 +11811,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
-            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb, "
-            "RVY warm reset, PCC fetch checks and illegal capability atomics"
+            "WFI wake and resume, delegation changes, MRET redirects and purecap "
+            "memory fault priority in cpu_tb, RVY warm reset, PCC fetch checks and "
+            "illegal capability atomics"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(

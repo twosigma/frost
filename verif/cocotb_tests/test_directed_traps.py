@@ -265,6 +265,56 @@ class _ProgramTrace:
         self.redirect(handler)
 
 
+if _CAP_MODE:
+
+    @cocotb.test()
+    async def test_directed_rvy_bounded_memory(dut: Any) -> None:
+        """Bounds take priority over alignment at retirement and preserve mtval."""
+        from encoders.instruction_encode import CSRAddress
+        from encoders.op_tables import CSRS
+
+        config = TestConfig()
+        interface = DUTInterface(dut)
+        start_clock_low(dut, config.clock_period_ns)
+        # Set bounds [0x5000, 0x5020) in a0. Each access starts on the
+        # last byte. The next instruction is a legal byte store there via
+        # the original pointer. Neither instruction may write memory.
+        base = 0x5000
+        meta = ROOT_META | (1 << 26) | 0x1000 | (0x20 << 14)
+        for word, cause in (
+            (0x01F52603, 33),  # lw a2, 31(a0)
+            (0x00B52FA3, 34),  # sw a1, 31(a0)
+            (0x01F5167B, 33),  # ly a2, 31(a0)
+            (0x00B52FFB, 34),  # sy a1, 31(a0)
+        ):
+            trace = _ProgramTrace(interface)
+            await trace.reset(config.reset_cycles)
+            for reg, addr in ((1, _MTVEC), (11, base)):
+                trace.marker(reg, addr >> 8)
+                trace.emit(I_ALU["slli"][0](reg, reg, 8), reg, addr)
+            trace.pointers(30, {1: _MTVEC, 11: base})
+            trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+            trace.marker(12, 0x235)
+            trace.emit(0xE205D57B, 10, rvy_pack(base, meta))  # ybndswi a0, a1, 32
+            fault = trace.emit(word)
+            trace.emit(0x00B58FA3)  # sb a1, 31(a1)
+            trace.pc = _MTVEC
+            trace.marker(20, 0x127)
+            trace.pad(4)
+            for _ in range(500):
+                await trace.step()
+                if trace.taken:
+                    assert trace.traps == 1 and trace.next_pc == fault
+                    trace.check_trap(cause, base + 31, _MTVEC)
+                if trace.traps and trace.next_pc >= trace.pc:
+                    break
+            else:
+                raise AssertionError(f"no handler retirement for {word:#x}")
+            assert interface.read_register(12) == 0x235
+            assert interface.read_register(20) == 0x127
+            assert not trace.pending and trace.traps == 1
+
+
 @cocotb.test()
 async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
     """Accrue both slots' flags, exclude a fault and restart after clearing."""

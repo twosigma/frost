@@ -20,6 +20,7 @@ from typing import Any
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
+from config import RVY
 from utils.packed_structs import assert_port_width, pack_struct
 
 
@@ -133,6 +134,10 @@ async def _setup(dut: Any) -> None:
         "i_syrg",
     ):
         getattr(dut, name).value = 0
+    dut.i_iss_cheri.value = 0
+    if RVY:
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 0
     dut.i_active.value = 1
     dut.i_trap_misaligned.value = 1
     dut.i_walk_req_ready.value = 1

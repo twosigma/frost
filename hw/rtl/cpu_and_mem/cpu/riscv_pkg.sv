@@ -4459,10 +4459,10 @@ package riscv_pkg;
   endfunction
 `endif
 
-  // The same checks, data range and cache block, in the form the access
-  // issuing from MEM_RS takes:
-  // the authority is the base register and the effective address is its
-  // address plus a 12-bit signed offset. yaccess_rel_ok equals
+  // Reference for the staged MEM_RS data range and cache block checks
+  // in capability pointer mode. The authority is the base register and
+  // the effective address is its address plus a 12-bit signed offset.
+  // yaccess_rel_ok equals
   // yaccess_range_ok (is_block clear) or yaccess_block_ok (is_block set) of
   // yaccess_decode(authority) at authority.addr + offset, for every input
   // (formal/rvy_access_equiv.sby, tasks rel_*; formal/mem_auth_miter).

@@ -3553,7 +3553,7 @@ FORMAL_TARGETS = [
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
         "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
         "from any state; with RVY, the capability lanes keep each granule's tag and "
-        "forward whole capabilities",
+        "forward whole capabilities, and each buffered byte and mask follows the strobes",
         tasks=(
             "bmc",
             "bmc_deep",
@@ -4196,9 +4196,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: an access refused at MEM_RS issue raises its fault, "
+        "RVY memory authority: the bounds check follows bare issue or translation, "
+        "agrees with the range and block rules and is discarded on a kill. "
+        "Clean physical results obey the capability memory map. "
+        "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU refused (the wrapper's own statements)",
+        "fault and reaches the data MMU with its check (the wrapper's own statements)",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -4257,7 +4260,9 @@ FORMAL_TARGETS = [
         "MMU with RVY: the capability field of the PTE in the walker (reserved "
         "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
         "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
-        "the tag clear) equal to the order of the translation algorithm",
+        "the tag clear) follow the translation order through misalignment, and "
+        "clean capability translations resolve to Normal memory. The two addresses "
+        "for the physical region check belong to the same operation",
         tasks=(
             "ptw_bmc",
             "ptw_cover",
@@ -11589,7 +11594,10 @@ SBY_TASKS = [
     ("cover", "Search for reachable cover scenarios"),
     ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
     ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
-    ("rvy_scan_bmc", "One-edge load verdict and fill veto with FROST_RVY=1"),
+    (
+        "rvy_scan_bmc",
+        "One-edge byte update, load verdict and fill veto with FROST_RVY=1",
+    ),
     ("rvy_scan_cover", "Load verdict and fill veto cases with FROST_RVY=1"),
     (
         "load_lanes_cover",
@@ -11750,7 +11758,7 @@ SBY_TASKS = [
     ),
     (
         "prove_port1_amo",
-        "Unbounded exclusivity of load-queue port-1 AMO writes against L0 hits and SQ forwards",
+        "Load-queue port 1 excludes L0 hits and SQ forwards throughout an active AMO write",
     ),
     (
         "cover_port1_amo",
@@ -11923,11 +11931,11 @@ SBY_TASKS = [
     ),
     (
         "dmmu_capture_prove",
-        "RVY: data MMU packets, bypass and look-ahead with capability ops",
+        "RVY: data MMU packets, pending bounds, bypass and look-ahead with capability ops",
     ),
     (
         "dmmu_capture_cover",
-        "RVY: reach causes 36 and 35 and a tag clear at the S2 packet",
+        "RVY: reach causes 36 and 35, tag clear, skid refusal and a killed bounds answer",
     ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),

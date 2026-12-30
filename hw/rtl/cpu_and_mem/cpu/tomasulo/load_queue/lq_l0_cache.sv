@@ -101,6 +101,12 @@ module lq_l0_cache #(
     // With i_invalidate_valid: clear the eight dword entries of the 64-byte
     // block at i_invalidate_addr, tag-blind, instead of its dword.
     input logic            i_invalidate_block = 1'b0,
+`ifdef FROST_RVY
+    // AMOSWAP.Y uses the block invalidation on completion. Its address
+    // is independent of the SQ dword port. The two never launch together.
+    input logic            i_swap_block = 1'b0,
+    input logic [XLEN-1:0] i_swap_addr = '0,
+`endif
 
     // Head-serialized AMO writes, vector stores and rejected Normal SCs
     // share a separate dword invalidation port.
@@ -220,6 +226,17 @@ module lq_l0_cache #(
 
   wire [IndexWidth-1:0] inv2_index = port_index(i_invalidate2_addr, i_invalidate2_index_lo);
   wire [TagWidth-1:0] inv2_tag = i_invalidate2_addr[(3+IndexWidth)+:TagWidth];
+
+  // A block invalidation ignores the three hashed bits. The swap
+  // completion can therefore select its block without selecting a tag
+  // RAM read address or affecting the deferred store's hit check.
+`ifdef FROST_RVY
+  wire block_clear = (i_invalidate_valid && i_invalidate_block) || i_swap_block;
+  wire [IndexWidth-1:0] block_index = i_swap_block ? i_swap_addr[3+:IndexWidth] : inv_index;
+`elsif FORMAL
+  wire block_clear = i_invalidate_valid && i_invalidate_block;
+  wire [IndexWidth-1:0] block_index = inv_index;
+`endif
 
   // Only the block compare (index >> 3, which the hash leaves alone) reads
   // the same-cycle invalidation's index.
@@ -632,8 +649,13 @@ module lq_l0_cache #(
         .i_inv2_tag_match(inv2_tag_match),
         .i_line(i_invalidate_line_valid),
         .i_line_index(line_index),
+`ifdef FROST_RVY
+        .i_block(block_clear),
+        .i_block_index(block_index),
+`else
         .i_block(i_invalidate_valid && i_invalidate_block),
         .i_block_index(inv_index),
+`endif
         .o_next(next_valid)
     );
     always_ff @(posedge i_clk) begin
@@ -720,7 +742,7 @@ module lq_l0_cache #(
   wire [TagWidth-1:0] f_wb_tag = f_wb_dword_q[riscv_pkg::PhysAddrBits-1:3+IndexWidth];
   wire f_wb_kill = (i_invalidate2_valid && inv2_index == f_wb_index_q && inv2_tag == f_wb_tag) ||
       (i_invalidate_line_valid && line_index == (f_wb_index_q >> 2)) ||
-      (i_invalidate_valid && i_invalidate_block && (inv_index >> 3) == (f_wb_index_q >> 3));
+      (block_clear && (block_index >> 3) == (f_wb_index_q >> 3));
   wire f_wb_replace = i_fill_valid && fill_index == f_wb_index_q && fill_tag != f_wb_tag;
   wire f_wb_pending = (f_wb_update_q || f_wb_clear_q) &&
       i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == f_wb_dword_q;
@@ -801,8 +823,7 @@ module lq_l0_cache #(
       f_fill_valid_q <= i_fill_valid & !store_update & ~i_flush_all & !invalidate_fill_entry &
                         !invalidate2_fill_entry &
                         !(i_invalidate_line_valid && line_index == (fill_index >> 2)) &&
-                        !(i_invalidate_valid && i_invalidate_block &&
-                          (inv_index >> 3) == (fill_index >> 3));
+                        !(block_clear && (block_index >> 3) == (fill_index >> 3));
       f_fill_addr_q <= i_fill_addr;
       f_fill_data_q <= i_fill_data;
     end
@@ -843,7 +864,7 @@ module lq_l0_cache #(
         (i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == s_dword) &&
         !invalidate2_fill_entry &&
         !(i_invalidate_line_valid && line_index == (s_index >> 2)) &&
-        !(i_invalidate_valid && i_invalidate_block && (inv_index >> 3) == (s_index >> 3));
+        !(block_clear && (block_index >> 3) == (s_index >> 3));
     f_store_addr_q <= XLEN'({s_dword, 3'b000});
     for (int byte_idx = 0; byte_idx < 8; byte_idx++) begin
       f_store_expected_q[byte_idx*8+:8] <= s_strb[byte_idx] ?
