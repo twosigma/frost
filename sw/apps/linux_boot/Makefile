@@ -73,6 +73,8 @@ endif
 # not Debian's. With it, that initramfs mounts the export through
 # initramfs-tools' NFS boot (boot=nfs), which is how Debian's kernel boots its
 # own root.
+# FROST_LINUX_EXTRA_BOOTARGS=<words> appends extra kernel command-line words
+# to generated bootargs (refused with FROST_LINUX_DTB).
 # FROST_LINUX_MAC=aa:bb:cc:dd:ee:ff replaces the NIC's default
 # local-mac-address in every case; each board on a shared network needs its
 # own. load_software.py passes these through from the environment, like
@@ -115,6 +117,12 @@ endif
 # 1/128 of DDR: at most 2130706432 on the VCU118 and 1065353216 on the X3.
 # load_software.py sets both.
 PACK_ARGS += $(if $(filter 1,$(FROST_LINUX_RVY_HYBRID)),--rvy-hybrid)
+ifneq ($(origin FROST_LINUX_EXTRA_BOOTARGS),undefined)
+export FROST_LINUX_EXTRA_BOOTARGS
+endif
+ifneq ($(value FROST_LINUX_EXTRA_BOOTARGS),)
+EXTRA_BOOTARGS_ARG := --extra-bootargs="$$FROST_LINUX_EXTRA_BOOTARGS"
+endif
 PACK_ARGS += $(if $(FROST_LINUX_MAC),--mac "$(FROST_LINUX_MAC)")
 # The packer takes FROST_INITRD from the environment as its --initrd default,
 # which would give an NFS root an initramfs; only the variables above choose it.
@@ -310,6 +318,11 @@ PACK_CONFIG = $(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) $(MATRIX_PR
 	trap 'rm -f -- "$$tmp"' EXIT; \
 	trap 'exit 1' HUP INT QUIT TERM; \
 	printf '%s\n' '$(subst ','"'"',$(PACK_CONFIG))' > "$$tmp"; \
+	if test -n "$${FROST_LINUX_EXTRA_BOOTARGS+x}"; then \
+	    printf 'extra_bootargs=set:%s\n' "$$FROST_LINUX_EXTRA_BOOTARGS" >> "$$tmp"; \
+	else \
+	    printf 'extra_bootargs=unset\n' >> "$$tmp"; \
+	fi; \
 	if ! cmp -s -- "$$tmp" "$@"; then \
 	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
 	    mv -f -- "$$tmp" "$@"; \
@@ -329,7 +342,7 @@ sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
     $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) .pack-config.stamp
 	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
-	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \
+	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) $(EXTRA_BOOTARGS_ARG) \
 	    --out "$(CURDIR)"
 
 # Clean the board images and composed initramfs before each load. Keep the

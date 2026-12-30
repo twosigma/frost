@@ -2185,6 +2185,146 @@ def test_packer_places_extra_images(tmp_path: Path) -> None:
         packer.check_extras(layout, extras, None, base + 0x104)
 
 
+def test_packer_extra_bootargs_and_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Append --extra-bootargs cleanly, preserve default bytes, and reject bad input."""
+    packer = _load_module(SBI_PACKER)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    common = ["--firmware", str(fw), "--payload", str(image)]
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> bytes:
+        out = tmp_path / name
+        assert packer.main([*common, "--out", str(out), *args]) == 0
+        return (out / "frost.dtb").read_bytes()
+
+    nfs = ("--nfsroot", "192.0.2.1:/srv/nfs/debian", "--ip", "192.0.2.2")
+    base_dtb = pack("base", *nfs)
+    empty_dtb = pack("empty", *nfs, "--extra-bootargs", "")
+    assert empty_dtb == base_dtb
+
+    extra = "systemd.mask=cron.service systemd.mask=apt-daily.timer"
+    masked_dtb = pack("masked", *nfs, "--extra-bootargs", extra)
+    expected = (
+        f"{packer.nfsroot_bootargs('192.0.2.1:/srv/nfs/debian', '192.0.2.2')} {extra}"
+    )
+    assert expected.encode() + b"\x00" in masked_dtb
+
+    dtb = tmp_path / "supplied.dtb"
+    dtb.write_bytes(base_dtb)
+    with pytest.raises(SystemExit):
+        packer.main(
+            [
+                *common,
+                "--out",
+                str(tmp_path / "bad-dtb"),
+                "--dtb",
+                str(dtb),
+                "--extra-bootargs",
+                extra,
+            ]
+        )
+    for bad in ('a"b', "a\\b", "a\nb", "a\rb", "a\x00b", "a\tb", "a\x7fb"):
+        with pytest.raises(ValueError, match="invalid in a device tree string"):
+            packer.append_bootargs("earlycon", bad)
+
+    # RISC-V COMMAND_LINE_SIZE is 1024 including the terminating NUL.
+    fit = "x" * (packer.COMMAND_LINE_SIZE - 1 - len("earlycon "))
+    assert len(packer.append_bootargs("earlycon", fit)) == packer.COMMAND_LINE_SIZE - 1
+    with pytest.raises(ValueError, match="COMMAND_LINE_SIZE"):
+        packer.append_bootargs("earlycon", fit + "x")
+    with pytest.raises(SystemExit):
+        packer.main(
+            [
+                *common,
+                "--out",
+                str(tmp_path / "too-long"),
+                *nfs,
+                "--extra-bootargs",
+                "x" * packer.COMMAND_LINE_SIZE,
+            ]
+        )
+
+    # Literal '$' and leading '-' survive Make, stamp, and packer argv intact.
+    for value in ("audit.literal=$FROST_REV8_LITERAL", "-dash opt"):
+        dtb_bytes = pack(f"raw-{len(value)}", *nfs, f"--extra-bootargs={value}")
+        expected_raw = (
+            f"{packer.nfsroot_bootargs('192.0.2.1:/srv/nfs/debian', '192.0.2.2')} "
+            f"{value}"
+        )
+        assert expected_raw.encode() + b"\x00" in dtb_bytes
+
+    fake_initrd = tmp_path / "initrd"
+    fake_initrd.write_bytes(b"initrd")
+
+    def run_make(
+        extra_value: str | None, *targets: str
+    ) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "FROST_LINUX_EXTRA_BOOTARGS"}
+        if extra_value is not None:
+            env["FROST_LINUX_EXTRA_BOOTARGS"] = extra_value
+        return subprocess.run(
+            [
+                "make",
+                "-s",
+                "-f",
+                str(APPS / "linux_boot" / "Makefile"),
+                f"FROST_ROOT={REPO_ROOT}",
+                f"FROST_LINUX_KERNEL={image}",
+                f"FROST_LINUX_INITRD={fake_initrd}",
+                f"FW_JUMP={fw}",
+                *targets,
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    for value in ("audit.literal=$FROST_REV8_LITERAL", "-dash opt"):
+        stamp_res = run_make(value, ".pack-config.stamp")
+        assert stamp_res.returncode == 0, stamp_res.stderr
+        stamp = (tmp_path / ".pack-config.stamp").read_text()
+        assert f"extra_bootargs=set:{value}\n" in stamp
+        plan_res = run_make(
+            value,
+            "-n",
+            "-B",
+            "-o",
+            str(image),
+            "-o",
+            str(fake_initrd),
+            "-o",
+            str(fw),
+            "sw_ddr.mem",
+        )
+        assert plan_res.returncode == 0, plan_res.stderr
+        assert '--extra-bootargs="$FROST_LINUX_EXTRA_BOOTARGS"' in plan_res.stdout
+
+    empty_stamp = run_make("", ".pack-config.stamp")
+    assert empty_stamp.returncode == 0, empty_stamp.stderr
+    assert "extra_bootargs=set:\n" in (tmp_path / ".pack-config.stamp").read_text()
+    empty_plan = run_make(
+        "",
+        "-n",
+        "-B",
+        "-o",
+        str(image),
+        "-o",
+        str(fake_initrd),
+        "-o",
+        str(fw),
+        "sw_ddr.mem",
+    )
+    assert empty_plan.returncode == 0, empty_plan.stderr
+    assert "--extra-bootargs" not in empty_plan.stdout
+
+
 def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
     """--vlen together with --dtb accepts matching Zvl*b and rejects mismatches."""
     packer = _load_module(SBI_PACKER)

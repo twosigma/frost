@@ -237,6 +237,22 @@ LINUX_IP_ENV = "FROST_LINUX_IP"
 LINUX_KERNEL_ENV = "FROST_LINUX_KERNEL"
 LINUX_INITRD_ENV = "FROST_LINUX_INITRD"
 LINUX_DTB_ENV = "FROST_LINUX_DTB"
+LINUX_EXTRA_BOOTARGS_ENV = "FROST_LINUX_EXTRA_BOOTARGS"
+# Masked on the kernel command line so periodic Debian jobs stay off CoreMark.
+LINUX_MASKED_UNITS = (
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "dpkg-db-backup.timer",
+    "e2scrub_all.timer",
+    "fstrim.timer",
+    "logrotate.timer",
+    "systemd-tmpfiles-clean.timer",
+    "cron.service",
+    "crond.service",
+    "atd.service",
+    "anacron.service",
+    "anacron.timer",
+)
 # Required site settings; kernel, initramfs, and DTB paths have defaults.
 LINUX_ROOT_ENV_VARS = (
     LINUX_NFSROOT_ENV,
@@ -877,6 +893,11 @@ def linux_root_from_env(
     )
 
 
+def linux_quiet_bootargs() -> str:
+    """Return systemd.mask= arguments that disable periodic jobs for one boot."""
+    return " ".join(f"systemd.mask={unit}" for unit in LINUX_MASKED_UNITS)
+
+
 def linux_loader_env(root: LinuxRoot) -> dict[str, str]:
     """Return the FROST_LINUX_* variables the loader packs this root from."""
     env = {
@@ -887,6 +908,9 @@ def linux_loader_env(root: LinuxRoot) -> dict[str, str]:
     }
     if root.dtb is not None:
         env[LINUX_DTB_ENV] = str(root.dtb)
+        env[LINUX_EXTRA_BOOTARGS_ENV] = ""
+    else:
+        env[LINUX_EXTRA_BOOTARGS_ENV] = linux_quiet_bootargs()
     return env
 
 
@@ -5063,6 +5087,12 @@ def _main() -> int:
                         ),
                     )
                     stage_timeout = args.linux_timeout
+                    if linux_root.dtb is not None:
+                        print(
+                            "[hw_regression] Using the boot arguments in the "
+                            "supplied DTB.",
+                            flush=True,
+                        )
                     loader_env = linux_loader_env(linux_root)
                 else:
                     stage_kwargs: dict[str, Any] = (

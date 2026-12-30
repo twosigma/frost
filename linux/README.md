@@ -707,6 +707,7 @@ passes through:
 | `FROST_LINUX_KERNEL` | Absolute path to a replacement kernel `Image` |
 | `FROST_LINUX_INITRD` | Absolute path to a replacement initramfs |
 | `FROST_LINUX_DTB` | Absolute path to a compiled device tree blob (`.dtb`) packed instead of generating one |
+| `FROST_LINUX_EXTRA_BOOTARGS` | Extra kernel command-line words appended to generated bootargs (`--extra-bootargs`). Refused with `FROST_LINUX_DTB`, rejects DTS-unsafe/control characters and lines reaching `COMMAND_LINE_SIZE` (1024 bytes), and leaves bootargs unchanged when empty. Prebuilt images use the boot arguments in their embedded DTB. |
 | `FROST_LINUX_MAC` | Primary 10G port's MAC address in a generated DTB, default `02:11:22:33:44:55` |
 
 The packer copies a supplied DTB unchanged. Set bootargs, MAC addresses,

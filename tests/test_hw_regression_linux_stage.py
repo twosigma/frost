@@ -1287,7 +1287,12 @@ def test_only_the_site_variables_are_required_and_are_named_when_unset() -> None
         with pytest.raises(hw.LinuxEnvironmentError, match=name):
             hw.linux_root_from_env(one_missing, site={})
     assert hw.linux_root_from_env(full, site={}) == ROOT
-    assert hw.linux_loader_env(ROOT) == full
+    expected_env = {**full, hw.LINUX_EXTRA_BOOTARGS_ENV: hw.linux_quiet_bootargs()}
+    assert hw.linux_loader_env(ROOT) == expected_env
+    words = hw.linux_quiet_bootargs().split()
+    assert words == [f"systemd.mask={unit}" for unit in hw.LINUX_MASKED_UNITS]
+    assert len(words) == 12
+    assert len(f"{'x' * 200} {hw.linux_quiet_bootargs()}") < 1024
 
 
 def test_the_kernel_and_initramfs_are_derived_when_unset() -> None:
@@ -6669,6 +6674,7 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     from_env = hw.linux_root_from_env({**base_env, hw.LINUX_DTB_ENV: str(dtb)}, site={})
     assert from_env.dtb == dtb.resolve()
     assert hw.linux_loader_env(from_env)[hw.LINUX_DTB_ENV] == str(dtb.resolve())
+    assert hw.linux_loader_env(from_env)[hw.LINUX_EXTRA_BOOTARGS_ENV] == ""
 
     # CLI override wins over environment.
     dtb2 = tmp_path / "override.dtb"
@@ -6734,6 +6740,8 @@ def test_linux_dtb_option_env_preflight_and_cli_dispatch(
     )
     assert hw.main() == 0
     assert seen[hw.LINUX_STAGE]["env"][hw.LINUX_DTB_ENV] == str(dtb.resolve())
+    assert seen[hw.LINUX_STAGE]["env"][hw.LINUX_EXTRA_BOOTARGS_ENV] == ""
+    assert "Using the boot arguments in the supplied DTB." in capsys.readouterr().out
     assert seen_expect == ["present"]
 
     # Use a temporary repo so local VCU118 build metadata cannot select a mode.

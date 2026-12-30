@@ -585,7 +585,9 @@ write access to its `usr/local/bin`, and a Linux cross compiler
 (`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian
 kernel with the matching initramfs from the export. `FROST_LINUX_KERNEL`,
 `FROST_LINUX_INITRD` and `FROST_LINUX_DTB` (or `--linux-dtb`) override the
-packed inputs. Environment variables override `site.env`. Before the first
+packed inputs. The regression adds `systemd.mask=` arguments when it
+generates the device tree. Supplied DTBs and prebuilt images use their
+existing boot arguments. Environment variables override `site.env`. Before the first
 stage the runner builds or reuses the test userspace and firmware and checks
 `dtc`, the NFS setup and any supplied DTB's header and size. A preflight failure
 exits with status 1. With `--keep-going`, other stages run and `linux_boot`
@@ -812,7 +814,11 @@ the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
 
 The full set has 26 timed sections of at least ten seconds each. Allow
 additional time for compilation, loading and Debian startup. The eight
-Linux measurements share one boot.
+Linux measurements share one boot. With a generated DTB, that boot masks
+the guest's periodic timers and scheduler services (`apt-daily`,
+`apt-daily-upgrade`, `dpkg-db-backup`, `e2scrub_all`, `fstrim`, `logrotate`,
+`systemd-tmpfiles-clean`, `cron`, `crond`, `atd`, `anacron`) via
+`systemd.mask=` kernel arguments.
 
 Use Buildroot's GCC 16.2 for the static Linux programs. With another GCC
 version, the default selection marks a program that fails to build or install
