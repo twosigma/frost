@@ -58,6 +58,16 @@ async def test_allocation_overrides_and_reused_addresses(dut: Any) -> None:
         cdb_addresses = [rng.choice(candidates) for _ in range(2)]
         cdb_values = [rng.getrandbits(data_width) for _ in range(2)]
 
+        if depth + 1 <= cycle <= depth + 4:
+            # Both slots take turns writing row zero. The link address
+            # changes on every write and the tag flips with each slot.
+            slot = (cycle - depth - 1) & 1
+            enables = [int(slot == 0), slot]
+            branches = enables.copy()
+            addresses = [0, 0]
+            links[slot] = cycle | ((1 - slot) << min(128, link_width - 1))
+            cdb_enables = [0, 0]
+
         def packed(values: list[int], width: int) -> int:
             return values[0] | (values[1] << width)
 

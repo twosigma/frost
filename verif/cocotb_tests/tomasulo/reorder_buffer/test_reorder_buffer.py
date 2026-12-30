@@ -4925,6 +4925,62 @@ WIDE_VALUE = (
 
 if RVY:
 
+    async def check_call_links(dut: Any, calls: tuple[tuple[bool, bool], ...]) -> None:
+        """Check all six bypass reads across a full flush and immediate tag reuse."""
+        dut_if, _ = await setup_test(dut)
+        dut.i_commit_hold.value = 1
+        held_tags = None
+        for n, pair in enumerate(calls):
+            # Change address, metadata and tag on each reuse. The two
+            # slots share the PCC fields and have distinct link addresses.
+            high = ((0x1234567 ^ n) << 65) | (((n + 1) & 1) << 64) | (0x8888 + n)
+            dut.i_rvy_link_hi.value = high
+            reqs = []
+            for slot, call in enumerate(pair):
+                pc = 0x1800 + 0x20 * n + 4 * slot
+                reqs.append(
+                    make_branch_request(
+                        pc=pc,
+                        predicted_taken=True,
+                        predicted_target=pc + 16,
+                        branch_target=pc + 16,
+                        is_jal=True,
+                        is_call=True,
+                        link_addr=pc + 4,
+                    )
+                    if call
+                    else make_simple_alloc_request(pc=pc, rd=5)
+                )
+            first, second = await drive_dual_alloc(dut_if, reqs[0], reqs[1])
+            assert first[0] and second[0]
+            tags = (first[1], second[1])
+            if held_tags is not None:
+                assert tags == held_tags
+            held_tags = tags
+            expected = tuple(
+                ((high << 64) | req.link_addr) if req.is_jal else 0 for req in reqs
+            )
+            dut.i_rvy_link_hi.value = 0
+            dut_if.set_bypass_tags(tags * 3)
+            await Timer(100, unit="ps")
+            assert dut_if.read_bypass_values() == expected * 3
+            # The flush coincides with the pending write's drain. Reuse
+            # the addresses on the first allocation edge afterwards.
+            dut_if.drive_full_flush()
+            await dut_if.step()
+            dut_if.clear_full_flush()
+            assert dut_if.empty
+
+    @cocotb.test()
+    async def test_rvy_call_link_reuse(dut: Any) -> None:
+        """A tagged call in either slot keeps its whole link across reuse."""
+        await check_call_links(dut, ((True, False), (False, True), (True, False)))
+
+    @cocotb.test()
+    async def test_rvy_two_call_links(dut: Any) -> None:
+        """The unrestricted four-bank ROB accepts two call links together."""
+        await check_call_links(dut, ((True, True), (True, True)))
+
     @cocotb.test()
     async def test_wide_cdb_value_to_commit(dut: Any) -> None:
         """A completion value reaches the commit output with every bit."""
