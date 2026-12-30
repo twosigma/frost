@@ -476,8 +476,8 @@ The U-Boot build fetches its pinned v2026.10 source revision into
 `sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration.
 By default the firmware is for the default bitstream: `bootrom` and `fsbl` are
 built for its 125 MHz clock and `dts/gen_device_tree.py` writes the hybrid
-design's device tree (scalar or default VLEN 256). `VECTOR=0` is for the scalar
-hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
+design's device tree (scalar, or vector at `VLEN` 128, 256 or 512). `VECTOR=0`
+is for the scalar hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
 
 For the design without RVY, pass `RVY_HYBRID=0` (and `--no-rvy-hybrid` to the
 packer). The scalar device tree is compiled from `dts/frost_vcu118.dts`. For
@@ -492,9 +492,10 @@ python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --vlen 512 --out
 The non-RVY vector build uses `dts/frost_vcu118_vector.dts` and sets both ISA
 properties for the selected length. It writes `frost_vector.dtb` at 256,
 `frost_vector_v128.dtb` at 128 and `frost_vector_v512.dtb` at 512 in
-`boards/vcu118/`. For the RVY hybrid flash build (`RVY_HYBRID=1`), only scalar
-and VLEN 256 have generated flash device trees (`frost_hybrid.dtb` and
-`frost_hybrid_vector.dtb`).
+`boards/vcu118/`. The RVY hybrid flash build (`RVY_HYBRID=1`) writes
+`frost_hybrid.dtb` for the scalar design and `frost_hybrid_vector.dtb`
+(`_v128` and `_v512` at those lengths) for the vector design; the packer picks
+the tree by `--vlen`.
 
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
