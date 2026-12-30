@@ -1034,9 +1034,9 @@ module frost_tag_controller #(
   // three cycles, and home requests for two arbitrary memory lines only, the
   // watched one and f_other.
   localparam logic [1:0] FTrFifo = 2'd0;
-  localparam logic [1:0] FTrEng = 2'd1;
-  localparam logic [1:0] FTrRel = 2'd2;
-  localparam logic [1:0] FTrOut = 2'd3;
+  localparam logic [1:0] FTrEng  = 2'd1;
+  localparam logic [1:0] FTrRel  = 2'd2;
+  localparam logic [1:0] FTrOut  = 2'd3;
   logic [7:0] f_fetch_age_q, f_evict_age_q;
 `ifdef F_TAGCTL_FAIR
 `ifndef F_TAGCTL_JOINT

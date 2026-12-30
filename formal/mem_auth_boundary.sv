@@ -285,7 +285,8 @@ module mem_auth_boundary #(
       p_store_capture :
       assert (
           (dut.sq_addr_update_capture_valid == (dut.o_mem_rs_issue.mem_needs_sq &&
-              (dut.o_mem_rs_issue.valid || (dut.mem_auth_wait && dut.mem_rs_ready_without_auth)))) &&
+              (dut.o_mem_rs_issue.valid ||
+               (dut.mem_auth_wait && dut.mem_rs_ready_without_auth)))) &&
           (dut.sq_data_update_capture_valid == dut.sq_addr_update_capture_valid)
       );
       if (dut.mem_auth_wait) begin

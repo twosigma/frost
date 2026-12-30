@@ -71,11 +71,11 @@ module rvy_fabric_drain (
     if (r_stall_q == 2'd2) assume (!any_r_stall);
     if (b_stall_q == 2'd2) assume (!any_b_stall);
   end
-  wire arready = !any_ar_stall;
-  wire awready = !any_aw_stall;
-  wire wready  = !any_w_stall;
-  wire r_go    = !any_r_stall;
-  wire b_go    = !any_b_stall;
+  wire  arready = !any_ar_stall;
+  wire  awready = !any_aw_stall;
+  wire  wready = !any_w_stall;
+  wire  r_go = !any_r_stall;
+  wire  b_go = !any_b_stall;
 
   // The boot fetch since the last reset: accepted into the fabric
   // (fetch_sent_q) and answered by o_fetch_resp_valid (booted_q). Only after
@@ -137,7 +137,8 @@ module rvy_fabric_drain (
   end
   wire rvalid = r_go && ready_r != '0;
   wire [5:0] rid = pick < 3'd2 ? 6'(pick) : pick == 3'd2 ? 6'd32 : 6'd34 + 6'(pick == 3'd4);
-  wire bvalid = b_go && write_owed_q && aw_seen_q && w_seen_q && (!write_alias || alias_q == Answer);
+  wire bvalid = b_go && write_owed_q && aw_seen_q && w_seen_q &&
+      (!write_alias || alias_q == Answer);
   wire r_fire = rvalid && rready, b_fire = bvalid && bready;
   wire alias_done = (alias_write_q && b_fire && write_alias) ||
       (!alias_write_q && r_fire && pick == 3'd2);

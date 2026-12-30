@@ -767,17 +767,23 @@ logic rvy_past_q = 1'b0;
 always_ff @(posedge i_clk) begin
   rvy_past_q <= 1'b1;
   if (!rst) begin
-    if (hart_read_valid && hart_read_error)
-      p_rvy_read_error_no_ctag : assert (!hart_read_ctag);
+    if (hart_read_valid && hart_read_error) p_rvy_read_error_no_ctag : assert (!hart_read_ctag);
     if (rvy_past_q && !$past(rst) && $past(hart_read_valid && !i_read_ready))
       p_rvy_read_cap_stable :
-      assert (hart_read_valid && hart_read_ctag == $past(hart_read_ctag) &&
-          hart_read_hi == $past(hart_read_hi));
+      assert (hart_read_valid && hart_read_ctag == $past(
+          hart_read_ctag
+      ) && hart_read_hi == $past(
+          hart_read_hi
+      ));
     if (rvy_past_q && !$past(rst) && $past(!hart_read_valid || i_read_ready) && hart_read_valid)
       p_rvy_read_cap_source :
-      assert ({hart_read_ctag, hart_read_hi} ==
-          ($past(hart.rd_response) ? $past(hart.rd_cap_q[hart.rd_result]) :
-           $past(hart.bypass_cap)));
+      assert ({hart_read_ctag, hart_read_hi} == ($past(
+          hart.rd_response
+      ) ? $past(
+          hart.rd_cap_q[hart.rd_result]
+      ) : $past(
+          hart.bypass_cap
+      )));
     if (mem_req_valid && !mem_req_write)
       p_rvy_mem_req_read_ctag_zero : assert (mem_req_ctag == 4'd0);
     if (mem_req_valid && mem_req_write)

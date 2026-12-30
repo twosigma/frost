@@ -1,5 +1,5 @@
 /*
- *    Copyright (c) 2026 John Goodacre.
+ *    Copyright 2026 Two Sigma Open Source, LLC
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -107,7 +107,7 @@ module rvy_cap_unit_pipe (
     riscv_pkg::yval_t c1, c2;
     riscv_pkg::ydrv_t d1, d2, out_d;
     riscv_pkg::ybounds_t b1, b2;
-    riscv_pkg::ysetb_t sb;
+    riscv_pkg::ysetb_t  sb;
     riscv_pkg::ypermc_t pc;
 `ifdef FROST_RVY_HYBRID
     riscv_pkg::ymt_t mw;
@@ -164,15 +164,15 @@ module rvy_cap_unit_pipe (
         r_meta = c2.addr;
       end
       riscv_pkg::YBNDSW, riscv_pkg::YBNDSRW: begin
-        r_addr = c1.addr;
-        r_meta = {c1.meta[63:27], sb.bnd};
-        r_tag = c1.ctag && !s1 && in_b && (sb.exact || (i_rs_issue.op == riscv_pkg::YBNDSRW));
+        r_addr  = c1.addr;
+        r_meta  = {c1.meta[63:27], sb.bnd};
+        r_tag   = c1.ctag && !s1 && in_b && (sb.exact || (i_rs_issue.op == riscv_pkg::YBNDSRW));
         clr_mal = 1'b1;
       end
       riscv_pkg::YBLD: begin
-        r_addr = c2.addr;
-        r_meta = c2.meta;
-        r_tag = c1.ctag && !s1 && sub_ok;
+        r_addr  = c2.addr;
+        r_meta  = c2.meta;
+        r_tag   = c1.ctag && !s1 && sub_ok;
         clr_mal = 1'b1;
       end
       riscv_pkg::YSEALE: begin
@@ -198,8 +198,9 @@ module rvy_cap_unit_pipe (
       default: ;
     endcase
     out_d = riscv_pkg::yderive(r_meta);
-    eval_value = W'({out_d ^ riscv_pkg::YDrvZero, r_tag && !(clr_mal && out_d.malformed), r_meta,
-                     r_addr});
+    eval_value = W'({
+      out_d ^ riscv_pkg::YDrvZero, r_tag && !(clr_mal && out_d.malformed), r_meta, r_addr
+    });
   end
 
   // Reference pipeline (stage P, stage A, 4-entry FIFO) tracking ownership
@@ -231,6 +232,8 @@ module rvy_cap_unit_pipe (
   logic [TagW-1:0] c_first_tag_q;
   logic [W-1:0] c_first_val_q;
 
+  wire pick_now = i_issue_valid && !ref_watch_active && f_pick;
+
   always_ff @(posedge i_clk) begin
     f_init <= 1'b0;
     if (!i_rst_n || i_flush) begin
@@ -256,24 +259,25 @@ module rvy_cap_unit_pipe (
         c_full_flushed_q <= 1'b1;
       end
     end else begin
-      logic pick_now;
-      pick_now = i_issue_valid && !ref_watch_active && f_pick;
       ref_p_valid <= i_issue_valid;
-      ref_p_flushed <= i_issue_valid && i_flush_en &&
-          ref_younger(i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag);
+      ref_p_flushed <= i_issue_valid && i_flush_en && ref_younger(
+          i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+      );
       ref_p_tag <= i_rs_issue.rob_tag;
       ref_p_watch <= pick_now;
 
       ref_a_valid <= ref_p_valid;
-      ref_a_flushed <= ref_p_valid && (ref_p_flushed ||
-          (i_flush_en && ref_younger(ref_p_tag, i_flush_tag, i_rob_head_tag)));
+      ref_a_flushed <= ref_p_valid && (ref_p_flushed || (i_flush_en && ref_younger(
+          ref_p_tag, i_flush_tag, i_rob_head_tag
+      )));
       ref_a_tag <= ref_p_tag;
       ref_a_watch <= ref_p_watch;
 
       if (i_flush_en) begin
         for (int i = 0; i < FifoDepth; i++) begin
-          if (ref_q_valid[i] && !ref_q_flushed[i] &&
-              ref_younger(ref_q_tag[i], i_flush_tag, i_rob_head_tag))
+          if (ref_q_valid[i] && !ref_q_flushed[i] && ref_younger(
+                  ref_q_tag[i], i_flush_tag, i_rob_head_tag
+              ))
             ref_q_flushed[i] <= 1'b1;
         end
       end
@@ -284,8 +288,9 @@ module rvy_cap_unit_pipe (
       end
       if (ref_push) begin
         ref_q_valid[ref_wr_ptr] <= 1'b1;
-        ref_q_flushed[ref_wr_ptr] <= i_flush_en &&
-            ref_younger(ref_a_tag, i_flush_tag, i_rob_head_tag);
+        ref_q_flushed[ref_wr_ptr] <= i_flush_en && ref_younger(
+            ref_a_tag, i_flush_tag, i_rob_head_tag
+        );
         ref_q_tag[ref_wr_ptr] <= ref_a_tag;
         ref_q_watch[ref_wr_ptr] <= ref_a_watch;
         ref_wr_ptr <= ref_wr_ptr + 2'd1;
@@ -302,7 +307,8 @@ module rvy_cap_unit_pipe (
         ref_watch_active <= 1'b1;
         ref_watch_val <= eval_value;
         ref_watch_op <= i_rs_issue.op;
-      end else if ((ref_pop && ref_out_watch) || (ref_a_valid && ref_a_flushed && ref_a_watch)) begin
+      end else if ((ref_pop && ref_out_watch) ||
+                   (ref_a_valid && ref_a_flushed && ref_a_watch)) begin
         ref_watch_active <= 1'b0;
       end
 
@@ -313,10 +319,11 @@ module rvy_cap_unit_pipe (
         c_first_tag_q  <= done.tag;
         c_first_val_q  <= done.value;
       end
-      if (i_flush_en && ((ref_p_valid && !ref_p_flushed &&
-                          ref_younger(ref_p_tag, i_flush_tag, i_rob_head_tag)) ||
-                         (ref_a_valid && !ref_a_flushed &&
-                          ref_younger(ref_a_tag, i_flush_tag, i_rob_head_tag))))
+      if (i_flush_en && ((ref_p_valid && !ref_p_flushed && ref_younger(
+              ref_p_tag, i_flush_tag, i_rob_head_tag
+          )) || (ref_a_valid && !ref_a_flushed && ref_younger(
+              ref_a_tag, i_flush_tag, i_rob_head_tag
+          ))))
         c_killed_young_q <= 1'b1;
     end
   end

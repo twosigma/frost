@@ -63,8 +63,10 @@ module l2tlb_flow #(
     end else begin
       f_walk_pending_q <= !i_discard && (f_walk_send || (f_walk_pending_q && !i_ptw_resp_valid));
       if (f_rvy_started && o_resp_valid) begin
-        if (f_walk_pass) p_flow_rvy_passthrough : assert (o_resp_rvy == i_ptw_resp_rvy);
-        else p_flow_rvy_hit_clean : assert (!o_resp_rvy.leaf_a0);
+        if (f_walk_pass)
+          p_flow_rvy_passthrough :
+          assert (o_resp_rvy == i_ptw_resp_rvy);
+          else p_flow_rvy_hit_clean : assert (!o_resp_rvy.leaf_a0);
       end
     end
   end
