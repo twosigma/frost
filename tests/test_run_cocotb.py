@@ -5926,7 +5926,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
         description=(
-            "Integer and FP operand widths, packed dot bounds and widening accumulator overlap "
+            "Integer and FP operand widths, matrix group alignment and aliases, packed dot bounds and widening accumulator overlap "
             "legality"
         ),
         extra_env=(("FROST_VECTOR_TEST_FP", "1"),),
@@ -6097,7 +6097,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
         unit_shard="h",
-        description="Default-on BF16 geometry, full SEW and restart bounds against independent intervals",
+        description=(
+            "BF16 geometry, matrix register groups, full SEW and restart bounds "
+            "against independent intervals"
+        ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
         extra_env=(("FROST_TEST_BF16", "1"),),
         required_cases=("operand_widths", "dot_bounds", "bf16_geometry"),

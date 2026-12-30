@@ -1156,7 +1156,10 @@ even a reset after the first launch cancels only the consumer.
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
 source fields and the old destination read by widening multiply-accumulate,
 on `vec_arith_legality`, the legality module that dispatch's registered check
-uses. Its legal controls include an upper-half overlap for widening addition,
+uses. Both width benches check matrix operand alignment and overlap. The
+accumulator uses eight registers at VLEN 256 and sixteen at VLEN 512.
+The cases cover both ends of the destination group and adjacent sources.
+The legal controls include an upper-half overlap for widening addition,
 which does not read the destination as an accumulator.
 The `verif/testrig/vector_source_widths_integer.S` trace checks these classes
 against the architectural reference with `test_testrig.py --trace
