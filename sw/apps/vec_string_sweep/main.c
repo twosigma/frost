@@ -71,12 +71,6 @@ extern char *strcpy_rvv_entry(char *, const char *) __asm__("strcpy_rvv");
 #error "invalid prefix source selection"
 #endif
 
-void *memcpy_rvv(void *dst, const void *src, size_t n);
-/* The shared memcpy implementation uses e8/m8 for every strip. */
-extern void *memcpy_m8_rvv(void *dst, const void *src, size_t n) __asm__("memcpy_rvv");
-void *memmove_rvv(void *dst, const void *src, size_t n);
-void *memset_rvv(void *dst, int c, size_t n);
-
 /* Build with -DVT_QUICK to step through long lengths by 7. Every early
  * prefix and page-boundary case still runs at each byte position. */
 #ifdef VT_QUICK
@@ -243,7 +237,9 @@ static void test_aligned_word_copies(void)
         VT_EQ(memcpy_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned memcpy return");
         VT_EQ(buffer_mismatch(b_, sizeof b_), 0, "aligned memcpy bytes and guards");
         memset(b_, 0x55, sizeof b_);
-        VT_EQ(memcpy_m8_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned m8 memcpy return");
+        void *result = n == 256 ? memcpy_m8_aligned_256_rvv(b_ + 16, a_ + 16)
+                                : memcpy_m8_rvv(b_ + 16, a_ + 16, n);
+        VT_EQ(result, b_ + 16, "aligned m8 memcpy return");
         VT_EQ(buffer_mismatch(b_, sizeof b_), 0, "aligned m8 memcpy bytes and guards");
     }
 }

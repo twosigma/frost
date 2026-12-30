@@ -83,3 +83,9 @@ VSTR_EARLY void strcpy_v(void)
 {
     strcpy_rvv((char *) vstr_output.bytes, (char *) vstr_text);
 }
+
+/* The word-loop comparison has a fixed length and two aligned arrays. */
+__attribute__((noinline, section(".vperf_short"))) void copy_m8_v(void)
+{
+    memcpy_m8_aligned_256_rvv(vstr_output.bytes, vstr_text);
+}

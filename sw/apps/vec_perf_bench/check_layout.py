@@ -56,7 +56,7 @@ FP_SYMBOLS = FP_ENTRIES | {
     "gemm_f32_tile4",
     "softmax_f32_group16_n64",
 }
-BLOCK_ENTRIES = {"daxpy_v", "popcount_v", "layernorm_v", "copy_m1_v"}
+BLOCK_ENTRIES = {"daxpy_v", "popcount_v", "layernorm_v", "copy_m1_v", "copy_m8_v"}
 SHORT_ENTRIES = BLOCK_ENTRIES | {"sum_v", "max_v", "set_v", "stride_v", "mac_i16_v"}
 OVERRIDDEN_ENTRIES = STRING_ENTRIES | FP_ENTRIES | SHORT_ENTRIES
 MOVED_SYMBOLS = STRINGS | FP_SYMBOLS | SHORT_ENTRIES

@@ -23,6 +23,13 @@ byte-vector loop handles other lengths and unaligned ranges that cannot use
 the fixed prefix. The assembly labels the shared bulk and remainder paths
 with local ELF function symbols for profiling and disassembly.
 
+For two eight-byte-aligned, non-overlapping buffers of exactly 256 bytes,
+`memcpy_m8_aligned_256_rvv` can start the first load without checking the
+length or the addresses. It copies sixteen doublewords at e64/m8, then
+copies the second half in pairs of scalar doublewords. The 128-byte vector
+strip fits at every supported VLEN. Call `memcpy_rvv` or the explicit
+`memcpy_m8_rvv` entry for arbitrary lengths and alignments.
+
 The length and search routines first align their input with byte reads, then
 probe eleven naturally aligned 64-bit words. Zbb byte masks locate the first
 NUL or search byte. Each aligned word lies within one page, so a string ending
