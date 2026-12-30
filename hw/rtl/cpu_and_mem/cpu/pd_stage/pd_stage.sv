@@ -2209,6 +2209,54 @@ module pd_stage #(
         (o_from_pd_to_id.btb_predicted_taken ? target_q :
          (o_from_pd_to_id.is_compressed ? after_short_q : after_long_q));
 
+`ifdef RVY_FETCH_CHECK_PROOF
+    // Check both candidate PCs even when neither is selected. Include
+    // arbitrary bounds, odd addresses, address wrap and translation.
+    wire [63:0] first_pc = i_from_if_to_pd.program_counter;
+    wire [1:0] short_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd2, i_rvy_fetch_translation_active);
+    wire [1:0] long_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd4, i_rvy_fetch_translation_active);
+    always_comb begin
+      p_short :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd2) ==
+              short_ref);
+      p_long :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd4) ==
+              long_ref);
+    end
+
+    // Reconstruct the sequential PC from the first parcel, as IF does.
+    // The simulation check below also compares with IF's actual PC.
+    wire [63:0] selected_pc = i_from_if_to_pd.btb_predicted_taken ?
+        i_from_if_to_pd.btb_predicted_target : first_pc + (pd_sel_compressed ? 64'd2 : 64'd4);
+    wire [1:0] selected_fault = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, selected_pc, i_rvy_fetch_translation_active);
+    logic seen_reset = 1'b0;
+    logic fault_ref;
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) begin
+        seen_reset <= 1'b1;
+        fault_ref  <= 1'b0;
+      end else if (!i_pipeline_ctrl.stall) begin
+        fault_ref <= !(i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop) &&
+            riscv_pkg::ypcc_fetch_cheri(selected_fault, i_from_if_to_pd_2.fetch_fault,
+                i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+      end
+      if (seen_reset) begin
+        p_selected : assert (o_rvy_fetch_cheri_2 == fault_ref);
+        c_short : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                         o_from_pd_to_id.is_compressed && o_q_cf[1]);
+        c_long : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                        !o_from_pd_to_id.is_compressed && o_q_cond_branch[1]);
+        c_target : cover (!o_from_pd_to_id_2.inject_nop && !fault_ref &&
+                          o_from_pd_to_id.btb_predicted_taken && o_q_cf[0]);
+        c_hold : cover (fault_ref && i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
+        c_keep : cover (fault_ref && o_q_cf == 2'b01 && !o_rvy_fetch_cheri);
+      end
+    end
+`endif
+
 `ifndef SYNTHESIS
     // A single check of the selected PC must agree even across a stall
     // that changes the live prediction, translation or PCC inputs.
