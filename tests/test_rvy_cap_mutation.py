@@ -540,14 +540,14 @@ def test_access_rel_proof_rejects_mutation(
         ),
         # A refused store completed at issue.
         (
-            "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
             "!mem_rs_issue_is_sc &&",
             "p_refused_store_never_completes",
         ),
         # A refused store given its store-queue address and data.
         (
             "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&\n"
-            "      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
             "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&",
             "p_refused_store_no_sq_valid",
         ),

@@ -10263,6 +10263,9 @@ if RVY:
             ("misaligned and refused", 0x8000_1000, _Y_NO_R, 8, _CHERI_LOAD),
             ("low RAM", 0x0002_0000, _Y_ROOT, 0, _LOAD_ACCESS),
             ("device window", 0x4000_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+            ("carry to device", 0x3FFF_FFF0, _Y_ROOT, 16, _LOAD_ACCESS),
+            ("below DDR", 0x8000_0000, _Y_ROOT, -16, _LOAD_ACCESS),
+            ("high alias", 0x1000_8000_0000, _Y_ROOT, 0, _LOAD_ACCESS),
         ]
         for name, base, meta, imm, cause in cases:
             launched, cdb, _tag = await _capability_load(dut, dut_if, base, meta, imm)
@@ -10290,6 +10293,37 @@ if RVY:
             ("misaligned and refused", base, _Y_NO_W, 8, global_meta, True, 0, 18),
             ("low RAM", 0x2_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
             ("device", 0x4000_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
+            (
+                "carry to device",
+                0x3FFF_FFF0,
+                _Y_ROOT,
+                16,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
+            ("carry to DDR", 0x7FFF_F810, _Y_ROOT, 2032, global_meta, True, 1, None),
+            (
+                "borrow from DDR",
+                0x8000_07F0,
+                _Y_ROOT,
+                -2048,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
+            (
+                "high alias",
+                0x1000_8000_0000,
+                _Y_ROOT,
+                0,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
         ]
         for tag, case in enumerate(cases):
             name, addr, auth, imm, meta, ctag, tag_out, cause = case

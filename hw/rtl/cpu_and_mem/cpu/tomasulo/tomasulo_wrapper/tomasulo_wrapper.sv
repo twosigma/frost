@@ -2136,6 +2136,8 @@ module tomasulo_wrapper #(
   logic mem_iss_cap_fault;
   // Either refusal: the access is withheld from the queues and faults.
   logic mem_iss_refused;
+  // The SQ and completion already take the shared PMA verdict last.
+  logic mem_iss_refused_without_pma;
   // Translation can take a pending check. Its range result follows the
   // issue by one cycle and overrides a capability alignment fault.
   logic dmmu_iss_refused;
@@ -2240,7 +2242,7 @@ module tomasulo_wrapper #(
   assign store_issue_translated = dmmu_store_ok && !dmmu_out_is_sc;
   assign store_issue_untranslated_without_pma =
       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !mem_rs_issue_is_sc &&
-      !(riscv_pkg::RVY && mem_iss_refused) &&
+      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
   // The store PMA verdict and the untranslated completion at issue (the
   // address lies where no bus response can fault the store). The
@@ -5997,6 +5999,11 @@ module tomasulo_wrapper #(
           p_initial_refusal : assert (dmmu_iss_refused == mem_iss_refused);
         end else begin
           p_authority_answer_present : assert (!check_bounds || decoded_q);
+          if (mem_iss_is_cap && !mem_iss_cheri_fault)
+            p_bare_cap_region_exact :
+            assert (mem_iss_cap_fault == ((|lq_effective_addr[3:0]) ||
+                (mem_iss_is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(lq_effective_addr) :
+                 !riscv_pkg::pma_cap_ok(lq_effective_addr, LOW_RAM_CAPS))));
         end
         if (!i_translation_active || !mem_range_pending)
           p_authority_exact :
@@ -6018,12 +6025,35 @@ module tomasulo_wrapper #(
     // test. A capability atomic may use cached main memory only
     // (pma_cap_atomic_ok). LR.Y faults with cause 5,
     // SC.Y and AMOSWAP.Y with 7, before an SC.Y looks at its reservation.
-    assign mem_iss_cap_fault = mem_iss_is_cap && !mem_iss_cheri_fault &&
-        ((|lq_effective_addr[3:0]) ||
-         (!i_translation_active &&
-          (mem_iss_is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(lq_effective_addr) :
-                                   !riscv_pkg::pma_cap_ok(lq_effective_addr, LOW_RAM_CAPS))));
-    assign mem_iss_refused = mem_iss_cheri_fault || mem_iss_cap_fault;
+    // This test is combined with the ordinary PMA result. On the FROST
+    // map a signed 12-bit offset can cross a page but cannot bridge the
+    // gaps between local RAM, devices and DDR. For an in-map sum:
+    //   local RAM has a base near zero, possibly just below it,
+    //   a device has base[34:29] equal to 1 or 2,
+    //   DDR has a base at least 0x7fff_f801 and below 16 GiB.
+    // Pointer masking leaves these six bits unchanged.
+    function automatic logic bare_cap_region_ok(input logic [riscv_pkg::XLEN-1:0] base,
+                                                input logic [riscv_pkg::XLEN-1:0] addr,
+                                                input logic atomic, input logic low_ram_caps);
+      logic cached, local_ram;
+      if (riscv_pkg::PmaUsesFrostMap && riscv_pkg::DdrLimit < 64'h2_0000_0000) begin
+        cached = !base[34] && ((|base[33:31]) || (&base[30:29]));
+        local_ram = base[34] || !(|base[33:29]);
+        bare_cap_region_ok = cached || (local_ram && !atomic && low_ram_caps);
+      end else begin
+        bare_cap_region_ok = atomic ? riscv_pkg::pma_cap_atomic_ok(addr) :
+            riscv_pkg::pma_cap_ok(addr, low_ram_caps);
+      end
+    endfunction
+    wire cap_region_ok = bare_cap_region_ok(
+        mem_rs_issue_base, lq_effective_addr, mem_iss_is_cap_atomic, LOW_RAM_CAPS
+    );
+    assign mem_iss_refused_without_pma = mem_iss_cheri_fault ||
+        (mem_iss_is_cap &&
+         ((|lq_effective_addr[3:0]) || (!i_translation_active && !cap_region_ok)));
+    assign mem_iss_refused = mem_iss_refused_without_pma ||
+        (!i_translation_active && mem_iss_is_cap && !store_addr_pma_ok);
+    assign mem_iss_cap_fault = mem_iss_refused && !mem_iss_cheri_fault;
 
     // What the authorising capability does to the capability the access
     // moves (riscv-cheri, C, LM, LG and SL permissions): the rules an LY,
@@ -6193,6 +6223,7 @@ module tomasulo_wrapper #(
   end else begin : gen_no_rvy_mem_auth
     assign mem_iss_cheri_fault = 1'b0;
     assign mem_iss_cap_fault = 1'b0;
+    assign mem_iss_refused_without_pma = 1'b0;
     assign mem_iss_refused = 1'b0;
     assign mem_iss_is_cap = 1'b0;
     assign mem_iss_store_hi_tag = '0;
@@ -6442,7 +6473,7 @@ module tomasulo_wrapper #(
   // without store_misalign_issue.
   (* keep = "true" *) logic store_update_without_pma;
   assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
-      !(riscv_pkg::RVY && mem_iss_refused) &&
+      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
 `ifndef SYNTHESIS
 `ifdef FORMAL
