@@ -419,6 +419,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("cdb_live_value_restore", "valw_prove"): 90,
     ("fp_pipe_lzc", "prove"): 90,
     ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
@@ -2466,8 +2467,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cdb_live_value_restore.sby",
-        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
-        tasks=("prove", "cover"),
+        "Both CDB lanes restore live ALU results or preserve tree data through RVY ValW",
+        tasks=("prove", "cover", "valw_prove"),
     ),
     FormalTarget(
         "fp_pipe_lzc.sby",
@@ -2548,12 +2549,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherent_rs_payload.sby",
-        "Coherent second-issue payload equals two-write banked storage.",
+        "Coherent second-issue payload equals two-write banked storage through RVY ValW.",
         tasks=(
             "coh_rs_payload4_prove",
             "coh_rs_payload8_prove",
             "coh_rs_payload16_prove",
             "coh_rs_payload_wide_prove",
+            "valw_prove",
         ),
     ),
     FormalTarget(
@@ -5201,12 +5203,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_link_value_ram.sby",
-        "Shared ROB link RAM matches reference reads under single-branch allocation",
+        "Shared ROB link RAM matches reference reads under single-branch allocation "
+        "including RVY link and CDB values",
         tasks=(
             "prove_bin",
             "prove_oh",
             "prove_narrow_bin",
             "prove_narrow_oh",
+            "valw_prove",
             "bmc_free_bin",
             "bmc_free_oh",
             "bmc_free_small_bin",
@@ -9830,6 +9834,7 @@ SBY_TASKS = [
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
     ("coh_rs_payload16_prove", "Coherent payload storage equality at sixteen entries."),
     ("coh_rs_payload_wide_prove", "Coherent payload storage equality at 125 bits."),
+    ("valw_prove", "Prove storage equality with full 154-bit RVY register values."),
     (
         "coh_rs_control_prove",
         "Coherent allocation masks and issue, immediate, shift and count controls with three sources.",
@@ -16593,7 +16598,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tage_start_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover", "cover_translation"],
-        "cdb_live_value_restore": ["prove", "cover"],
+        "cdb_live_value_restore": ["prove", "cover", "valw_prove"],
         "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
