@@ -1114,6 +1114,16 @@ module vec_unit #(
           (crypto_left_q[i] >= min_left);
     end
   end
+  // Check the current head while the issue logic decides whether it
+  // leaves the queue. A pop vetoes the result at the register.
+  (* keep = "true" *) wire crypto_compatible;
+  assign crypto_compatible = count_q != 0 &&
+        crypto_owner_q.valid && crypto_next.valid &&
+        crypto_owner_q.carry == crypto_next.carry &&
+        crypto_owner_q.wide == crypto_next.wide &&
+        crypto_owner_q.lmul == crypto_next.lmul &&
+        !(|crypto_conflict) &&
+        !(crypto_next.key && |(head_src_mask_q & (non_grp_wr_mask_q | tail_wr)));
   always_ff @(posedge i_clk) begin
     if (push) viq_crypto_q[tail_q] <= crypto_push;
     if (i_rst) begin
@@ -1132,13 +1142,7 @@ module vec_unit #(
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end
     end
-    crypto_clear_q <= !i_rst && count_q != 0 && !pop &&
-        crypto_owner_q.valid && crypto_next.valid &&
-        crypto_owner_q.carry == crypto_next.carry &&
-        crypto_owner_q.wide == crypto_next.wide &&
-        crypto_owner_q.lmul == crypto_next.lmul &&
-        !(|crypto_conflict) &&
-        !(crypto_next.key && |(head_src_mask_q & (non_grp_wr_mask_q | tail_wr)));
+    crypto_clear_q <= !i_rst && crypto_compatible && !pop;
   end
 
   // Port sharing. A full unmasked dot that started in an empty engine, or that
@@ -1177,6 +1181,14 @@ module vec_unit #(
     assign late_join = FP_ROLLING && !head_pair.cvt && next_is_fp &&
         (eng_int_stream_ready || eng_int_finishing);
 
+    // As with stream_compatible, keep the reservation checks independent
+    // of the pop that invalidates both verdicts.
+    (* keep = "true" *) wire join_compatible, peer_compatible;
+    assign join_compatible = head_fp_pair && dot_owned_q && !pair_fp_q && join_hit == '0 &&
+        !late_join;
+    assign peer_compatible = pair_fp_q && peer_hit == '0 && !eng_pair_starved &&
+        (head_pair.dot || (head_pair.grp && eng_pair_rd_done));
+
     always_ff @(posedge i_clk) begin
       if (push) viq_pair_q[tail_q] <= push_pair;
       if (join_fp) begin
@@ -1199,12 +1211,10 @@ module vec_unit #(
         pair_fp_q <= join_fp || (pair_fp_q && !fp_idle);
         // A pop invalidates both verdicts, including when an arriving
         // instruction replaces the last entry.
-        allow_join_q <= stable_head && head_fp_pair && dot_owned_q && !pair_fp_q &&
-            join_hit == '0 && !late_join;
+        allow_join_q <= stable_head && join_compatible;
         // A group reads the shared ports, so it waits for the last FP read.
         // A register that waits too long for port 0 stops further issue.
-        allow_peer_q <= stable_head && pair_fp_q && peer_hit == '0 && !eng_pair_starved &&
-            (head_pair.dot || (head_pair.grp && eng_pair_rd_done));
+        allow_peer_q <= stable_head && peer_compatible;
       end
     end
   end else begin : gen_no_pair

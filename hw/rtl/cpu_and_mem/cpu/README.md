@@ -1092,7 +1092,8 @@ bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
-first in the next cycle. `test_data_walk_train` checks 2,048 consecutive
+first on the next ready cycle if it is still waiting.
+`test_data_walk_train` checks 2,048 consecutive
 accepted D walks followed by one idle-select handoff across stalls; in `cpu_ooo`,
 the single-outstanding page-table walker lowers `i_ready` after each miss,
 `dmmu` asserts `o_walk_hold` only once per `S1` miss until accepted (`s1_walk_asked_q`),
@@ -2329,9 +2330,14 @@ every operation and operand, as Zvkt requires. A 72-bit adder with a
 separator bit after each byte serves every element width: a separator inside
 an element propagates the carry, one at an element boundary stops it and
 yields the element's carry out, which the compares and minimum and maximum
-use. Compares write one bit per element to `o_mask`. Two segmented barrels
-share constant taps across widths. The narrow port packs the shift result
-on every operation, including a rotate right for non-shift operations.
+use. Compares write one bit per element to `o_mask`. Bitwise operations,
+minimum, maximum, merge and move share one input to the final result mux.
+Each byte selects a truth table for its operand bits. One segmented barrel
+handles both directions. To shift or rotate left, the lane reverses its
+data bits on entry and exit. It reads the shift amounts in reverse element
+order without reversing the bits of each amount. The narrow port packs
+the shift result on every operation, including a rotate right for
+non-shift operations.
 Byte counts combine into wider leading, trailing and population counts.
 `vec_mul_lane` forms each element's full product with the signedness the
 operation selects and returns the low or high half, or an accumulate; its full
@@ -2360,7 +2366,9 @@ takes any input byte or zero, for the gathers, slides and compress that the
 sequencer turns into byte indices, and a rotator for slides by whole bytes and
 the alignment of unit-stride data to and from memory.
 `vec_clmul_lane` is one 64-bit carry-less multiply lane for `vclmul` and
-`vclmulh`. Each registered byte product uses 71 bits before alignment.
+`vclmulh`. Two Karatsuba splits reduce the work to nine 16-bit carry-less
+products. The lane registers these products together, then combines them
+with shifted XORs to return the full product and the selected half.
 `vec_ghash_shared` combines three lanes with Karatsuba multiplication and
 folds the 256-bit product modulo the GCM polynomial for `vghsh.vv` and
 `vgmul.vv`. Raw carry operations reuse the low and middle lanes (`u_ll` and
@@ -2374,7 +2382,8 @@ combines byte permutation with round-key addition and the column transforms,
 or produces the next key. All operands follow the same schedule.
 `vec_sha2_group` runs `vsha2ms`, `vsha2cl` and `vsha2ch` on one element group of
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
-carry-save adders and one carry adder, and the two rounds, like the message
+carry-save stages followed by a carry adder. Each sum uses only the
+stages needed for its operand count. The two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
 The executor reads a 128-bit AES, SHA-256 or GHASH group per beat at VLEN 128
 and two such groups per aligned 256-bit beat at VLEN 256 or 512. A 256-bit
@@ -2500,7 +2509,10 @@ LMUL up to one. Compress visits every source element in range and packs the
 selected ones. Divide and remainder use four divider lanes.
 `vec_fixed_lane` serves the reference executor in formal comparisons and
 has its own arithmetic tests. `vec_div_lane` uses radix-4 restoring division
-with leading-zero quotient-length skipping. Fast paths take two cycles,
+with leading-zero quotient-length skipping. The first two trial adders
+also form the power-of-two mask and triple divisor during preparation.
+The doubled divisor is a shift of the captured magnitude.
+Fast paths take two cycles,
 powers of two take three and the remaining cases take 5 to 36.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements

@@ -167,8 +167,8 @@ wire [1:0] ack_hold = home.ack_arbiter.selected_ports_q[1:0];
 wire tag_busy = home.array.phase_q >= 3 && home.array.phase_q <= 5;
 wire [3:0] seats[2];
 coh_g_t packet[3];
-coh_p_t probe;
-assign probe = home_p;
+coh_p_t overlap_probe;
+assign overlap_probe = home_p;
 
 always_ff @(posedge i_clk) begin
   if (!rst) begin
@@ -433,7 +433,7 @@ for (genvar e = 0; e < 2; e++) begin : gen_sc_service
         p_sc_engine_attempt : assert (sending_sc && !home.gen_engine[e].service.quick_q);
       if (probe_hold[e])
         p_sc_probe_offer :
-        assert (state == EngService && progress == EngProbeOffer && probe == sent);
+        assert (state == EngService && progress == EngProbeOffer && overlap_probe == sent);
       if (ack_hold[e])
         p_sc_ack_offer :
         assert (state == EngService && progress == EngProbeAck && overlap_ack == ack);

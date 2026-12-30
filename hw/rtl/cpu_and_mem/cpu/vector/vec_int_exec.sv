@@ -254,7 +254,11 @@ module vec_int_exec #(
   assign mask_unit_op = mask_scan || iota || id_op;
   assign wide_reduce = (f3 == 0) && ((f6 == 6'h30) || (f6 == 6'h31));
   assign reduce_op = ((f3 == 2) && (f6 < 8)) || wide_reduce;
-  assign narrow = iv && (f6[5:1] == 5'b10111);  // vnclip[u]
+  // Narrow clips read elements twice the destination width.
+  function automatic logic is_clip(input logic [31:0] op);
+    is_clip = (op[14:12] == 0 || op[14:12] == 3 || op[14:12] == 4) && op[31:27] == 5'b10111;
+  endfunction
+  assign narrow = is_clip(insn_q);
   assign extend_op = (f3 == 2) && (f6 == 6'h12);
   assign carry_op = iv && (f6 >= 6'h10) && (f6 <= 6'h13);
   assign carry_mask = carry_op && f6[0];
@@ -309,6 +313,48 @@ module vec_int_exec #(
       2'd2:    extract_elem64 = 64'(w0);
       default: extract_elem64 = lane;
     endcase
+  endfunction
+
+  // A gather supplies a byte offset. Compress supplies an element index
+  // that wraps at a register boundary. Select one 64-bit lane while
+  // decoding the position and width within that lane.
+  function automatic logic [63:0] perm_broadcast(
+      input logic [VLEN-1:0] data, input logic [ByteBits-1:0] pos, input logic [1:0] w,
+      input logic by_element, input logic valid);
+    logic [Lanes-1:0][63:0] lanes;
+    logic [LaneBits-1:0] group;
+    logic [63:0] lane;
+    logic [1:0] idx16;
+    logic idx32;
+    logic [7:0] e8;
+    logic [15:0] e16;
+    logic [31:0] e32;
+    lanes = data;
+    group = pos[ByteBits-1:3];
+    if (by_element) begin
+      unique case (w)
+        2'd0:    group = pos[ByteBits-1:3];
+        2'd1:    group = pos[ByteBits-2:2];
+        2'd2:    group = pos[ByteBits-3:1];
+        default: group = pos[ByteBits-4:0];
+      endcase
+    end
+    lane = lanes[group];
+    idx16 = by_element ? pos[1:0] : pos[2:1];
+    idx32 = by_element ? pos[0] : pos[2];
+    e8 = '0;
+    e16 = '0;
+    e32 = '0;
+    for (int i = 0; i < 8; i++) begin
+      e8 |= {8{valid && w == 2'd0 && pos[2:0] == 3'(i)}} & lane[8*i+:8];
+    end
+    for (int i = 0; i < 4; i++) begin
+      e16 |= {16{valid && w == 2'd1 && idx16 == 2'(i)}} & lane[16*i+:16];
+    end
+    for (int i = 0; i < 2; i++) begin
+      e32 |= {32{valid && w == 2'd2 && idx32 == 1'(i)}} & lane[32*i+:32];
+    end
+    perm_broadcast = {8{e8}} | {4{e16}} | {2{e32}} | ({64{valid && w == 2'd3}} & lane);
   endfunction
 
   function automatic logic [Bytes-1:0] perm_byte_en(input logic [ByteBits-1:0] boff,
@@ -690,17 +736,29 @@ module vec_int_exec #(
   // every vl up to VLMAX this equals last_beat == 0, and it keeps the
   // decrement, shift and group comparison out of the issue, VRF enable and
   // state paths.
+  wire at_beat_limit = rd_beat_q == rd_last_q;
   assign rd_last = (state == PRE) ?
       (reduce_op ? red_single_beat : (wide_mul ? wmul_single_beat : mul_single_beat)) :
-      (rd_beat_q == rd_last_q);
+      at_beat_limit;
   assign o_final_read = (rd_mul || rd_red) && rd_last;
-  // PRE cannot hand off, nor can a paused final multiply beat. Use the
-  // registered beat limit directly to keep PRE bound tests off issue paths.
-  // The queue gives vsmul exclusive ownership through its saturation write.
+  // On entry to GM_LAUNCH or GR_FEED, PRE has loaded the restart
+  // address or consumed the first beat. A stalled PRE recomputes the
+  // flag. A paired read in GM_LAUNCH holds both the beat and the flag.
+  logic [6:0] mul_start_beat, pre_stream_beat;
+  logic stream_last_q;
+  assign mul_start_beat = wide_mul ? (7'(first_g_raw) << WideSrcBeatShift) :
+      (7'(first_g_raw) << MulBeatShift);
+  assign pre_stream_beat = (grp_mul_op && offset_start) ? mul_start_beat : rd_beat_q + 7'd1;
+  always_ff @(posedge i_clk) begin
+    if (state == PRE) stream_last_q <= pre_stream_beat == last_beat;
+    else if (state == GR_FEED || (state == GM_LAUNCH && !i_pair_grant))
+      stream_last_q <= (rd_beat_q + 7'd1) == rd_last_q;
+  end
+  // A paused multiply cannot hand off its read ports. The queue gives
+  // vsmul exclusive ownership through its saturation write.
   assign o_stream_ready = !(MulLanes == 8 && fractional) && (
       (state == GM_WAIT || state == GR_WAIT) ||
-      ((state == GM_LAUNCH) && (rd_beat_q == rd_last_q) && !i_pair_grant) ||
-      ((state == GR_FEED) && (rd_beat_q == rd_last_q)));
+      (stream_last_q && (state == GR_FEED || (state == GM_LAUNCH && !i_pair_grant))));
   assign o_finishing = (state == IDLE) && we_q;
   assign accept = i_valid && (STREAM_ISSUE || o_idle);
   always_ff @(posedge i_clk) begin
@@ -771,10 +829,61 @@ module vec_int_exec #(
   logic [Bytes-1:0] div_grp_mask, div_snap_pending, div_wb_elem_be;
   logic [VLEN-1:0] div_cur_v0, div_wb_rep;
   logic div_pend_valid, div_avail_any, div_issue_fire, div_wb_valid, div_run_done;
-  logic [ByteBits-1:0] div_pend_elem, div_pend_boff, div_wb_elem, div_wb_boff;
+  logic [ByteBits-1:0] div_pend_elem, div_wb_elem, div_wb_boff;
   logic [DivLaneBits-1:0] div_avail_lane, div_wb_lane;
   logic [63:0] div_raw_a, div_raw_b, div_ext_a, div_ext_b, div_wb_res;
   logic [2:0] div_g_next;
+
+  // Each group picks its first live element while the earlier groups
+  // report whether they are empty. Only the destination needs a binary
+  // index. Both operands use the same one-hot selection.
+  localparam int unsigned DivGroups = Bytes / 4;
+  (* keep = "true" *) logic [DivGroups-1:0] div_group_live;
+  (* keep = "true" *) logic [Bytes-1:0] div_pick;
+  for (genvar g = 0; g < DivGroups; g++) begin : gen_div_pick
+    wire [3:0] pending = div_pending_mask_q[4*g+:4];
+    wire eligible = (div_group_live & DivGroups'((1 << g) - 1)) == '0;
+    assign div_group_live[g] = |pending;
+    for (genvar i = 0; i < 4; i++) begin : gen_slot
+      assign div_pick[4*g+i] = eligible && pending[i] && !(|(pending & 4'((1 << i) - 1)));
+    end
+  end
+
+  // DIV_SNAP masks out elements past the end of this register. For each
+  // byte position only one element per supported width can start there.
+  logic [  Bytes-1:0] div_byte_sel;
+  // Keep the width enables separate so the first pick need only drive
+  // the low bytes directly. Each upper piece has its own select.
+  (* keep = "true" *)logic [Bytes/2-1:0] div_half_sel;
+  (* keep = "true" *)logic [Bytes/4-1:0] div_word_sel;
+  (* keep = "true" *)logic [Bytes/8-1:0] div_double_sel;
+  always_comb begin
+    for (int i = 0; i < Bytes; i++) begin
+      unique case (sew_q)
+        2'd0: div_byte_sel[i] = div_pick[i];
+        2'd1: div_byte_sel[i] = i % 2 == 0 && div_pick[i/2];
+        2'd2: div_byte_sel[i] = i % 4 == 0 && div_pick[i/4];
+        default: div_byte_sel[i] = i % 8 == 0 && div_pick[i/8];
+      endcase
+    end
+    for (int i = 0; i < Bytes / 2; i++) div_half_sel[i] = sew_q != 0 && div_byte_sel[2*i];
+    for (int i = 0; i < Bytes / 4; i++) div_word_sel[i] = sew_q[1] && div_byte_sel[4*i];
+    for (int i = 0; i < Bytes / 8; i++) div_double_sel[i] = sew_q == 3 && div_byte_sel[8*i];
+  end
+
+  function automatic logic [63:0] div_operand(input logic [VLEN-1:0] data);
+    div_operand = '0;
+    for (int i = 0; i < Bytes; i++) div_operand[7:0] |= {8{div_byte_sel[i]}} & data[8*i+:8];
+    for (int i = 0; i < Bytes / 2; i++) begin
+      div_operand[15:8] |= {8{div_half_sel[i]}} & data[16*i+8+:8];
+    end
+    for (int i = 0; i < Bytes / 4; i++) begin
+      div_operand[31:16] |= {16{div_word_sel[i]}} & data[32*i+16+:16];
+    end
+    for (int i = 0; i < Bytes / 8; i++) begin
+      div_operand[63:32] |= {32{div_double_sel[i]}} & data[64*i+32+:32];
+    end
+  endfunction
 
   always_comb begin
     unique case (sew_q)
@@ -813,8 +922,8 @@ module vec_int_exec #(
 
     div_pend_valid = |div_pending_mask_q;
     div_pend_elem  = '0;
-    for (int i = Bytes - 1; i >= 0; i--) begin
-      if (div_pending_mask_q[i]) div_pend_elem = ByteBits'(i);
+    for (int i = 0; i < Bytes; i++) begin
+      div_pend_elem |= {ByteBits{div_pick[i]}} & ByteBits'(i);
     end
     for (int k = 0; k < DivLanes; k++) begin
       div_lane_avail[k] = !div_lane_busy_q[k] && !div_lane_done_q[k] &&
@@ -827,9 +936,8 @@ module vec_int_exec #(
     end
     div_issue_fire = (state == DIV_RUN) && div_pend_valid && div_avail_any;
 
-    div_pend_boff = ByteBits'(div_pend_elem << sew_q);
-    div_raw_a = extract_elem64(regs_q[0], div_pend_boff, sew_q);
-    div_raw_b = use_scalar ? cut(scalar_q, sew_q) : extract_elem64(regs_q[1], div_pend_boff, sew_q);
+    div_raw_a = div_operand(regs_q[0]);
+    div_raw_b = use_scalar ? cut(scalar_q, sew_q) : div_operand(regs_q[1]);
     div_ext_a = f6[0] ? sext(div_raw_a, sew_q) : div_raw_a;
     div_ext_b = f6[0] ? sext(div_raw_b, sew_q) : div_raw_b;
 
@@ -971,7 +1079,7 @@ module vec_int_exec #(
   logic cp_iss_q, cp_cap_q, cp_r1_v_q, cp_ex_v_q;
   // Compress datapath flops (reset-free).
   logic [VLEN-1:0] cp_buf_q;
-  logic [Bytes-1:0] cp_be_q;
+  logic [Bytes-1:0] cp_be_q, cp_elem_be_q;
 
   // Combinational slide/gather/compress datapath helpers.
   logic [63:0] sl_off_val_d;
@@ -989,12 +1097,12 @@ module vec_int_exec #(
   logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
   (* keep = "true" *) perm_masks_t perm_masks;
   (* keep = "true" *) logic [Bytes-1:0] perm_in_range;
-  logic [Bytes-1:0] ga_sc_wbe, ga_elem_be, cp_elem_be;
+  logic [Bytes-1:0] ga_sc_wbe, ga_elem_be;
   logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
   logic [MaskBits+2:0] ga_wb_dbyte, cp_out_dbyte;
-  logic [63:0] ga_ex_val, ga_src_elem, cp_src_elem;
+  logic [63:0] ga_ex_val, ga_src_elem;
   logic [63:0] ga_short_word, ga_long_word, ga_word;
   logic [VLEN-1:0] ga_rep_word, cp_rep_word, sl_rep_word, perm_wdata_d;
   logic [ByteBits-1:0] ga_src_byte_d;
@@ -1002,7 +1110,7 @@ module vec_int_exec #(
   logic [Bytes-1:0] perm_wbe_d;
   logic ga_src_valid_d, ga_wb_v, ga_wb_act, ga_wb_last;
 
-  logic cp_m1, cp_sel, cp_full, cp_last;
+  logic cp_m1_q, cp_sel, cp_full, cp_last;
   // Share the four partial reads. Keep the last mask selection
   // for the byte enables separate from the wide data mux.
   (* keep = "true" *)logic [3:0] cp_mask_bits;
@@ -1010,6 +1118,28 @@ module vec_int_exec #(
   (* keep = "true" *) logic cp_mask_data, cp_mask_off;
   logic [Bytes-1:0] cp_next_be;
   logic perm_wb_fire;
+
+  // Look up vs1 as the index moves to execute. On the snapshot
+  // edge the new mask is still on the read port.
+  always_ff @(posedge i_clk) begin
+    if (cp_r1_v_q) cp_m1_q <= cp_cap_q ? i_rdata[1][perm_r1_idx_q] : mask1_q[perm_r1_idx_q];
+  end
+
+  // The count addresses the destination register. Rotate the byte
+  // enables by one element on each selection, including a flush.
+  // The top byte marks the last slot at every element width.
+  always_ff @(posedge i_clk) begin
+    if (state == PRE) begin
+      cp_elem_be_q <= perm_byte_en('0, sew_q);
+    end else if (cp_ex_v_q && cp_m1_q) begin
+      unique case (sew_q)
+        2'd0:    cp_elem_be_q <= {cp_elem_be_q[Bytes-2:0], cp_elem_be_q[Bytes-1]};
+        2'd1:    cp_elem_be_q <= {cp_elem_be_q[Bytes-3:0], cp_elem_be_q[Bytes-1-:2]};
+        2'd2:    cp_elem_be_q <= {cp_elem_be_q[Bytes-5:0], cp_elem_be_q[Bytes-1-:4]};
+        default: cp_elem_be_q <= {cp_elem_be_q[Bytes-9:0], cp_elem_be_q[Bytes-1-:8]};
+      endcase
+    end
+  end
 
   if (Lanes == 2) begin : gen_sl_coarse_l2
     assign sl_s1_next = sl_coarse[0] ? sl_comb_in[64+:(VLEN+56)] : sl_comb_in[0+:(VLEN+56)];
@@ -1114,34 +1244,30 @@ module vec_int_exec #(
 
     cp_out_dbyte = (MaskBits + 3)'(out_idx_q[MaskBits-1:0]) << sew_q;
     ga_elem_be = perm_byte_en(ga_wb_dbyte[ByteBits-1:0], sew_q);
-    cp_elem_be = perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q);
 
-    // Each operation formats its source independently. The state selects
-    // complete bytes after lane selection, element extraction and replication.
-    // Scalar gather always captures port zero. G3 uses the saved
-    // register and G5 uses the later port read. Select the completed
-    // broadcast so neither mode bit gates the source or its index.
+    // The scalar gather captures port zero. G3 uses the saved register,
+    // and G5 uses the later read. The mode and index validity qualify
+    // each local element select independently of lane selection.
     ga_src_elem = extract_elem64(i_rdata[0], ga_sc_byte_q, sew_q);
-    cp_src_elem = extract_elem64(i_rdata[0], ByteBits'(perm_ex_idx_q << sew_q), sew_q);
-    ga_short_word = replicate64(extract_elem64(regs_q[0], ga_g3_byte_q, sew_q), sew_q);
-    ga_long_word = replicate64(extract_elem64(i_rdata[0], ga_g5_byte_q, sew_q), sew_q);
-    ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) |
-        ({64{!ga_sc_q && ga_single_q && ga_g3_valid_q}} & ga_short_word) |
-        ({64{!ga_sc_q && !ga_single_q && ga_g5_valid_q}} & ga_long_word);
+    ga_short_word = perm_broadcast(regs_q[0], ga_g3_byte_q, sew_q, 1'b0,
+                                   !ga_sc_q && ga_single_q && ga_g3_valid_q);
+    ga_long_word = perm_broadcast(i_rdata[0], ga_g5_byte_q, sew_q, 1'b0,
+                                  !ga_sc_q && !ga_single_q && ga_g5_valid_q);
+    ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) | ga_short_word | ga_long_word;
     ga_rep_word = {Lanes{ga_word}};
-    cp_rep_word = {Lanes{replicate64(cp_src_elem, sew_q)}};
+    cp_rep_word = {
+        Lanes{perm_broadcast(i_rdata[0], perm_ex_idx_q[ByteBits-1:0], sew_q, 1'b1, 1'b1)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
-    cp_m1 = mask1_q[perm_ex_idx_q];
     cp_mask_quarter = perm_ex_idx_q[MaskBits-1-:2];
     for (int q = 0; q < 4; q++) begin
       cp_mask_bits[q] = mask0_q[{2'(q), perm_ex_idx_q[MaskBits-3:0]}];
     end
     cp_mask_data = cp_mask_bits[cp_mask_quarter];
     cp_mask_off = !cp_mask_bits[cp_mask_quarter];
-    cp_sel = cp_m1 && (insn_q[25] || cp_mask_data);
-    cp_next_be = cp_be_q | ((cp_m1 && (insn_q[25] || !cp_mask_off)) ? cp_elem_be : '0);
-    cp_full = cp_m1 && cp_elem_be[Bytes-1];
+    cp_sel = cp_m1_q && (insn_q[25] || cp_mask_data);
+    cp_next_be = cp_be_q | ((cp_m1_q && (insn_q[25] || !cp_mask_off)) ? cp_elem_be_q : '0);
+    cp_full = cp_m1_q && cp_elem_be_q[Bytes-1];
     cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
 
     perm_wb_fire = ((state == SLIDE_RUN) && sl_s1_v_q) ||
@@ -1159,7 +1285,7 @@ module vec_int_exec #(
         perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? sl_rep_word[8*b+:8] :
             (sl_s1_zero_q[b] ? 8'd0 : sl_s2_shifted[8*b+:8]);
       end else if (state == COMP_RUN) begin
-        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
+        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be_q[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
       end else begin
         perm_wdata_d[8*b+:8] = ga_rep_word[8*b+:8];
       end
@@ -1292,13 +1418,16 @@ module vec_int_exec #(
   // Replicate the shift amount per source byte. A barrel step may cross a
   // byte boundary only inside the same element. Carry the last discarded bit
   // and the OR of all earlier discarded bits beside each element.
-  logic [1:0] fx_aw;
+  logic [1:0] fx_aw_q;
   logic [6*FxBytes-1:0] fx_amt_q, fx_amt_mid_q;
   wire [FxSource-1:0] fx_shift[7];
   wire [FxBytes-1:0] fx_guard[7], fx_sticky[7];
   logic [FxWidth-1:0] fx_b;
-  assign fx_b  = beat_b;
-  assign fx_aw = sew_q + 2'(narrow);
+  assign fx_b = beat_b;
+  // The shifter uses the source width for every step of this instruction.
+  always_ff @(posedge i_clk) begin
+    if (accept) fx_aw_q <= i_sew + 2'(is_clip(i_insn));
+  end
   always_ff @(posedge i_clk) begin
     fx_src_q <= fx_src;
     fx_amt_mid_q <= fx_amt_q;
@@ -1327,8 +1456,8 @@ module vec_int_exec #(
     for (genvar j = 0; j < FxBytes; j += Count) begin : gen_chunk
       localparam int unsigned Base = 8 * j;
       localparam int unsigned Next = (Base + Chunk) % FxSource;
-      wire take = (s < 3) ? fx_amt_q[6*j+s] : (fx_amt_mid_q[6*j+s] && fx_aw > 2'(s - 3));
-      wire boundary = ((j + Count) & ((1 << fx_aw) - 1)) == 0;
+      wire take = (s < 3) ? fx_amt_q[6*j+s] : (fx_amt_mid_q[6*j+s] && fx_aw_q > 2'(s - 3));
+      wire boundary = ((j + Count) & ((1 << fx_aw_q) - 1)) == 0;
       wire [Chunk-1:0] part = fx_shift[s][Base+:Chunk];
       wire [Step-1:0] fill = boundary ? {Step{f6[0] && part[Chunk-1]}} : fx_shift[s][Next+:Step];
       assign shifted[Base+:Chunk] = take ? Chunk'({fill, part} >> Step) : part;
@@ -1780,9 +1909,21 @@ module vec_int_exec #(
         mul_act_in[k] = (7'(k) < mul_beat_elems) && (e < ex_q.vl) && (e >= ex_q.start) &&
             (ex_q.vm || cur_mask[MaskBits'(e)]);
       end
+      // Reduction beats start at multiples of their element count.
+      // Only SEW8 can reach the upper half of these offsets. Each
+      // lower range also fits the next wider element size. Use the
+      // low bits common to every beat that can include the offset.
       for (int k = 0; k < RedActW; k++) begin
         logic [15:0] e;
-        e = ex_q.base + 16'(k);
+        if (k >= RedActW / 2) begin
+          e = {ex_q.base[15:RedShiftBase], RedShiftBase'(k)};
+        end else if (k >= RedActW / 4) begin
+          e = {ex_q.base[15:RedShiftBase-1], (RedShiftBase - 1)'(k)};
+        end else if (k >= RedActW / 8) begin
+          e = {ex_q.base[15:RedShiftBase-2], (RedShiftBase - 2)'(k)};
+        end else begin
+          e = {ex_q.base[15:RedShiftBase-3], (RedShiftBase - 3)'(k)};
+        end
         red_act_in[k] = (k < (RedActW >> ex_q.sew)) && (e < ex_q.vl) && (e >= ex_q.start) &&
             (ex_q.vm || cur_mask[MaskBits'(e)]);
       end
@@ -2073,10 +2214,11 @@ module vec_int_exec #(
             if (grp_mul_op) begin
               if (!body) state <= IDLE;
               else if (offset_start) state <= GM_LAUNCH;
-              else if (!i_pair_grant) state <= o_final_read ? GM_WAIT : GM_LAUNCH;
+              else if (!i_pair_grant)
+                state <= (wide_mul ? wmul_single_beat : mul_single_beat) ? GM_WAIT : GM_LAUNCH;
             end else if (reduce_op) begin
               if (!body) state <= IDLE;
-              else if (!red_stall) state <= rd_last ? GR_WAIT : GR_FEED;
+              else if (!red_stall) state <= red_single_beat ? GR_WAIT : GR_FEED;
             end else if (fx_op) begin
               state <= body ? FX_FEED : IDLE;
             end else if (slide_op) begin
@@ -2184,11 +2326,11 @@ module vec_int_exec #(
               end
             end
           end
-          FX_FEED: if (rd_last) state <= FX_WAIT;
+          FX_FEED: if (at_beat_limit) state <= FX_WAIT;
           FX_WAIT: if (fx_valid_q && fx_last_q) state <= IDLE;
-          GM_LAUNCH: if (rd_mul && rd_last) state <= GM_WAIT;
+          GM_LAUNCH: if (!i_pair_grant && at_beat_limit) state <= GM_WAIT;
           GM_WAIT: if (final_read_q[MulStages+1]) state <= IDLE;
-          GR_FEED: if (rd_last) state <= GR_WAIT;
+          GR_FEED: if (at_beat_limit) state <= GR_WAIT;
           GR_WAIT: if (final_read_q[{1'b0, red_stages_q}+4'd1]) state <= IDLE;
           PRE_RD: state <= SNAP;
           SNAP: state <= mask_logic ? ML_WRITE : MS_FEED;
@@ -2229,7 +2371,7 @@ module vec_int_exec #(
               else if (div_wb_valid && (div_wb_lane == DivLaneBits'(k))) div_lane_done_q[k] <= 1'b0;
             end
             div_launch_valid_q <= div_issue_fire;
-            if (div_issue_fire) div_pending_mask_q[div_pend_elem] <= 1'b0;
+            if (div_issue_fire) div_pending_mask_q <= div_pending_mask_q & ~div_pick;
             if (div_run_done) begin
               we_q  <= 1'b1;
               state <= DIV_WRITE;
@@ -2344,8 +2486,7 @@ module vec_int_exec #(
           raddr_q[2] <= carry_mask ? vd : vs2 + (5'(first_g_raw) << 1) + 5'd1;
         end
         if (grp_mul_op && offset_start) begin
-          rd_beat_q <= wide_mul ? (7'(first_g_raw) << WideSrcBeatShift) :
-              (7'(first_g_raw) << MulBeatShift);
+          rd_beat_q  <= mul_start_beat;
           raddr_q[0] <= vs2 + 5'(first_g_raw);
           raddr_q[1] <= vs1 + 5'(first_g_raw);
           raddr_q[2] <= vd + (5'(first_g_raw) << wide_mul);
@@ -2485,11 +2626,11 @@ module vec_int_exec #(
             cp_be_q <= '0;
           end else begin
             for (int b = 0; b < Bytes; b++) begin
-              if (cp_sel && cp_elem_be[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
+              if (cp_sel && cp_elem_be_q[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
             end
             cp_be_q <= cp_next_be;
           end
-          if (cp_m1) out_idx_q <= out_idx_q + 16'd1;
+          if (cp_m1_q) out_idx_q <= out_idx_q + 16'd1;
         end
       end
       SNAP: begin
@@ -2601,6 +2742,9 @@ module vec_int_exec #(
       if (state == SNAP)
         assert (mask_logic || mask_unit_op)
         else $error("vec_int_exec: unexpected mask snapshot");
+      if (state == FX_FEED || state == FX_WAIT)
+        assert (fx_aw_q == sew_q + 2'(narrow))
+        else $error("vec_int_exec: wrong fixed-point source width");
       assert (state == IDLE || !(fx_op && grp_mul_op))
       else $error("vec_int_exec: overlapping fixed and product owners");
       assert (!fx_valid_q || (state == FX_WAIT || state == FX_FEED))
@@ -2623,6 +2767,9 @@ module vec_int_exec #(
       if (state >= DIV_ADDR && state <= DIV_WRITE)
         assert (divide_op)
         else $error("vec_int_exec: non-divide op in DIV_* state");
+      if (state == DIV_RUN)
+        assert ((div_pending_mask_q >> (Bytes >> sew_q)) == '0)
+        else $error("vec_int_exec: pending divide element exceeds register");
       if (state != DIV_RUN)
         assert (!div_launch_valid_q && (div_lane_busy_q == '0) && (div_lane_done_q == '0))
         else $error("vec_int_exec: divider pool active outside DIV_RUN");
@@ -2651,10 +2798,27 @@ module vec_int_exec #(
                  state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
                 (gm_valid_q[MulStages-1] || red_last_sr_q[0])))
       else $error("vec_int_exec: mask/perm write collided with product/reduction write");
+      if (state == COMP_RUN && cp_ex_v_q) begin
+        assert (cp_m1_q === mask1_q[perm_ex_idx_q])
+        else $error("vec_int_exec: compress selection out of step");
+        assert (cp_elem_be_q == perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q))
+        else $error("vec_int_exec: compress byte enables out of step");
+      end
+      if (state == GATHER_RUN) begin
+        if (ga_sc_q || !ga_single_q || !ga_g3_valid_q)
+          assert (ga_short_word == '0)
+          else $error("vec_int_exec: disabled short gather contributed data");
+        if (ga_sc_q || ga_single_q || !ga_g5_valid_q)
+          assert (ga_long_word == '0)
+          else $error("vec_int_exec: disabled long gather contributed data");
+      end
       // A final permute write can be visible after the state returns to IDLE.
       p_perm_write_mask :
       assert (!((perm_active || perm_active_q) && we_q && (wbe_q == '0)))
       else $error("vec_int_exec: permute/compress write with zero byte enables");
+      if (red_read_q[1])
+        assert ((ex_q.base & ((16'(RedActW) >> ex_q.sew) - 16'd1)) == 0)
+        else $error("vec_int_exec: unaligned reduction beat");
       assert (!(red_read_q[1] && ex_q.last && (ex_red_stages < 3'(RedStages)) &&
                 red_last_sr_q[ex_red_stages]))
       else $error("vec_int_exec: reduction final countdown collision");
@@ -2673,6 +2837,9 @@ module vec_int_exec #(
       else $error("vec_int_exec: d=1 widening MAC feeding non-widening late-z MAC");
       assert (!(gm_valid_q[MulStages-1] && red_last_sr_q[0]))
       else $error("vec_int_exec: stream write collision");
+      if (state == GM_LAUNCH || state == GR_FEED)
+        assert (stream_last_q == (rd_beat_q == rd_last_q))
+        else $error("vec_int_exec: wrong final stream beat");
       assert (!accept || o_idle || o_finishing || o_stream_ready)
       else $error("vec_int_exec: instruction replaced before last read");
     end

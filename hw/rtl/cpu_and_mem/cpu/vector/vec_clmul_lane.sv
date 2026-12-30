@@ -18,10 +18,8 @@
   One 64-bit carry-less multiply lane of the vector unit (Zvbc vclmul and
   vclmulh, SEW 64): the 128-bit carry-less product of a and b, returned as its
   low half, or its high half when i_high is set, and whole on o_product for the
-  GHASH block. The product is built as eight
-  partial XORs of eight shifted copies of a each, combined in the next cycle,
-  and appears a fixed two cycles after the cycle that takes the input, for
-  every operand.
+  GHASH block. Both results appear two cycles after input capture for every
+  operand pair.
 */
 module vec_clmul_lane (
     input  logic         i_clk,
@@ -45,30 +43,58 @@ module vec_clmul_lane (
     s0_b <= i_b;
   end
 
-  // Partial product g: the XOR of a shifted by j for each set bit j of
-  // byte g of b. Align after widening so none of the high terms are lost.
-  logic [70:0] part[8];
-  always_comb begin
-    for (int g = 0; g < 8; g++) begin
-      part[g] = '0;
-      for (int j = 0; j < 8; j++) if (s0_b[8*g+j]) part[g] = part[g] ^ (71'(s0_a) << j);
+  // Two Karatsuba splits reduce the 64-bit product to nine 16-bit
+  // products. At each split compute low, high and the product of the
+  // half XORs. XORing all three gives the two cross terms.
+  function automatic logic [31:0] multiply(input logic [15:0] a, input logic [15:0] b);
+    multiply = '0;
+    for (int j = 0; j < 16; j++) begin
+      if (b[j]) multiply = multiply ^ (32'(a) << j);
     end
-  end
+  endfunction
 
   logic s1_valid, s1_high;
-  logic [70:0] s1_part[8];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
     s1_high <= s0_high;
-    for (int g = 0; g < 8; g++) s1_part[g] <= part[g];
   end
 
-  logic [127:0] product;
-  always_comb begin
-    product = '0;
-    for (int g = 0; g < 8; g++) product = product ^ (128'(s1_part[g]) << (8 * g));
+  logic [31:0] a1[3], b1[3];
+  assign a1[0] = s0_a[31:0];
+  assign a1[1] = s0_a[63:32];
+  assign a1[2] = a1[0] ^ a1[1];
+  assign b1[0] = s0_b[31:0];
+  assign b1[1] = s0_b[63:32];
+  assign b1[2] = b1[0] ^ b1[1];
+
+  logic [15:0] a2[9], b2[9];
+  for (genvar g = 0; g < 3; g++) begin : g_split16
+    assign a2[3*g]   = a1[g][15:0];
+    assign a2[3*g+1] = a1[g][31:16];
+    assign a2[3*g+2] = a2[3*g] ^ a2[3*g+1];
+    assign b2[3*g]   = b1[g][15:0];
+    assign b2[3*g+1] = b1[g][31:16];
+    assign b2[3*g+2] = b2[3*g] ^ b2[3*g+1];
   end
+
+  logic [31:0] part[9], s1_part[9];
+  for (genvar g = 0; g < 9; g++) begin : g_part
+    assign part[g] = multiply(a2[g], b2[g]);
+    always_ff @(posedge i_clk) s1_part[g] <= part[g];
+  end
+
+  logic [63:0] p1[3];
+  for (genvar g = 0; g < 3; g++) begin : g_join16
+    logic [31:0] mid;
+    assign mid   = s1_part[3*g] ^ s1_part[3*g+1] ^ s1_part[3*g+2];
+    assign p1[g] = {s1_part[3*g+1], s1_part[3*g]} ^ (64'(mid) << 16);
+  end
+
+  logic [ 63:0] middle;
+  logic [127:0] product;
+  assign middle  = p1[0] ^ p1[1] ^ p1[2];
+  assign product = {p1[1], p1[0]} ^ (128'(middle) << 32);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) o_valid <= 1'b0;

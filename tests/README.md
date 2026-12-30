@@ -6818,6 +6818,33 @@ Packed words retain the full entry width and depth when indexed. The reader
 can collapse an array of packed structs into a single entry and treat a
 field write as an assignment to an implicit one-bit wire.
 
+The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
+carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
+variation around the nine small partial products and their XOR trees.
+
+`test_vec_sha2_group_lut_budget` maps the direct-input SHA-2 group and
+bounds the cost of the round and message schedule logic. Short sums
+can stop at the first or second carry-save stage.
+
+`test_vec_div_lane_carry4_budget` limits the mapped carry chains in
+the radix-4 divider. The first two trial adders also prepare the
+power-of-two mask and the triple divisor.
+
+Two `synthesis` tests check area in the vector integer lane.
+`test_vec_int_lane_result_mux` limits the number of full-width choices
+after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`
+maps the isolated lane with `synth_xilinx` and checks that the LUT count
+stays within the budget for one shared shifter.
+
+`test_vec_fp_sum_flat_words` checks the packed dimension of the sum
+queue that Vivado needs for RAM inference. At both FP lane counts,
+`test_vec_fp_sum_beat_ram` checks that Yosys sees a single memory
+marked for distributed RAM with a whole-beat asynchronous read and
+a synchronous write.
+
+The multiply lane check `test_vec_mul_lane_byte_dsps` verifies that the
+DSP inference attribute reaches every byte product.
+
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
 a loop variable. A size cast keeps the sign of its operand, so an index cast

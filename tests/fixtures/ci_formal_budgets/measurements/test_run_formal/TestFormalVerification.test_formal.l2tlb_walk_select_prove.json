@@ -8,6 +8,11 @@
       {
         "seconds": 1.23,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 1.068,
+        "source": "local-response-contracts",
+        "memory_peak_bytes": 615608320
       }
     ]
   }

@@ -104,11 +104,20 @@ Give every register with a two-state type an explicit initializer, including
 `bit`, `int`, and enums with a two-state base. Slang applies the language's
 zero default, while native Yosys can leave the register uninitialized. The
 frontend equivalence check compares those initial values.
-Connect a parameterized primitive's output to a packed vector,
-not to an element of an unpacked array: native Yosys drops that connection
-and reads the array as undefined. Native Yosys also drops the array dimension
-of a variable declared with a packed struct type, so an array of records
-holds plain vectors. An out-of-range bit-select on a four-state vector reads
+
+Collect a parameterized primitive's outputs on a packed wire before
+assigning an unpacked array element or slice. Native Yosys can lose the
+connection when a black box drives a bit or element of an unpacked
+`logic` or `reg` array directly. The fast test
+`test_rtl_has_no_primitive_array_outputs` in `tests/test_run_yosys.py`
+scans `hw/rtl` and `boards` for direct selects of explicitly declared
+arrays. It recognizes input pins from black-box declarations and treats
+an undeclared external pin as a possible output. It skips unpacked nets
+and branches excluded by `YOSYS`.
+
+Native Yosys also drops the array dimension of a variable declared with a
+packed struct type, so an array of records holds plain vectors.
+An out-of-range bit-select on a four-state vector reads
 `X`, and native Yosys and slang can elaborate different logic around it. Give
 every encoded index a defined value, as the vector memory unit does by padding
 its six slot flags to eight entries.

@@ -358,6 +358,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("bf16_walk_v256", "bf16_stress_cover"): 2670,
     ("bf16_owners_v256", "bf16_ports_bmc"): 1110,
     ("bf16_owners_v256", "bf16_ports_prove"): 630,
+    ("bf16_owners_v256", "bf16_alloc_prove"): 1230,
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
@@ -1143,7 +1144,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2460,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 9360,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 12720,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -4324,7 +4325,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_int_idle.sby",
-        "The integer executor drains its write tags before handoff and stays idle until issue. "
+        "The integer executor drains its tags before idle and stays idle until issue. "
+        "The handoff flag identifies the final product or reduction beat. "
         "The last reduction read schedules a write even across a stream handoff",
         tasks=("prove", "cover", "v128_prove", "v512_prove"),
     ),
@@ -4922,9 +4924,10 @@ FORMAL_TARGETS = [
         "l2tlb.sby",
         "Second-level TLB hits are backed by a fill no flush has removed, return the "
         "filled data, and never run during a flush; the shared walk port selects "
-        "its VPN from registered state and delays an instruction walk one cycle "
-        "at most",
+        "its VPN from registered state, retains reply ownership and gives a refused "
+        "instruction request the next ready opportunity",
         tasks=("bmc", "cover", "walk_select_prove", "walk_select_cover"),
+        local_tasks=("cancel_prove", "cancel_cover"),
     ),
     FormalTarget(
         "ptw_banks.sby",
@@ -5014,7 +5017,8 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request and D held across fatal stop",
+        "always-taken G and U taken, at most one response per request, next-cycle "
+        "service of outstanding replies after U and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
@@ -5197,7 +5201,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rob_occupancy.sby",
         "The ROB holds at most its depth. For any live entry, at most 31 allocations are "
-        "accepted behind it before it retires or a flush",
+        "accepted behind it before it retires or a flush. Check tag reuse after retirement",
         tasks=("prove_bound", "prove_requests", "cover"),
     ),
     FormalTarget(
@@ -6728,6 +6732,7 @@ FORMAL_TARGETS = [
             "bf16_ordinary_cover",
             "bf16_ports_bmc",
             "bf16_ports_prove",
+            "bf16_alloc_prove",
             "bf16_ports_cover",
         ),
     ),
@@ -10522,7 +10527,7 @@ SBY_TASKS = [
     ),
     (
         "coh_arbiter_result_prove",
-        "Eight-port held, idle pass-through arbitration.",
+        "Check the eight-port selection, packet and rotation on direct and held transfers.",
     ),
     (
         "coh_if_pair_cover",
@@ -11788,10 +11793,12 @@ SBY_TASKS = [
     # Parameter-shape variants (chparam'd tops): the ITLB shape of the TLB.
     ("bmc_itlb", "Bounded checking of 16-entry 2-port ITLB fetch verdicts"),
     ("cover_itlb", "Cover checking in the 16-entry 2-port ITLB shape"),
-    ("walk_select_prove", "Induction proof of the shared walk port's VPN select"),
+    ("cancel_prove", "Check pending walks and cancellation at production size"),
+    ("cancel_cover", "Cancel a pending walk while the walker stays silent"),
+    ("walk_select_prove", "Induction on walk selection, priority and reply ownership"),
     (
         "walk_select_cover",
-        "Cover a select refusal and the instruction priority after it",
+        "Cover a delayed owner and a contested instruction retry through a stall",
     ),
     ("bmc_nopwc", "Bounded checking of the page-table walker without its walk cache"),
     ("bmc_replace", "Bounded checking through replacement in one-entry walk caches"),
@@ -12758,7 +12765,7 @@ SBY_TASKS = [
     ),
     (
         "sc_wa_general_cover",
-        "Reachability of depth-56 two-endpoint general-input SC write-allocate scenarios.",
+        "Directed two-endpoint histories with SC, accepted DMA invalidation and stalls.",
     ),
     (
         "vhold_sq_new_idx16_cover",
@@ -12805,6 +12812,7 @@ SBY_TASKS = [
     ("bf16_ports_bmc", "BF16 connected CPU startup checks"),
     ("bf16_ports_cover", "BF16 ports reachability"),
     ("bf16_ports_prove", "BF16 read grants and registered push by PDR"),
+    ("bf16_alloc_prove", "BF16 allocation and fetch faults by PDR"),
     ("bf16_registered_bmc", "BF16 registered bounded checks"),
     ("bf16_retire_bmc", "BF16 retire bounded checks"),
     ("bf16_retire_cover", "BF16 retire reachability"),
@@ -13416,7 +13424,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "l2tlb_reach.sby",
-            "First retry after invalidation, global survival, consecutive hits and discarded walks",
+            "First retry after invalidation, global survival, consecutive hits and discard collision",
             tasks=("cover", "bmc_geometry", "cover_geometry"),
         ),
         FormalTarget(
@@ -18761,9 +18769,9 @@ TWIN_COMPARISONS = {
         ),
         registers=947,
         clock="i_clk",
-        paired_free=978,
-        gold_only_free=60,
-        gate_only_free=169,
+        paired_free=979,
+        gold_only_free=59,
+        gate_only_free=168,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -19520,6 +19528,7 @@ def test_bf16_port_scope() -> None:
     for task, engine in (
         ("bf16_ports_bmc", "smtbmc --nopresat boolector"),
         ("bf16_ports_prove", "abc pdr"),
+        ("bf16_alloc_prove", "abc pdr"),
         ("bf16_ports_cover", "smtbmc boolector"),
     ):
         cfg = formal_task_config(target, task)
@@ -19528,6 +19537,43 @@ def test_bf16_port_scope() -> None:
         assert "prep -top cpu_ooo -flatten" in script
         if task == "bf16_ports_prove":
             assert "cutpoint t:$dff @arbiter %d @push %d" in script
+            assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in script
+            assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in script
+        elif task == "bf16_alloc_prove":
+            assert "mode prove" in cfg["[options]"]
+            assert (
+                "select -set checks c:*p_bf_alloc_* t:$check %i r:FLAVOR=assert %i"
+                in script
+            )
+            assert "select -assert-count 3 @checks" in script
+            assert (
+                "select -set boot w:i_rst %a %co1:+$check[A] t:$check %i r:FLAVOR=assume %i"
+                in script
+            )
+            assert [cmd for cmd in script if cmd.startswith("chformal ")] == [
+                "chformal -cover -remove",
+                "chformal -assert -remove t:$check @checks %d",
+                "chformal -assume -remove t:$check @boot %d",
+            ]
+            selection = [
+                "select -set decoder w:decoded_packet w:decoded_packet_2 %u %a %ci1 t:$dff %i",
+                "select -assert-count 130 @decoder",
+                "select -set queue w:*gen_decoded_queue.u_queue.* %a %ci1 t:$dff %i",
+                "select -assert-count 59 @queue",
+                "select -set pd_valid w:dbg_pd_valid_q %a %ci1 t:$dff %i",
+                "select -assert-count 1 @pd_valid",
+                "select -set boot_state w:fv_started %a %ci1 t:$dff %i",
+                "select -assert-count 1 @boot_state",
+                "cutpoint t:$dff @queue %d @decoder %d @pd_valid %d @boot_state %d",
+                "select -assert-count 191 t:$dff",
+                "opt_clean -purge",
+                "select -assert-count 2 t:$mem_v2",
+                "select -assert-count 1 c:*gen_decoded_queue.u_queue.packet_q t:$mem_v2 %i",
+                "select -assert-count 1 c:*gen_decoded_queue.u_queue.shadow_q t:$mem_v2 %i",
+                "memory_map -keepdc",
+            ]
+            start = script.index(selection[0])
+            assert script[start : start + len(selection)] == selection
             assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in script
             assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in script
         else:
@@ -19555,6 +19601,7 @@ def test_bf16_timeout_reporting() -> None:
             if target.name == "bf16_owners_v256":
                 expected["bf16_ports_bmc"] = 1080
                 expected["bf16_ports_prove"] = 600
+                expected["bf16_alloc_prove"] = 1200
             assert limits == expected
             for task in target.tasks:
                 assert formal_task_timeout_s(target.name, task) == limits[task] + 30
@@ -23216,9 +23263,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "9360",
+        "timeout": "12720",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 9360
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 12720
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 4 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
@@ -34558,6 +34605,7 @@ def test_vector_memory_measured_allowances() -> None:
         }
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
+    connected.add(("bf16_owners_v256", "bf16_alloc_prove"))
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
     connected |= {
         ("zvvm_off_equiv", f"zvvm_vhead_{task}")

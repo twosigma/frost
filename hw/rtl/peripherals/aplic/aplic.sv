@@ -226,24 +226,38 @@ module aplic #(
 
   // ---------------------------------------------------------------------------
   // Top interrupt per IDC: the pending and enabled source of the IDC's domain
-  // targeting its hart with the smallest priority number below a nonzero
-  // threshold; ties go to the lowest source ID. Zero when there is none.
+  // targeting its hart with the smallest eligible priority number. A zero
+  // threshold admits all priorities. Ties go to the lowest source ID.
   // ---------------------------------------------------------------------------
   logic [9:0] top_id[NumIdcs];
   logic [IPRIOLEN-1:0] top_prio[NumIdcs];
   logic [31:0] topi[NumIdcs];
+  // Resolve five consecutive sources in parallel. Each source checks
+  // the previous group's winner and at most four higher IDs. A tie
+  // passes both tests, so descending assignment favors the lower ID.
   always_comb begin
     for (int c = 0; c < NumIdcs; c++) begin
+      logic [NUM_SOURCES:1] eligible;
+      for (int s = 1; s <= NUM_SOURCES; s++) begin
+        eligible[s] = !dom_dm_q[c/NUM_HARTS] && ip_q[s] && ie_q[s] &&
+            (deleg_q[s] == 1'(c / NUM_HARTS)) && (tgt_hart_q[s] == HartBits'(c % NUM_HARTS)) &&
+            ((ithreshold_q[c] == '0) || (tgt_prio_q[s] < ithreshold_q[c]));
+      end
       top_id[c]   = '0;
       top_prio[c] = '1;
-      // Descending with <= keeps the lowest ID on equal priority.
-      for (int s = NUM_SOURCES; s >= 1; s--) begin
-        if (!dom_dm_q[c/NUM_HARTS] && ip_q[s] && ie_q[s] && (deleg_q[s] == 1'(c / NUM_HARTS)) &&
-            (tgt_hart_q[s] == HartBits'(c % NUM_HARTS)) &&
-            ((ithreshold_q[c] == '0) || (tgt_prio_q[s] < ithreshold_q[c])) &&
-            (tgt_prio_q[s] <= top_prio[c])) begin
-          top_id[c]   = 10'(s);
-          top_prio[c] = tgt_prio_q[s];
+      for (int hi = NUM_SOURCES; hi > 0; hi -= 5) begin
+        logic [IPRIOLEN-1:0] limit;
+        limit = top_prio[c];
+        for (int s = hi; s > 0 && s > hi - 5; s--) begin
+          logic take;
+          take = eligible[s] && tgt_prio_q[s] <= limit;
+          for (int j = s + 1; j <= hi; j++) begin
+            if (eligible[j] && tgt_prio_q[j] < tgt_prio_q[s]) take = 1'b0;
+          end
+          if (take) begin
+            top_id[c]   = 10'(s);
+            top_prio[c] = tgt_prio_q[s];
+          end
         end
       end
       topi[c] = (top_id[c] != '0) ? {6'b0, top_id[c], 8'b0, 8'(top_prio[c])} : 32'b0;
@@ -294,19 +308,22 @@ module aplic #(
   end
 
   // Claims: a performed read of IDC c's claimi word.
-  logic [  NumIdcs-1:0] claim;
+  logic [NumIdcs-1:0] claim, claim_addr;
+  (* keep = "true" *)logic [NUM_SOURCES:1] claim_target;
   logic [NUM_SOURCES:1] claim_clr;  // the source a claim reports
   always_comb begin
-    claim_clr = '0;
+    claim_target = '0;
     for (int c = 0; c < NumIdcs; c++) begin
-      claim[c] = !dom_dm_q[c/NUM_HARTS] && i_rd_capture && in_region(i_rd_offset[21:16]) &&
+      claim_addr[c] = !dom_dm_q[c/NUM_HARTS] && in_region(i_rd_offset[21:16]) &&
           (i_rd_offset[15] == 1'(c / NUM_HARTS)) && i_rd_offset[14] &&
           (i_rd_offset[13:5] == 9'(c % NUM_HARTS)) && (i_rd_offset[4:2] == ClaimiWord);
+      claim[c] = i_rd_capture && claim_addr[c];
       for (int s = 1; s <= NUM_SOURCES; s++) begin
-        if (claim[c] && (top_id[c] == 10'(s))) claim_clr[s] = 1'b1;
+        if (claim_addr[c] && (top_id[c] == 10'(s))) claim_target[s] = 1'b1;
       end
     end
   end
+  assign claim_clr = {NUM_SOURCES{i_rd_capture}} & claim_target;
 
   // Next source configuration. cfg_clear marks a write that leaves the source
   // inactive, or moves it between domains: its pending and enable bits clear.
@@ -466,20 +483,26 @@ module aplic #(
     end
   end
 
+  // A claim can discard only a retained pending bit. Resolve all writes,
+  // edges and level overrides independently of the read capture pulse.
+  (* keep = "true" *) logic [NUM_SOURCES:1] ip_set, ip_retain;
   logic [NUM_SOURCES:1] ip_d;
   always_comb begin
     for (int s = 1; s <= NUM_SOURCES; s++) begin
-      if (latched[s])
-        ip_d[s] = (ip_q[s] && !(wr_clr_ip[s] && wr_active[s]) && !claim_clr[s] && !msi_clear[s]) ||
-            (wr_set_ip[s] && wr_active[s]) || edge_rise[s];
-      else ip_d[s] = rect[s];
-      if (sm_q[s][2] && sm_q[s][1] && dom_dm_q[deleg_q[s]] && !rect[s]) ip_d[s] = 1'b0;
-      if (cfg_clear[s]) ip_d[s] = 1'b0;
-      if (cfg_raise[s]) ip_d[s] = 1'b1;
-      if (level_d[s] && !dom_dm_d[deleg_d[s]]) ip_d[s] = rect_d[s];
-      if (level_d[s] && dom_dm_d[deleg_d[s]] && !rect_d[s]) ip_d[s] = 1'b0;
+      ip_set[s] = latched[s] ? (wr_set_ip[s] && wr_active[s]) || edge_rise[s] : rect[s];
+      ip_retain[s] = latched[s] && ip_q[s] && !(wr_clr_ip[s] && wr_active[s]) && !msi_clear[s];
+      if (cfg_clear[s] || (sm_q[s][2] && sm_q[s][1] && dom_dm_q[deleg_q[s]] && !rect[s])) begin
+        ip_set[s] = 1'b0;
+        ip_retain[s] = 1'b0;
+      end
+      if (cfg_raise[s]) ip_set[s] = 1'b1;
+      if (level_d[s] && (!dom_dm_d[deleg_d[s]] || !rect_d[s])) begin
+        ip_set[s] = rect_d[s];
+        ip_retain[s] = 1'b0;
+      end
     end
   end
+  assign ip_d = ip_set | (ip_retain & ~claim_clr);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -701,7 +724,7 @@ module aplic #(
   endfunction
 
   // f_cand[c][s]: source s is a candidate for IDC c, pending, enabled, in
-  // the IDC's domain, aimed at its hart, and under a nonzero threshold.
+  // the IDC's domain, aimed at its hart, and below the threshold if set.
   logic [NUM_SOURCES:1] f_cand[NumIdcs];
   always_comb begin
     for (int c = 0; c < NumIdcs; c++) begin
@@ -1262,6 +1285,20 @@ module aplic #(
     end
   end
 
+  // Claim a forced interrupt with no source eligible on either edge.
+  // The claim clears iforce. One cycle later the registered line drops
+  // even though this IDC is still enabled for direct delivery.
+  wire f_s_enabled = !dom_dm_q[1] && dom_ie_q[1] && idelivery_q[NUM_HARTS];
+  logic f_claimed_force, f_cleared_force;
+  always_ff @(posedge i_clk) begin
+    f_claimed_force <= !i_rst && !f_rst_p && f_s_enabled &&
+        eip_q[NUM_HARTS] && f_iforce_p[NUM_HARTS] && !f_any_p[NUM_HARTS] &&
+        claim[NUM_HARTS] && top_id[NUM_HARTS] == '0 && iforce_q[NUM_HARTS] &&
+        !f_iforce_wr[NUM_HARTS];
+    f_cleared_force <= !i_rst && f_claimed_force && f_s_enabled && eip_q[NUM_HARTS] &&
+        !iforce_q[NUM_HARTS] && !f_any[NUM_HARTS] && !f_iforce_wr[NUM_HARTS];
+  end
+
   // Reachability.
   always_comb begin
     if (f_past_valid && !i_rst) begin
@@ -1273,8 +1310,11 @@ module aplic #(
              (sm_q[NUM_SOURCES] == 3'd5));
       cover (claim[0] && (top_id[0] == 10'd1) && (sm_q[1] == 3'd7));
       // A spurious interrupt from iforce, and the zero claim that ends it.
-      cover (eip_q[NumIdcs-1] && iforce_q[NumIdcs-1] && !f_any[NumIdcs-1]);
-      cover (claim[NUM_HARTS] && (top_id[NUM_HARTS] == '0) && iforce_q[NUM_HARTS]);
+      c_force_line :
+      cover (!f_rst_p && f_iforce_p[NumIdcs-1] && !f_any_p[NumIdcs-1] &&
+             eip_q[NumIdcs-1] && iforce_q[NumIdcs-1] && !f_any[NumIdcs-1]);
+      c_claim_ends_force :
+      cover (f_cleared_force && f_s_enabled && !iforce_q[NUM_HARTS] && !eip_q[NUM_HARTS]);
       // The root takes back an active delegated source.
       cover (wr_cfg[1] && !wr_dom && !i_wr_data[10] && deleg_q[1] && (sm_q[1] != SmInactive));
       // A set write, an edge, or a raising sourcecfg write, in the same

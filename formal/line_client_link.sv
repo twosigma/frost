@@ -17,13 +17,14 @@
 `include "coherence_types.svh"
 
 // The hart's line client (coherence_dma_ingress under a hart source and port
-// class 3) with its four links to the home at STAGES register stages, against
-// an abstract home that admits D, answers each admitted identity with one G,
-// takes its C and then sends one U. The properties hold at the home's side:
-// every demand carries a legal hart line-client identity, an identity is never
-// presented again while it is live at the home, and C and U are well formed;
-// and at the client's side: every G and U an always-taken link presents is
-// taken, and each accepted request gets exactly one response.
+// class 3) with its four links to the home at STAGES register stages.
+// The abstract home may admit D, grant with G, take C and release with U
+// in order for each identity. It can wait indefinitely at any step.
+// Check legal demands, no live identity reuse, well-formed completions
+// and releases, and acceptance of every G and U on the always-taken links.
+// From the first active edge after each reset, allow at most one
+// reply for each request. An ID still owed after U must respond
+// on the following cycle unless reset intervenes.
 module line_client_link #(
     parameter int unsigned STAGES = 0,
     parameter int unsigned IDS = 2,
@@ -223,6 +224,9 @@ module line_client_link #(
 
   // Requester-side bookkeeping: identities with a response owed.
   logic [15:0] owed_q;
+  // A read can respond before release, including on the U edge.
+  wire reply_due = client_u_valid && client_u_ready && owed_q[client_u.q.id] &&
+      !(resp_valid && resp_id == client_u.q.id);
   always_ff @(posedge i_clk) begin
     if (i_rst) owed_q <= '0;
     else begin
@@ -232,7 +236,7 @@ module line_client_link #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !i_rst) begin
       // Demands carry a legal hart line-client identity and a DMA opcode, and
       // an identity is never presented while the home holds it.
       if (home_d_valid) begin
@@ -259,7 +263,11 @@ module line_client_link #(
       // Every G and U that an always-taken link presents is taken.
       if (client_g_valid) p_g_taken : assert (client_g_ready);
       if (client_u_valid) p_u_taken : assert (client_u_ready);
-      // One response per accepted request, with its own identity.
+      // Check service at the requester pins, independently of the
+      // slot and the internal release selection in the ingress.
+      if ($past(!i_rst && reply_due))
+        p_after_release : assert (resp_valid && resp_id == $past(client_u.q.id));
+      // At most one response per accepted request, with its own identity.
       if (resp_valid) p_resp_owed : assert (owed_q[resp_id]);
       if (i_req_valid && req_ready) p_req_not_owed : assert (!owed_q[i_req_id]);
     end
@@ -268,7 +276,15 @@ module line_client_link #(
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       cover_u_then_write_resp :
-      cover ($past(client_u_valid && client_u_ready) && resp_valid && home_write_q[resp_id]);
+      cover ($past(
+          !i_rst && reply_due && home_write_q[client_u.q.id]
+      ) && resp_valid && resp_id == $past(
+          client_u.q.id
+      ));
+      c_wait_for_grant :
+      cover (owed_q[0] && home_state_q[0] == HomeAdmitted && !i_home_g_valid && $past(
+          home_state_q[0] == HomeAdmitted && !i_home_g_valid
+      ));
       cover_id_reuse_d : cover (d_take && home_released_q[home_d.q.id]);
 
       // The staged link can hold a D at the home even when it has enough

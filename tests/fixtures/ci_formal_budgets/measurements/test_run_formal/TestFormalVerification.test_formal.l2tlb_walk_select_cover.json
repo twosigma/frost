@@ -3,6 +3,13 @@
     "seconds": 1.29,
     "source": "ci-46807564232",
     "memory_peak_bytes": 1460638925,
-    "memory_source": "ci-51040281951"
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 0.893,
+        "source": "local-response-contracts",
+        "memory_peak_bytes": 615608320
+      }
+    ]
   }
 }

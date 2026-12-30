@@ -1755,6 +1755,11 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
 
         field = (scalar & 0x1F) if f3 == 3 else vs1
         eff_scalar = field if f3 == 3 else (scalar & ((1 << 64) - 1))
+        gather_dests: list[int] | None = None
+        if name in {"rgather", "rgatherei16"} and f3 == 0:
+            gather_dests = [
+                i for i in range(start, vl) if vm or (model.regs[0] >> i) & 1
+            ]
         execute(
             model,
             name,
@@ -1797,12 +1802,27 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                 waddr = int(dut.aux_waddr.value)
                 wbe = int(dut.aux_wbe.value)
                 assert wbe != 0, f"zero byte enable write: {ctx}"
+                if gather_dests is not None:
+                    assert len(writes) < len(gather_dests), ctx
+                    dest = gather_dests[len(writes)]
+                    group, slot = divmod(dest, vlen // sew)
+                    elem_bytes = sew // 8
+                    enables = ((1 << elem_bytes) - 1) << (slot * elem_bytes)
+                    assert (waddr, wbe) == (vd + group, enables), (ctx, dest)
+                    # Both gather paths broadcast the element across the bus.
+                    # Check the full payload before the VRF applies byte enables.
+                    elem = model.elem(vd, dest, sew)
+                    broadcast = elem * (full // ((1 << sew) - 1))
+                    assert int(dut.aux_wdata.value) == broadcast, (ctx, dest)
                 writes.append((waddr, wbe))
             if int(dut.o_idle.value):
                 break
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout: {ctx}")
+
+        if gather_dests is not None:
+            assert len(writes) == len(gather_dests), ctx
 
         regs_to_check = (
             range(32)
@@ -2078,10 +2098,13 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                         if start >= vl
                         else ((mpat >> start) & ((1 << (vl - start)) - 1)).bit_count()
                     )
-                    exp_writes = (sel_count + epr - 1) // epr if sel_count else 0
-                    assert len(writes) == exp_writes, (
-                        f"compress write count sew={sew} lm={lm} vl={vl} start={start} "
-                        f"sel={sel_count}: got {len(writes)} exp {exp_writes}"
+                    expected = []
+                    for first in range(0, sel_count, epr):
+                        nbytes = min(epr, sel_count - first) * (sew // 8)
+                        expected.append((vd + first // epr, (1 << nbytes) - 1))
+                    assert writes == expected, (
+                        f"compress writes sew={sew} lm={lm} vl={vl} start={start} "
+                        f"sel={sel_count}: got {writes} exp {expected}"
                     )
                     if start >= vl:
                         assert cyc == 2
@@ -2151,7 +2174,7 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
 
 @cocotb.test()
 async def mul_4x_edge_cases(dut: Any) -> None:
-    """Check drained multiply and MAC results, write counts, masking and vsmul rounding."""
+    """Check drained products, masks, reductions, write counts and vsmul rounding."""
     vlen = len(dut.i_xw_data)
     rng = random.Random(0x4444 + vlen)
     model = Model(vlen)
@@ -2343,6 +2366,32 @@ async def mul_4x_edge_cases(dut: Any) -> None:
                             schedules.add(cycles)
                             checked += 1
                     assert len(schedules) == 1, (f3, sew, start, vl, schedules)
+    # Check opposite members of byte pairs across the two beats and a
+    # masked-on tail element. At SEW16 only the second beat has a mask bit.
+    for sew in (8, 16):
+        beat = min(vlen, 256) // sew
+        model.regs[16] = model.regs[17] = 0
+        model.regs[24] = 7
+        if sew == 8:
+            model.regs[0] = (1 << 6) | (3 << (beat + 11))
+            model.set_elem(16, 6, 8, 0xF5)
+            model.set_elem(16, beat + 11, 8, 0xEF)
+            model.set_elem(16, beat + 12, 8, 0x7F)
+            vl, expected = beat + 12, 7 - 11 - 17
+        else:
+            last = beat + beat // 2
+            model.regs[0] = 1 << last
+            model.set_elem(16, last, 16, 0xFFF3)
+            vl, expected = last + 1, 7 - 13
+        dut.i_xw_en.value = 1
+        for r in (0, 16, 17, 24):
+            dut.i_xw_addr.value = r
+            dut.i_xw_data.value = model.regs[r]
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+        _, writes = await run_one("wredsum", 0x31, 0, sew, 1, vl, 0, 8, 16, 24)
+        assert writes == 1 and signed(model.elem(8, 0, 2 * sew), 2 * sew) == expected
+        checked += 1
     dut._log.info("mul_4x_edge_cases VLEN=%d: %d cases matched", vlen, checked)
 
 

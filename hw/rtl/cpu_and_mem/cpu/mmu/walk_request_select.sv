@@ -27,9 +27,8 @@
  *   not ask for a walk (a TLB hit, a fault, a kill).
  * - An instruction request refused that way, in a cycle where the port was
  *   ready and the data side did not ask, takes priority from the next cycle
- *   until it is accepted or withdrawn. So such a refusal delays an
- *   instruction walk by one cycle at most, and only in a cycle where the
- *   previous select would have accepted it. Otherwise the data side keeps
+ *   until it is accepted or withdrawn. Such a refusal costs one ready
+ *   opportunity, even when the port stalls before the next one. Otherwise the data side keeps
  *   priority, as before.
  *
  * The owner register routes the walk response to the side that asked.
@@ -114,19 +113,32 @@ module walk_request_select #(
       p_one_side : assert (!(d_accept && i_accept));
       if (d_accept) p_d_vpn : assert (o_vpn == i_d_vpn);
       if (i_accept) p_i_vpn : assert (o_vpn == i_i_vpn);
-      // Data priority is kept outside the one cycle an instruction request
-      // has priority after a select refusal.
+      // Data keeps priority until an instruction request earns
+      // the next ready opportunity.
       if (!i_priority_q) p_d_first : assert (d_accept == ref_d_accept);
       // Every acceptance the select makes, the replaced arbiter makes too,
-      // except the instruction request it moved by one cycle.
+      // except a waiting instruction request with priority.
       if (i_accept && !i_priority_q) p_i_same : assert (ref_i_accept);
     end
   end
 
   always_ff @(posedge i_clk) begin
+    if (f_past_valid) begin
+      // The last client owns the reply through compare and walk cycles.
+      if ($past(i_rst || i_invalidate))
+        p_owner_clear :
+        assert (!o_owner_i);
+        else if (!$past(d_accept || i_accept)) p_owner_hold : assert ($stable(o_owner_i));
+      // A ready slot lost to an idle data client earns the instruction
+      // request the next one. Check retention even when neither side fires.
+      p_priority :
+      assert (i_priority_q == $past(
+          !i_rst && !i_invalidate && i_i_valid && !i_accept &&
+              (i_priority_q || (i_ready && i_d_hold && !i_d_valid))
+      ));
+    end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
-      // A select refusal delays an instruction request one cycle at most: it
-      // is accepted in the next cycle the port is ready.
+      // Check the immediate retry when the port stays ready.
       if ($past(i_refused_by_select && !i_invalidate) && i_i_valid && i_ready)
         p_i_next : assert (i_accept);
       // Priority is held only for a refused request still waiting.
@@ -142,10 +154,24 @@ module walk_request_select #(
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
       if (i_priority_q && i_i_valid && i_ready) p_priority_fires : assert (i_accept);
-      c_refused : cover (i_refused_by_select);
-      c_priority_accept : cover (i_priority_q && i_accept);
-      c_priority_held : cover (i_priority_q && $past(i_priority_q) && i_accept);
-      c_d_accept : cover (d_accept && $past(i_accept));
+      if (!i_invalidate) begin
+        c_refused : cover (i_refused_by_select);
+        c_priority_accept : cover (i_priority_q && i_accept);
+        c_priority_held : cover (i_priority_q && $past(i_priority_q) && i_accept);
+        c_d_accept : cover (d_accept && $past(!i_rst && !i_invalidate && i_accept));
+        c_delayed_owner :
+        cover (o_owner_i && $past(
+            !i_rst && !i_invalidate && !i_ready
+        ) && $past(
+            !i_rst && !i_invalidate && i_accept, 2
+        ));
+        c_contested_retry :
+        cover (i_accept && i_d_valid && i_priority_q && $past(
+            !i_rst && !i_invalidate && i_i_valid && !i_ready && i_d_valid
+        ) && $past(
+            !i_rst && !i_invalidate && i_refused_by_select, 2
+        ));
+      end
     end
   end
 `endif

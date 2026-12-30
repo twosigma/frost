@@ -177,8 +177,9 @@ module vec_fp_sum #(
   assign o_add_b = (unordered_q || b_valid_q) ? b_q : i_add_result;
   assign add_done = (ord_add && !wide_q) || (hold_q && i_add_valid);
 
-  // Source beats
-  logic [LANES-1:0][63:0] data_q[DEPTH];
+  // Store each beat as one flat word so Vivado infers distributed RAM.
+  // The head read is asynchronous. Select a lane after reading the word.
+  (* ram_style = "distributed" *) logic [64*LANES-1:0] data_q[DEPTH];
   logic [LANES-1:0] active_q[DEPTH];
   ptr_t wr_q, rd_q;
   logic [PtrBits:0] count_q, count_d;

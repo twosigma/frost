@@ -1,13 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_prove_three_harts]": {
-    "seconds": 5.545,
-    "source": "ci-51040281951",
-    "memory_peak_bytes": 957183181,
-    "memory_source": "local-solo-container-peaks",
+    "seconds": 8.284,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 3528974336,
+    "memory_source": "local-response-contracts",
     "observations": [
       {
         "seconds": 5.02,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 5.545,
+        "source": "ci-51040281951",
+        "memory_peak_bytes": 957183181,
+        "memory_source": "local-solo-container-peaks"
       }
     ]
   }

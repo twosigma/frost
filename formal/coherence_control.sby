@@ -53,6 +53,7 @@ arm_select: timeout 180
 arm_pair: timeout 180
 arbiter: depth 12
 large_arbiter: timeout 180
+coh_arbiter_bypass_prove: timeout 240
 reader: depth 12
 covers: mode cover
 covers: depth 20
@@ -72,6 +73,7 @@ credit: timeout 180
 smtbmc boolector
 
 [script]
+arbiter: verilog_defines -D COHERENCE_ARBITER_PROOF
 # Primitive-form proofs elaborate Yosys's cell models and define the macro.
 xilinx: read_verilog -formal +/xilinx/cells_sim.v
 arm_select: read -formal -sv coherent_atomic_select.sv
@@ -99,9 +101,7 @@ ports8: chparam -set PORTS 8 coherence_d_arbiter
 arbiter: hierarchy -top coherence_d_arbiter
 arbiter: script free_undefined.ys
 arbiter: prep -top coherence_d_arbiter
-coh_arbiter_prove: select -assert-count 16 t:$check r:FLAVOR=assert %i
-coh_arbiter_cover: select -assert-count 16 t:$check r:FLAVOR=assert %i
-large_arbiter: select -assert-count 16 t:$check r:FLAVOR=assert %i
+arbiter: select -assert-count 21 t:$check r:FLAVOR=assert %i
 arb_std: select -assert-count 3 t:$check r:FLAVOR=cover %i
 bypass_arbiter: select -assert-count 5 t:$check r:FLAVOR=cover %i
 dma: chparam -set SOURCE 2 -set PORT_CLASS 3 -set ID_BITS 4 coherence_line_bridge
