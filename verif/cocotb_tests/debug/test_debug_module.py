@@ -1678,15 +1678,37 @@ async def _cmderr(dut: Any) -> int:
     return (abstractcs >> 8) & 7
 
 
+def _expected_abstract_words(command: int) -> tuple[int, int, int]:
+    """Return the expected (a0, a1, a2) slice words for an accepted command."""
+    transfer = bool(command & (1 << 17))
+    write = bool(command & (1 << 16))
+    postexec = bool(command & (1 << 18))
+    aarsize = (command >> 20) & 7
+    reg = command & 0x1F
+    if transfer:
+        a0 = csrr(reg, CSR_DDATA) if write else csrw(CSR_DDATA, reg)
+    else:
+        a0 = INSN_NOP
+    tail = INSN_NOP if postexec else INSN_EBREAK
+    write_ack = RVY and postexec and transfer and write and aarsize != 7
+    a1 = csrw(CSR_DDATA, 0) if write_ack else tail
+    return a0, a1, tail
+
+
 async def _run_command(dut: Any, command: int, hart_write: int | None = None) -> int:
     """Run one accepted command to completion; return ddata as the hart saw it.
 
-    With ``hart_write`` the hart writes that value to ddata while the
-    command runs.
+    With ``hart_write`` the hart writes that value to ddata when the published
+    a0 word is a CSR write to ddata or postexec enters the program buffer.
     """
-    await _go_edge(dut, i_slice_all_done=0)
+    await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
     await _write(dut, DM_COMMAND, command)
-    await _drain_slice(dut)
+    published = await _drain_slice_words(dut)
+    expected_words = _expected_abstract_words(command)
+    actual_words = (published.get(2), published.get(3), published.get(4))
+    assert actual_words == expected_words, (
+        f"command {command:#x} published a0..a2 {actual_words} != {expected_words}"
+    )
     await _go_edge(dut, i_slice_all_done=1)
     for _ in range(4):
         if (await _go_edge(dut))[0]:
@@ -1696,7 +1718,16 @@ async def _run_command(dut: Any, command: int, hart_write: int | None = None) ->
     seen = int(dut.o_data.value)
     await _go_edge(dut, i_go_taken=1)
     await _go_edge(dut, i_go_taken=0, i_parked=0)
+    a0, a1, a2 = published[2], published[3], published[4]
+    if a1 == csrw(CSR_DDATA, 0):
+        await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+        await _go_edge(dut, i_data_we=0)
     if hart_write is not None:
+        a0_writes_ddata = (a0 & 0xFFF0_7FFF) == csrw(CSR_DDATA, 0)
+        enters_progbuf = (a1 in (INSN_NOP, csrw(CSR_DDATA, 0))) and (a2 == INSN_NOP)
+        assert a0_writes_ddata or enters_progbuf, (
+            f"command {command:#x} published {(a0, a1, a2)} cannot write ddata"
+        )
         await _go_edge(dut, i_data_we=1, i_data_wdata=hart_write)
         await _go_edge(dut, i_data_we=0)
     await _go_edge(dut, i_parked=1)
@@ -1964,9 +1995,9 @@ if RVY:
     async def test_rvy_hart_write_fills_the_data_registers(dut: Any) -> None:
         """A register read updates only its arg0 words and leaves the rest intact.
 
-        A 32-bit read's arg0 is data0 alone; a 64-bit read updates data0..1;
-        a 128-bit read updates data0..3; only size 7 or a program-buffer write
-        without a transfer updates data10.
+        Sizes 2, 3 and 4 replace data0, data0–1 and data0–3 respectively.
+        Size 7 also updates data10. A program-buffer write to ddata replaces
+        all five words with or without a preceding transfer.
         """
         other = 0x0123_4567_89AB_CDEF
         written = _pack(other, NO_ASR_META, 1)
@@ -2013,6 +2044,8 @@ if RVY:
             for _ in range(4):
                 if (await _go_edge(dut))[0]:
                     break
+            else:
+                raise AssertionError("command did not raise GO")
             assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
             await _go_edge(dut, i_go_taken=1)
             await _go_edge(dut, i_go_taken=0, i_parked=0)
@@ -2049,8 +2082,11 @@ if RVY:
                 )
                 await _write(dut, autoexec_addr, trigger_data)
             published = await _drain_slice_words(dut)
-            assert {2, 3, 4}.issubset(published), (
-                f"command {command:#x} did not publish a0..a2: {published}"
+            expected_words = _expected_abstract_words(command)
+            actual_words = (published.get(2), published.get(3), published.get(4))
+            assert actual_words == expected_words, (
+                f"command {command:#x} published a0..a2 "
+                f"{actual_words} != {expected_words}"
             )
             await _go_edge(dut, i_slice_all_done=1)
             for _ in range(4):
@@ -2070,9 +2106,10 @@ if RVY:
             stall_a0: bool = False,
             expect_a0_view: int | None = None,
         ) -> None:
-            """Model the hart executing the published a0 and a1 slice words."""
+            """Model the hart executing the published a0..a2 slice words."""
             a0 = published[2]
             a1 = published[3]
+            a2 = published[4]
             if stall_a0:
                 for _ in range(3):
                     await _go_edge(dut)
@@ -2082,17 +2119,18 @@ if RVY:
                 assert hart_write is not None, f"a0={a0:#x} writes ddata"
                 await _go_edge(dut, i_data_we=1, i_data_wdata=hart_write)
                 await _go_edge(dut, i_data_we=0)
-            elif (a0 & 0xFFF0_707F) == csrr(0, CSR_DDATA) or a0 == INSN_NOP:
+            elif (a0 & 0xFFFF_F07F) == csrr(0, CSR_DDATA):
                 pass
             else:
                 raise AssertionError(f"unexpected published a0 word {a0:#x}")
             if a1 == ack_insn:
                 await _go_edge(dut, i_data_we=1, i_data_wdata=0)
                 await _go_edge(dut, i_data_we=0)
-            elif a1 in (INSN_NOP, INSN_EBREAK):
+            elif a1 == INSN_NOP:
                 pass
             else:
                 raise AssertionError(f"unexpected published a1 word {a1:#x}")
+            assert a2 == INSN_NOP, f"unexpected published a2 word {a2:#x}"
 
         # Register reads (write=0) with postexec=1: a0 updates only arg0 and
         # preserves the remaining words, then program-buffer reads and writes
