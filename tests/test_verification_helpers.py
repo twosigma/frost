@@ -1232,6 +1232,7 @@ def test_repeated_reset_pc(monkeypatch: pytest.MonkeyPatch, slot: int) -> None:
     signals = (
         "rst_self",
         "instruction_retired_count",
+        "csr_priv",
         "dbg_rob_commit_reg_valid",
         "dbg_rob_commit_reg_pc",
         "dbg_rob_commit_2_reg_valid",
@@ -1247,15 +1248,60 @@ def test_repeated_reset_pc(monkeypatch: pytest.MonkeyPatch, slot: int) -> None:
     dut = SimpleNamespace(cpu_and_memory_subsystem=platform)
     samples = iter(
         [
-            (1, 2, 1, 0, 1, 0),
-            (0, 1, 1, 0, 0, 0),
-            (0, 0, 1, 0, 0, 0),
-            (0, 1, 1, 4, 0, 0),
-            (0, 1, 0, 0, 0, 0),
-            (1, 0, 0, 0, 0, 0),
-            (0, 2, 1, 0, 1, 4),
-            (0, 2, 1, 8, 1, 12),
-            (0, 1, 1, 0, 0, 0) if slot == 1 else (0, 2, 1, 16, 1, 0),
+            (1, 2, 3, 1, 0, 1, 0),
+            (0, 1, 3, 1, 0, 0, 0),
+            (0, 0, 3, 1, 0, 0, 0),
+            (0, 1, 3, 1, 4, 0, 0),
+            (0, 1, 3, 0, 0, 0, 0),
+            (1, 0, 3, 0, 0, 0, 0),
+            (0, 2, 3, 1, 0, 1, 4),
+            (0, 2, 3, 1, 8, 1, 12),
+            (0, 1, 3, 1, 0, 0, 0) if slot == 1 else (0, 2, 3, 1, 16, 1, 0),
+        ]
+    )
+
+    class Edge:
+        def __await__(self) -> Iterator[None]:
+            for name, value in zip(signals, next(samples), strict=True):
+                getattr(cpu, name).value = value
+            return iter(())
+
+    monkeypatch.setattr(bench, "cpu_clock", lambda _: None)
+    monkeypatch.setattr(bench, "RisingEdge", lambda _: Edge())
+    with pytest.raises(AssertionError, match=f"program restarted .*slot {slot}"):
+        asyncio.run(bench.check_program_entry(dut))
+    assert not list(samples)
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_supervisor_zero_pc_allowed(monkeypatch: pytest.MonkeyPatch, slot: int) -> None:
+    """Allow non-M-mode retirements at VA 0 while still rejecting M-mode restarts."""
+    bench = importlib.import_module("cocotb_tests.test_real_program")
+    signals = (
+        "rst_self",
+        "instruction_retired_count",
+        "csr_priv",
+        "dbg_rob_commit_reg_valid",
+        "dbg_rob_commit_reg_pc",
+        "dbg_rob_commit_2_reg_valid",
+        "dbg_rob_commit_2_reg_pc",
+    )
+    cpu = SimpleNamespace(**{name: SimpleNamespace(value=0) for name in signals})
+    hart = SimpleNamespace(cpu_inst=cpu)
+    platform = (
+        SimpleNamespace(soc=object(), cpu=SimpleNamespace(hart=hart))
+        if slot == 1
+        else SimpleNamespace(cpu_inst=cpu)
+    )
+    dut = SimpleNamespace(cpu_and_memory_subsystem=platform)
+    samples = iter(
+        [
+            (0, 1, 3, 1, 0, 0, 0),
+            (0, 1, 1, 1, 0, 0, 0),
+            (0, 2, 1, 1, 4, 1, 0),
+            (0, 1, 0, 1, 0, 0, 0),
+            (0, 2, 0, 1, 8, 1, 0),
+            (0, 1, 3, 1, 0, 0, 0) if slot == 1 else (0, 2, 3, 1, 12, 1, 0),
         ]
     )
 
