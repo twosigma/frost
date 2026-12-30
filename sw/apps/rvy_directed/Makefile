@@ -29,8 +29,8 @@
 #
 # Each program is one assembly source with its own _start (rvy_test.h); no C
 # runtime. A C file of the program's name beside it, if there is one, holds
-# functions the program calls. All three profiles are assembled by the RVY
-# LLVM, which is also an ordinary RV64 assembler; the images are made by GNU
+# functions the program calls. The RVY LLVM assembles all four profiles;
+# it is also an ordinary RV64 assembler; the images are made by GNU
 # objcopy as in purecap.mk. Outputs go to build/<profile>/<program>/ under the names every
 # FROST application has (sw.elf, sw.mem, sw64.mem, sw_ddr.mem, sw.bin,
 # sw.txt, sw.S), and the last program built is also copied to this directory,

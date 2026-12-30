@@ -1,0 +1,3723 @@
+{
+  "entries": {
+    "hybrid:tests/csr/csr_envcfg_y.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_envcfg_y: the Y bit of menvcfg and senvcfg",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/csr_envcfg_y.console",
+        "provenance": "reference_model",
+        "sha256": "1ce31443dadd2923e1ad171c634c01e5542dbc8ddda64f8467134560727ebda6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_envcfg_y.S",
+      "source_sha256": "cf42e011fb919c030b016b4268986e0b9f38fe767056d97eb86a8012a25cc99e",
+      "vlen": null
+    },
+    "hybrid:tests/csr/csr_medeleg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_medeleg: medeleg and mideleg WARL masks",
+        "checks": 11,
+        "lines": 13,
+        "path": "expected/hybrid/csr_medeleg.console",
+        "provenance": "reference_model",
+        "sha256": "9c155632d45beb61600e10876440ea278b4896ce5c3f863336f2ca6614716bed",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_medeleg.S",
+      "source_sha256": "0931d6e808991ac782453fc403c8010db8dd31611a276ba9dede92e55e0dc46c",
+      "vlen": null
+    },
+    "hybrid:tests/csr/csr_pmm.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_pmm: senvcfg.PMM",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/hybrid/csr_pmm.console",
+        "provenance": "reference_model",
+        "sha256": "86ba1e3ce692bf3b1c2cb310b46a94fe9ac5fb7e0ac55c908335bb5916f96b02",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "csr_pmm: senvcfg.PMM",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/ruled/csr_pmm.console",
+        "provenance": "source_derived",
+        "sha256": "98e13815a4678510ae5ee9cf7046a295b3c2eb899c9fefb305020d56363ac1fd",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/csr/csr_pmm.S",
+      "source_sha256": "358543d6018d0c21d8732abae6632efced97adca70cf48ce8340389b78011f8e",
+      "vlen": null
+    },
+    "hybrid:tests/csr/csr_svyrg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_svyrg: mstatus/sstatus UYRG, SYRG, YRGE",
+        "checks": 32,
+        "lines": 34,
+        "path": "expected/hybrid/csr_svyrg.console",
+        "provenance": "reference_model",
+        "sha256": "084eb8b02ea4e12f3acf631551e889ad2e940829be9ea8f67070c5ea6c917a66",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_svyrg.S",
+      "source_sha256": "57f468d2941c3db8fe0e01b387758008bf6ef022e1f3689e6c0a5b1777d214c5",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_cap_traps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_cap_traps: capability-mode faults, integer-pointer-mode handler",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_cap_traps.console",
+        "provenance": "reference_model",
+        "sha256": "ac6d5b881a80e4409a8ace3c0c6e213fa867739606dca3910c0881860c64aa35",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_cap_traps.S",
+      "source_sha256": "6b10a8ca1aa9b84482f2d1063cbec1a180d66cb06d6a726caa49f52bc108e53d",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_capmode_auth.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_capmode_auth: capability mode ignores ddc",
+        "checks": 16,
+        "lines": 18,
+        "path": "expected/hybrid/h_capmode_auth.console",
+        "provenance": "reference_model",
+        "sha256": "72da6ae8caa001bd9316f6b6c990c6938ca60d735dc1af2954903ecfe18fe6a5",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_capmode_auth.S",
+      "source_sha256": "399a0304d8d3b54611842a7020c84d54b8a899a0a92d43b215c7fb5c47347d35",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_copypair.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_copypair: a load through a copy of its base, by pointer mode",
+        "checks": 40,
+        "lines": 42,
+        "path": "expected/hybrid/h_copypair.console",
+        "provenance": "reference_model",
+        "sha256": "427c408c329b4edb0e33a37b71c3f4f3fe2da12d4078460205f0286f086e025e",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_copypair.S",
+      "source_sha256": "acc486bcc94648a918d488fd57ddb1f1012bfc97e6eb59be3192117b4b83554d",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_csr_xlen.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_csr_xlen: CSR access width by pointer mode",
+        "checks": 72,
+        "lines": 74,
+        "path": "expected/hybrid/h_csr_xlen.console",
+        "provenance": "reference_model",
+        "sha256": "229ec95cbb8898b327255e0f6a801c7a24b6d6a4a77c10a3193103b46f85590b",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_csr_xlen.S",
+      "source_sha256": "dceb41a1c048893e2ba3d295052a28390aba668a1b16f43a766a0d20d67aa570",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_atomic.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_atomic: integer-pointer-mode atomics under ddc",
+        "checks": 48,
+        "lines": 50,
+        "path": "expected/hybrid/h_ddc_atomic.console",
+        "provenance": "reference_model",
+        "sha256": "93c17808ecce95c414e6d38e21dfe7716b091c5f00b1901e011a559f3f94131a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_atomic.S",
+      "source_sha256": "5b709b2f571a5751ad1c1a90d5e8840a351ac2d3caaee609338de9cf8f395e28",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_cap.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_cap: integer-pointer-mode LY and SY under ddc",
+        "checks": 28,
+        "lines": 30,
+        "path": "expected/hybrid/h_ddc_cap.console",
+        "provenance": "reference_model",
+        "sha256": "9838d0b64e2ca3c6066864cb712be714c3e4744ffe4f21b99c11656e108c691b",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_cap.S",
+      "source_sha256": "012fb50dc548e3be60efc9a5ed9618b87f50af1b32006e9805a288041e549f1d",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_csr.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_csr: ddc reads and writes",
+        "checks": 25,
+        "lines": 27,
+        "path": "expected/hybrid/h_ddc_csr.console",
+        "provenance": "reference_model",
+        "sha256": "dd1fee106910d1ca7f03dbebf9d46ea834ffcd652f646449487657865ddf6380",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_csr.S",
+      "source_sha256": "dd76f18b7063db8a647298671c87ee0869c82db22bd054f5322cce4ab2665c39",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_fp.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_fp: integer-pointer-mode FLD FSD FLW FSW under ddc",
+        "checks": 27,
+        "lines": 29,
+        "path": "expected/hybrid/h_ddc_fp.console",
+        "provenance": "reference_model",
+        "sha256": "561d4eebbc5a33b0e7edb9502847a22cb390cde58db4f44196cdcbffb0a1e67d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_fp.S",
+      "source_sha256": "b5f8a15979ec94e6aa74b49d5d2d4c14dd1e5a766142ecdc5b2fe9da69f39c9e",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_int: integer-pointer-mode loads and stores under ddc",
+        "checks": 79,
+        "lines": 81,
+        "path": "expected/hybrid/h_ddc_int.console",
+        "provenance": "reference_model",
+        "sha256": "3f7345a608b5708ca29d80f639ad9465e62b00e3e7f07f553008c7c45162fa10",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_int.S",
+      "source_sha256": "4f655a0458e76fca0a34e803b88c2fbd6325428bda3218b179c182aa88bed710",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_inva.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_inva: ddc with an invalid address",
+        "checks": 29,
+        "lines": 31,
+        "path": "expected/hybrid/h_ddc_inva.console",
+        "provenance": "reference_model",
+        "sha256": "8427035ea1cdcb38f2df9047548557b18f11501b74d859414a3352a1737d131b",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_inva.S",
+      "source_sha256": "a596af2f2a48aa79003cd3b96acd35e632491533698e58f8016af02b6140b5fc",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_trap.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_trap: ddc across trap entry and return",
+        "checks": 7,
+        "lines": 9,
+        "path": "expected/hybrid/h_ddc_trap.console",
+        "provenance": "reference_model",
+        "sha256": "9de3d84677df50f86f7c232b73b9d6cb4d0fdf9266c56670de61170269d0d874",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_trap.S",
+      "source_sha256": "5ad5c2f55f11add4a03c46006a26b8cffe35a234095ad471d50e6554c9c88d78",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ddc_u.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ddc_u: a narrow ddc in U-mode",
+        "checks": 10,
+        "lines": 12,
+        "path": "expected/hybrid/h_ddc_u.console",
+        "provenance": "reference_model",
+        "sha256": "cbbf601df750e4f1363cb8e2afb37cf326e150284c7ab91d9c112c3f8a4ff20a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ddc_u.S",
+      "source_sha256": "a704f289ca344168c337270e4b24072d05d0af3c71134f827205f3cd4a876746",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_fetch_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_fetch_int: PCC checks in integer pointer mode",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_fetch_int.console",
+        "provenance": "reference_model",
+        "sha256": "b968dfd3a24a729152cbb51fee5b2a343cbc42626c35fffc36e08b2559a18062",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_fetch_int.S",
+      "source_sha256": "6f29f901f6a3594837fec72e8889fc0b552b5a9c575142bee5ab15870c53f5b1",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_int_jumps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_int_jumps: integer-pointer-mode AUIPC JAL JALR",
+        "checks": 15,
+        "lines": 17,
+        "path": "expected/hybrid/h_int_jumps.console",
+        "provenance": "reference_model",
+        "sha256": "ef228d7f97e47caec827d4b3b6b1dacb3f96669d983e33df41bd069b8848857b",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_int_jumps.S",
+      "source_sha256": "ac8c731de1e9718c14c32f5a9cf89c28f46122cdb3d6254deef1dfb49dd855ff",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_int_rvy.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_int_rvy: 32-bit RVY instructions in integer pointer mode",
+        "checks": 20,
+        "lines": 22,
+        "path": "expected/hybrid/h_int_rvy.console",
+        "provenance": "reference_model",
+        "sha256": "96f8c266211845899d550a130f53e9986abdfef6b6d1dbaaef0b6fa019352af8",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_int_rvy.S",
+      "source_sha256": "3abef9d4dbbe6be4b54e298fccd08095f20cb35df826a6816624440e1cce9bab",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_jalr_mode.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_jalr_mode: mode change by capability-mode JALR",
+        "checks": 12,
+        "lines": 14,
+        "path": "expected/hybrid/h_jalr_mode.console",
+        "provenance": "reference_model",
+        "sha256": "6b0c1733dc242725b8d92236fb014ab4add19b533ff3be8bce0e2ea5018c2edf",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_jalr_mode.S",
+      "source_sha256": "52f2d74ee15bf7529e22a3adbd141899bfe8e704c7e000af5a6233b958c26255",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_modesw.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_modesw: YMODESWY, YMODESWI",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_modesw.console",
+        "provenance": "reference_model",
+        "sha256": "54ea02d5d313d9cc8528d2f264ab3d21ed9f0597d70757a89a83ade1351cc390",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_modesw.S",
+      "source_sha256": "00c1364d4e1829f235b310658171bec50d739c468da27561637fca14423b1b7d",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_modesw_pair.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_modesw_pair: mode switches behind branches not taken",
+        "checks": 12,
+        "lines": 14,
+        "path": "expected/hybrid/h_modesw_pair.console",
+        "provenance": "reference_model",
+        "sha256": "bf36fe404b90dea39a386c8a4d3c907441b270bbe719dd60a038ff5604cd6a19",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_modesw_pair.S",
+      "source_sha256": "fa998f5d7aaf17ec6ad21e49a3271c7cbd6cf189f4409c78dd9a9facb6500ee2",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_pairsoak.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_pairsoak: random copies and accesses under a finite ddc",
+        "checks": 2,
+        "lines": 4,
+        "path": "expected/hybrid/h_pairsoak.console",
+        "provenance": "reference_model",
+        "sha256": "5c49eac2a83e28b803631527c573b5e0b0bf16a3652f7074da9e7adc8b7ea74c",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_pairsoak.S",
+      "source_sha256": "04a8de2ab05b9ce30b1554b479839ef208296dc16fb554d7cea1fd889503ab51",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_pm_ddc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/hybrid/pm.inc": "ca5596170063e95d1ae574af537dfbf99a5b0184a6141d8de53ce5b6812f2e6c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_pm_ddc: tagged pointers under a restricted ddc",
+        "checks": 178,
+        "lines": 180,
+        "path": "expected/hybrid/h_pm_ddc.console",
+        "provenance": "reference_model",
+        "sha256": "94b21ede620bc4bd84828f25de3c918e9ce30716767e6ad7af86f5f51cd419d1",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_pm_ddc: tagged pointers under a restricted ddc",
+        "checks": 178,
+        "lines": 180,
+        "path": "expected/ruled/h_pm_ddc.console",
+        "provenance": "ruled_console",
+        "sha256": "84b7b5695057ae4c01caf1255501de4dd180d08689bb9ac66a6bb5a19beaebe6",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/hybrid/h_pm_ddc.S",
+      "source_sha256": "e575522205032d168f335096868858ab6927e45dad2d3edaa9d9e67e796e898d",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_pm_end.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/hybrid/pm.inc": "ca5596170063e95d1ae574af537dfbf99a5b0184a6141d8de53ce5b6812f2e6c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_pm_end: the end of the masked space, and Sv39",
+        "checks": 148,
+        "lines": 150,
+        "path": "expected/hybrid/h_pm_end.console",
+        "provenance": "reference_model",
+        "sha256": "66e0aa076c019de851dbad28425817098b6627e3f1f97ef852727d957da6bb64",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_pm_end: the end of the masked space, and Sv39",
+        "checks": 148,
+        "lines": 150,
+        "path": "expected/ruled/h_pm_end.console",
+        "provenance": "ruled_console",
+        "sha256": "3685ac6d42501cf7b13cd5bdd27a87dfb029a6d4ed00be58374d212f007fe13d",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/hybrid/h_pm_end.S",
+      "source_sha256": "96d7152dafd118c99d9b30ce0febdb42ad0c9833c1c1c62302cb24093d75b093",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_pm_modesw.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/hybrid/pm.inc": "ca5596170063e95d1ae574af537dfbf99a5b0184a6141d8de53ce5b6812f2e6c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_pm_modesw: pointer mode switches with pointer masking on",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/hybrid/h_pm_modesw.console",
+        "provenance": "reference_model",
+        "sha256": "ddba7a5e6e546af7496cc2be539d6dcafe9b1a28c6435fa85ef81e848a090d59",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_pm_modesw: pointer mode switches with pointer masking on",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/ruled/h_pm_modesw.console",
+        "provenance": "ruled_console",
+        "sha256": "c2e86ee36aa35a1b12d8a4e527dc430aecb73ad1d4567b9c76c48ae4b63531eb",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/hybrid/h_pm_modesw.S",
+      "source_sha256": "0c90c0389c343d978d16c23d3615df7bdb45638de17afd15f3debdde560deb43",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_pte_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_pte_int: cause 36 in integer pointer mode",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_pte_int.console",
+        "provenance": "reference_model",
+        "sha256": "302c840ca43a547cc4c6350aafc29e89d079f356b1e1a666837093129c844de0",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_pte_int.S",
+      "source_sha256": "fd67519cf761eba456ec3602d347dd8b62156cee18c631f40dff9544c9df26c7",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_reset.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_reset: hybrid reset state",
+        "checks": 30,
+        "lines": 32,
+        "path": "expected/hybrid/h_reset.console",
+        "provenance": "reference_model",
+        "sha256": "a812043439f4341e3ce255cba325bb9e6da9f078af4122a122cb3a344a9d0ae7",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_reset.S",
+      "source_sha256": "5570bf1b90ec0030bf222200a9adc052bb028f4105c3e3a3917fc292dbda9c4c",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_rvc_hints.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_rvc_hints: RV64Y-reserved 16-bit encodings by mode",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/hybrid/h_rvc_hints.console",
+        "provenance": "reference_model",
+        "sha256": "1db614515c7a7e56e9f074060e92890d9ec2082f9a443178e9a1cebb556e461a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_rvc_hints.S",
+      "source_sha256": "6577786d681405c0efceb37d00994f0212a655a4351c0b9dc2c3f1838c80ea4f",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_rvc_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_rvc_int: mode-dependent 16-bit moves, sp adds and jumps",
+        "checks": 21,
+        "lines": 23,
+        "path": "expected/hybrid/h_rvc_int.console",
+        "provenance": "reference_model",
+        "sha256": "ec7aa0f39c864ce421dfafd9850c45ed5fde7efa20a4c269f9c4dcdef8032461",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_rvc_int.S",
+      "source_sha256": "041280373c57ce1bc51f93d07b3bc26bb643ae2940c13f35faf2cf843539652f",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_rvc_zcd.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_rvc_zcd: mode-dependent 16-bit load and store slots",
+        "checks": 21,
+        "lines": 23,
+        "path": "expected/hybrid/h_rvc_zcd.console",
+        "provenance": "reference_model",
+        "sha256": "f182919553f7b5b1fada2e4fe851d85fd2d31f5cb38b556a5e334b1aa3275ff0",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_rvc_zcd.S",
+      "source_sha256": "266d7226adde99b07f3c9f19d68b82a3ae42dac4cb88a28902df4b86063a7813",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_svyrg_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_svyrg_int: Svyrg in integer pointer mode",
+        "checks": 32,
+        "lines": 34,
+        "path": "expected/hybrid/h_svyrg_int.console",
+        "provenance": "reference_model",
+        "sha256": "c0c6112fb4c429bbdaa84f7ce6541764ae7a5c6e98301cd75e2026c6fae0a270",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_svyrg_int.S",
+      "source_sha256": "7ba9cf0677312474dba5a8b9db6a16559c93bcba22d65d46cf901185204af149",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_trap_mode.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_trap_mode: pointer mode across M trap entry and MRET",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_trap_mode.console",
+        "provenance": "reference_model",
+        "sha256": "a8a540dc8ec7ace2cf5075b468e42a8d6c6fedc246cc7eda1f9f3d934cea26be",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_trap_mode.S",
+      "source_sha256": "4ef1a3c362e096cdf53c57b3ed95dd4fc058202702a9653f09d55f59c5aa47c2",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_trap_mode_s.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_trap_mode_s: pointer mode across S trap entry and SRET",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/hybrid/h_trap_mode_s.console",
+        "provenance": "reference_model",
+        "sha256": "8e56307ce65ed3378d83927a04448dbfe2d9865a0d3201adf310156163385cef",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_trap_mode_s.S",
+      "source_sha256": "27b93b0b3061a09936b5fcfacdf41c0c014a6c534fb150896daa302fc7a877a5",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_xepc_int.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_xepc_int: integer-pointer-mode writes to mepc and sepc",
+        "checks": 27,
+        "lines": 29,
+        "path": "expected/hybrid/h_xepc_int.console",
+        "provenance": "reference_model",
+        "sha256": "c2284904b79a6b9f70fa656f475f87bf297e958ae8bb10d749de3765cf244d76",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_xepc_int.S",
+      "source_sha256": "c1c6d8cedc9ae1a6bf57f1666982523176a3674574eb3fac1f930c613e6880c2",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_y_off_rvc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_y_off_rvc: 16-bit decode in S-mode with menvcfg.Y = 0 and PCC.P = 0",
+        "checks": 9,
+        "lines": 11,
+        "path": "expected/hybrid/h_y_off_rvc.console",
+        "provenance": "reference_model",
+        "sha256": "b9ce743a3f92bd833ef75e63979813d7486b3b8e0d6ed8e324922f389a8a04f7",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_y_off_rvc.S",
+      "source_sha256": "4c455a97867c4af563e1e7e80ed98c12af0fb711c4dc16ef330c3e039acedb61",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_y_off_s.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_y_off_s: S-mode with menvcfg.Y = 0",
+        "checks": 54,
+        "lines": 56,
+        "path": "expected/hybrid/h_y_off_s.console",
+        "provenance": "reference_model",
+        "sha256": "bf9aae22a5ca262692a7d7344f92731b54f6507ecc0fc88167aef59cf77c8fa3",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_y_off_s.S",
+      "source_sha256": "98d699c734b573097cc760071ba5a012e7d55deee2c5dac776f3c4354cd325b5",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_y_off_u.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_y_off_u: menvcfg.Y, senvcfg.Y and the effective enable",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/hybrid/h_y_off_u.console",
+        "provenance": "reference_model",
+        "sha256": "6d44a45fcaf29b81aaecdd6ea2a2c5fdefa3025f449fff780db9b8aa79185bcf",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_y_off_u.S",
+      "source_sha256": "420ab5927ac352ecb8a4263c22bc4cb18d7c77cb9c96d4766d47afa8795a65ab",
+      "vlen": null
+    },
+    "hybrid:tests/hybrid/h_ymode.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_ymode: YMODER, YMODEW, P under YPERMC",
+        "checks": 29,
+        "lines": 31,
+        "path": "expected/hybrid/h_ymode.console",
+        "provenance": "reference_model",
+        "sha256": "666b9999fb0416781b45b31a2eb67327a4572e2f49ab8b94268e3c0f585407d4",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/hybrid/h_ymode.S",
+      "source_sha256": "24aaf769b3f2c9b367fe3d2863d66873ee3aba7b057f9d7f9be380106147548a",
+      "vlen": null
+    },
+    "hybrid:tests/vector/h_vec_ddc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_ddc: integer-pointer-mode vector accesses under ddc",
+        "checks": 123,
+        "lines": 125,
+        "path": "expected/hybrid/h_vec_ddc.console",
+        "provenance": "reference_model",
+        "sha256": "7101773289655c578beb5bdf051333bffd5f53a75f84edc92939fee15e9537a6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/h_vec_ddc.S",
+      "source_sha256": "d4d3287fd87dd3943fcba46d90ec4251407ce5efde2352634c98501842cd375d",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_misaligned.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_misaligned: misaligned elements under a narrow ddc",
+        "checks": 85,
+        "lines": 87,
+        "path": "expected/hybrid/h_vec_misaligned.console",
+        "provenance": "reference_model",
+        "sha256": "f311eac8ce971561b7d80f4d96fd209397f317e63e5780c0bbbd0b77da823609",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_vec_misaligned: misaligned elements under a narrow ddc",
+        "checks": 85,
+        "lines": 87,
+        "path": "expected/ruled/h_vec_misaligned.console",
+        "provenance": "ruled_console",
+        "sha256": "f071b388f0ef7e53cd807579953a0edfe34a87772939d1601d1743159c938908",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/vector/h_vec_misaligned.S",
+      "source_sha256": "8d37d417db0634d7b8ffb347acaea6d5d579a87bbd02c64a1d8ece09dfc64eea",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_modesw.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_modesw: mode switches between vector accesses",
+        "checks": 34,
+        "lines": 36,
+        "path": "expected/hybrid/h_vec_modesw.console",
+        "provenance": "reference_model",
+        "sha256": "f8ad9b7231e9101941593e261a4c4452bdf871a39782c6ce24b29a37e348b2e3",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/h_vec_modesw.S",
+      "source_sha256": "528c80ab8295a729c47e463e8282543724750f317b3c3098d9332902be6d163d",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_pm.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/hybrid/pm.inc": "ca5596170063e95d1ae574af537dfbf99a5b0184a6141d8de53ce5b6812f2e6c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_pm.inc": "3badc9803b533701ca312666516e8ac53d294de95273f15a91c62c984f2878fe"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_pm: vector accesses through tagged pointers",
+        "checks": 155,
+        "lines": 157,
+        "path": "expected/hybrid/h_vec_pm.console",
+        "provenance": "reference_model",
+        "sha256": "0ea764e5abd5d4929529e44be625798d3b19b63052f11075ec507d7cc9a90e9f",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_vec_pm: vector accesses through tagged pointers",
+        "checks": 155,
+        "lines": 157,
+        "path": "expected/ruled/h_vec_pm.console",
+        "provenance": "ruled_console",
+        "sha256": "f7bcc145dd5754b917e0a50dfcab2c1a0174289410ec959c360db480d694b500",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/vector/h_vec_pm.S",
+      "source_sha256": "a37d1aad543e82adadf94369b96f158bb561d96af386acb81fcd29af81b51b09",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_pm_end.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/hybrid/pm.inc": "ca5596170063e95d1ae574af537dfbf99a5b0184a6141d8de53ce5b6812f2e6c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_pm.inc": "3badc9803b533701ca312666516e8ac53d294de95273f15a91c62c984f2878fe"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_pm_end: vector accesses at the end of the masked space",
+        "checks": 189,
+        "lines": 191,
+        "path": "expected/hybrid/h_vec_pm_end.console",
+        "provenance": "reference_model",
+        "sha256": "ff7f85294f78f60d84afa1a963b907594e1a62cba201a0f8e6c17be4b90921f2",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "h_vec_pm_end: vector accesses at the end of the masked space",
+        "checks": 189,
+        "lines": 191,
+        "path": "expected/ruled/h_vec_pm_end.console",
+        "provenance": "ruled_console",
+        "sha256": "4f8f893edd0c5711cc697ef0022ad97a7e1b9cf83d5f86b27ebf6dcdf15dc7b0",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/vector/h_vec_pm_end.S",
+      "source_sha256": "dffe1caa789a41151930c8afd0d56df03312636921a11af225efe9691c51167d",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_seg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/hybrid/h_vec_seg.console",
+        "provenance": "reference_model",
+        "sha256": "23200d3386bdf8cef07b127b4d91f55aa848ee0c28b9683d545b63b0e3621a49",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": {
+        "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/ruled/h_vec_seg.console",
+        "provenance": "ruled_console",
+        "sha256": "7688d1ed1a50b06cd2bd5b21fdb7eb9e13afc388e360313c983c6b1843fd3744",
+        "verdict": "<<FAIL>>"
+      },
+      "source": "tests/vector/h_vec_seg.S",
+      "source_sha256": "c80c71aec5205a8abe2b7116035b1e7e4053e814085e0a227a38b7feb4fc13e5",
+      "vlen": 256
+    },
+    "hybrid:tests/vector/h_vec_tile.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_tile.inc": "b6236c4dff4700f61ff3b0db53d781f3e32a873b62ce408f01269bad0aa181ec"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybrid",
+      "provenance": "program_checks",
+      "reference": {
+        "banner": "h_vec_tile: integer-pointer-mode tile accesses under ddc",
+        "checks": 64,
+        "lines": 66,
+        "path": "expected/hybrid/h_vec_tile.console",
+        "provenance": "program_checks",
+        "sha256": "8db158b73bb26dd8144a60fc22de40754694c0ffe60b0dc4444250aa62481e50",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/h_vec_tile.S",
+      "source_sha256": "e6bcd77f19a3ba365e42cf23369f637fb45a7ee1b2ed00d57e43fd0fb8678014",
+      "vlen": 256
+    },
+    "hybridcap:tests/purecap/asr.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "asr: CSRs and xRET without the system-register permission",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/hybridcap/asr.console",
+        "provenance": "reference_model",
+        "sha256": "d099cb1c4398b3fb02177920f3a86679b06e1e86461bac09f4cb5f09cc5e727e",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/asr.S",
+      "source_sha256": "6b849f46ac6c02d8c69ab887cf591f7dc2c2ac990aa15b4c05ccc7bbe7f26da6",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/capatomic.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capatomic: LR.Y SC.Y AMOSWAP.Y, LR/SC permissions",
+        "checks": 86,
+        "lines": 88,
+        "path": "expected/hybridcap/capatomic.console",
+        "provenance": "reference_model",
+        "sha256": "f3824e138dd9b74e4dbb00d0b0a71385cd7fee6707245fcc9e7040309ffbd4fb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capatomic.S",
+      "source_sha256": "ed34b9a2d09b1809f459e5c105c42a7541e6b2f1d3ccada236d37760898f1a65",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/capatomic_lowram.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capatomic_lowram: capability atomics in low RAM [RULED]",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/hybridcap/capatomic_lowram.console",
+        "provenance": "reference_model",
+        "sha256": "5a0d519279f5e75652116983530ef3a3ad0c94d232821d0942c45a21eb225bcd",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": {
+        "banner": "capatomic_lowram: capability atomics in low RAM [RULED]",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/ruled/capatomic_lowram.console",
+        "provenance": "ruled_console",
+        "sha256": "adcb14cdec57157334a5f07e3c20eb2e6f457b9114f90ac984d2c9540cdd61f9",
+        "verdict": "<<FAIL>>"
+      },
+      "source": "tests/purecap/capatomic_lowram.S",
+      "source_sha256": "dadcbbc77ae10b6c0e2446169c77eb7201934e0e8546cbb99ffad1d79c674dd3",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/capmem.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capmem: LY SY, tag clearing, authorisation faults",
+        "checks": 116,
+        "lines": 118,
+        "path": "expected/hybridcap/capmem.console",
+        "provenance": "reference_model",
+        "sha256": "d821f212c05f55878f4da8510ea1d8642d949aa99f8d6d725eab85ab02613821",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capmem.S",
+      "source_sha256": "e29ad584b67ac7a3e2099eb2cf8f162b5c05e9f09709a21d83d9a8113eb5782a",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/copypair.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "copypair: a load through a copy of its base",
+        "checks": 26,
+        "lines": 28,
+        "path": "expected/hybridcap/copypair.console",
+        "provenance": "reference_model",
+        "sha256": "c61e77450babcd21c2115d0c137f5e27be45d35b32758fb146bebb7873e3d29f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/copypair.S",
+      "source_sha256": "537a52b75e0fa77453a3498b4fcca4af50df2ad60311160c03f3cb9980e90c13",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/devcap.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "devcap: capability access to a device page",
+        "checks": 10,
+        "lines": 12,
+        "path": "expected/hybridcap/devcap.console",
+        "provenance": "reference_model",
+        "sha256": "99b24ddaa61d37cdcf2fa2ef30f8694ea105654cedc998bf673f2ecd29131037",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "devcap: capability access to a device page",
+        "checks": 10,
+        "lines": 12,
+        "path": "expected/ruled/devcap.console",
+        "provenance": "ruled_console",
+        "sha256": "459f7fe413fd7a0aebe35de2b9e6a34f1a7e2b5a64e30aab221b44072f8cb0a5",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/purecap/devcap.S",
+      "source_sha256": "cb17a7423673cf3ef7ac0680d74a03f37bfac8cc74ec2b6c55ca0ac49aec14eb",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/jumps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "jumps: capability-mode AUIPC JAL JALR",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/hybridcap/jumps.console",
+        "provenance": "reference_model",
+        "sha256": "42d0246701e4c4e6043a1c573f53e7e2acc4608e8662ae698bf6b0b1480baae7",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/jumps.S",
+      "source_sha256": "b371ac043cecfbdb2d28b187f5a7569c66239669ec916a4f3947d05d57f965f0",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/pairsoak.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "pairsoak: random copies of a base and accesses through them",
+        "checks": 2,
+        "lines": 4,
+        "path": "expected/hybridcap/pairsoak.console",
+        "provenance": "reference_model",
+        "sha256": "1a08e45a0253f51c6c60474f436cbaf26fca88f68901da2b6cd869674a0f8b08",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/pairsoak.S",
+      "source_sha256": "39e739918b9b7e6364d3377921fcec4bd65b12ecc98b305cb35437ce86165dc6",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/pte.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "pte: cause 36, capability bit of the PTE",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/hybridcap/pte.console",
+        "provenance": "reference_model",
+        "sha256": "85ecf4d96274222138bf72c3e94aa3fa31de6d4129effc83a6cb2294095e5296",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/pte.S",
+      "source_sha256": "eb102bd1f618ccca95ea7eef0cbdf2ea0c5d656f4df9c56bb46beef5024d1975",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/rvc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "rvc: 16-bit capability forms and RV64Y-reserved encodings",
+        "checks": 44,
+        "lines": 46,
+        "path": "expected/hybridcap/rvc.console",
+        "provenance": "reference_model",
+        "sha256": "c02f430368fc7e645270f04654267f5e39674cf2c376ae934f60120fb45a7952",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/rvc.S",
+      "source_sha256": "0ff2bc52da8811b98df3acf3bc90a9039acd5750a189b8355af698776844d106",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/svyrg_base.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_base: YRGE = 0 is base RVY; reserved PTE bits",
+        "checks": 54,
+        "lines": 56,
+        "path": "expected/hybridcap/svyrg_base.console",
+        "provenance": "reference_model",
+        "sha256": "acd0f085a5b4fca3c78f0e3892b52e0f8e9b4cfc77ed7ab3b4be7d4aa1813f78",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_base.S",
+      "source_sha256": "badc28420c9cefc1e3290cd31f6735647b89391cd50b1ce8b175369702a9ae6c",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/svyrg_load.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_load: cause 35 and the loaded tag",
+        "checks": 47,
+        "lines": 49,
+        "path": "expected/hybridcap/svyrg_load.console",
+        "provenance": "reference_model",
+        "sha256": "049b8d5ef96422a7ba12e1cd7d1c6d726be31a2572543854ce4e7bbb685b9011",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_load.S",
+      "source_sha256": "7d40cea1e6b2269223cda91a9e0a15ba44770e16783390cac7bf796334f77726",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/svyrg_order.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_order: Svyrg faults against page faults",
+        "checks": 67,
+        "lines": 69,
+        "path": "expected/hybridcap/svyrg_order.console",
+        "provenance": "reference_model",
+        "sha256": "4394d3049474a5744244824d69c9d7fa749d430d067b181e70b268ff5a855d36",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_order.S",
+      "source_sha256": "7372a75aeaa4d11014905de4cb629f6fb8d0cc4985943f48230fadcdd15519a0",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/svyrg_store.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_store: cause 36, capability dirty tracking",
+        "checks": 52,
+        "lines": 54,
+        "path": "expected/hybridcap/svyrg_store.console",
+        "provenance": "reference_model",
+        "sha256": "ce95e013dadbc94b2137b3a2a3134920a6478008ab9d84c95b2ef083e572fda1",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_store.S",
+      "source_sha256": "c7856eb11a1aa9fa2c17975796d1d0fb4cca2d23160faac91953c49d482d09d7",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/traps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "traps: causes 32, 33, 34 in M, S and U",
+        "checks": 57,
+        "lines": 59,
+        "path": "expected/hybridcap/traps.console",
+        "provenance": "reference_model",
+        "sha256": "f7ed1a8a06ee44ee13039b1d61dd25ea8a3357fad846c5d77f71f5620168ac27",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/traps.S",
+      "source_sha256": "3860ac0fd302bb1b345f962c5588776579766416fba877e1789d4f51e7016145",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/tvec.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tvec: mtvec and stvec capability writes, vectored range check",
+        "checks": 34,
+        "lines": 36,
+        "path": "expected/hybridcap/tvec.console",
+        "provenance": "reference_model",
+        "sha256": "6d978f49a9fb1f6ef6b25c687b0b592efe23e1365d0b6f33ee47968914e18837",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tvec.S",
+      "source_sha256": "fc97618e9dd572b1cc9213d9211541055f42eab3e901b83a7914e0ec18e25880",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/xepc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "xepc: odd writes to mepc and sepc clear the tag",
+        "checks": 41,
+        "lines": 43,
+        "path": "expected/hybridcap/xepc.console",
+        "provenance": "reference_model",
+        "sha256": "444081de8a16aabe90b6bad7c68826c304aaa09a8809b8d9adfdacce532b78fb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/xepc.S",
+      "source_sha256": "ce805f35b8d46747f1b2f5cd8a88878ff97df3858099d888b3d2b2a6b4200266",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/yaddr.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yaddr: YADD YADDI YADDRW YMV YSHnADD",
+        "checks": 42,
+        "lines": 44,
+        "path": "expected/hybridcap/yaddr.console",
+        "provenance": "reference_model",
+        "sha256": "f2ca854994da2acf097e5a79925e18fc858dd97c540f17ff9351797431be0303",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yaddr.S",
+      "source_sha256": "41c105ba334168869fd64dc31624b536d466cce63eb992e63b140501da27263b",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/ybounds.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "ybounds: YBNDSW YBNDSRW YBNDSWI YAMASK",
+        "checks": 172,
+        "lines": 174,
+        "path": "expected/hybridcap/ybounds.console",
+        "provenance": "reference_model",
+        "sha256": "3ecbef3cf97187caec7a70ab1f42b081b04f095def580f75bd2be7766cd989e6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/ybounds.S",
+      "source_sha256": "8782c45003b3949d4cea785300651e65ea2bf84ebbe257166546417c2fa03218",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/yhi.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yhi: YHIR, YHIW",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/hybridcap/yhi.console",
+        "provenance": "reference_model",
+        "sha256": "d1a62b2d05c803c063c04ccf1a3a858af6728ded13b0176f8de51f71f3be7efa",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yhi.S",
+      "source_sha256": "98321912fa67596670b0e66c907c16a1be5aa4a4763dbe5a762fd984b5041067",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/ypermc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "ypermc: YPERMC and permission legalisation",
+        "checks": 47,
+        "lines": 49,
+        "path": "expected/hybridcap/ypermc.console",
+        "provenance": "reference_model",
+        "sha256": "6ec1cce89324acd846e4d8a82b4927f292e47b35578e058f927c0b5cb9e4aa75",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/ypermc.S",
+      "source_sha256": "41697cfbc6f5f40e69064bfc5880580c033d4cc619b56e468f5e4be4f0651790",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/yseal.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yseal: YSEALE YUNSEALS YBLD YSS YEQ",
+        "checks": 50,
+        "lines": 52,
+        "path": "expected/hybridcap/yseal.console",
+        "provenance": "reference_model",
+        "sha256": "85d586e59ca242e3387f40218d696af72e4a7553bbe01f187f3098999920e46d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yseal.S",
+      "source_sha256": "fca76cbf7c7845eeb84c21edc1d2e805c0a4dd5c770cc23b76f8990364960886",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/zylg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "zylg: levels and the load filter",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/hybridcap/zylg.console",
+        "provenance": "reference_model",
+        "sha256": "36409dcc48d244c1144cf865a0ba47f0d75c210bbf7288a90cc738a24d1f5b53",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/zylg.S",
+      "source_sha256": "fa2bbfbd0875390f50052faccd9a07305a5dcbe74d807179874ca7ad62075644",
+      "vlen": null
+    },
+    "hybridcap:tests/vector/vec_device.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_device: vector accesses to device registers",
+        "checks": 25,
+        "lines": 29,
+        "path": "expected/hybridcap/vec_device.console",
+        "provenance": "reference_model",
+        "sha256": "e8f3e1394d791fc02a5820a69f8458a66579c1c1444d7d686d557f14579a8eeb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_device.S",
+      "source_sha256": "8d07f0ead6bb89f59b7a85eee91396fc2dc6a17dcb607d250e52976c82385c50",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_ff.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_ff: fault-only-first loads",
+        "checks": 72,
+        "lines": 74,
+        "path": "expected/hybridcap/vec_ff.console",
+        "provenance": "reference_model",
+        "sha256": "c3b22fd75565a5eae518bbecf7f92c25f83499e3c0aedd9242a149aa8517916d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_ff.S",
+      "source_sha256": "c53b75def6c28847a88d8910a4a4151219fc260fc15f7afcbb2cdf673bbe2c3c",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_index.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_index: indexed loads and stores",
+        "checks": 85,
+        "lines": 87,
+        "path": "expected/hybridcap/vec_index.console",
+        "provenance": "reference_model",
+        "sha256": "22cc05b582b88e0ec6ceb6b59d10cb04d91c43b468cef0c6ef9712184ce5e571",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_index.S",
+      "source_sha256": "fd4af5cc5a97acf096234314edc0fb1f902c6c4f71a35fcd0faa7c6168a3eff9",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_order.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_order: capability and vector accesses to one granule",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/hybridcap/vec_order.console",
+        "provenance": "reference_model",
+        "sha256": "fff38a29f5b9e14b778c003cee79609f08839f8237b739a2836e2b9e768fd8ba",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_order.S",
+      "source_sha256": "c08929f9e7cf9d295089c4a625247b017e54af690d31c4280733b6a88e53e4bd",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_prep.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_prep: accesses behind older vector work",
+        "checks": 60,
+        "lines": 62,
+        "path": "expected/hybridcap/vec_prep.console",
+        "provenance": "reference_model",
+        "sha256": "3459ac4cec1f9bea0e7699a026f67fba8aa856bf9129ac948c2cb6c0087e8c7d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_prep.S",
+      "source_sha256": "ab11c2b159248f4bd55018eabde87fc38b1732a570a90f3763d8b118d2f54e6a",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_restart.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_restart: vstart restart after a CHERI fault",
+        "checks": 125,
+        "lines": 127,
+        "path": "expected/hybridcap/vec_restart.console",
+        "provenance": "reference_model",
+        "sha256": "e0d3a9aa542e446fe75c035c673c3503c41b45ea6baa38c8413f013489ba302c",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_restart.S",
+      "source_sha256": "a0866fe69cea0fb2fb4f118c23a94a692673625782cb25abc5b7fd71b3f215a4",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_reuse.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_reuse: elements that share a translation",
+        "checks": 97,
+        "lines": 99,
+        "path": "expected/hybridcap/vec_reuse.console",
+        "provenance": "reference_model",
+        "sha256": "f88224f8de8e12cfbd2351d2bc20ed1f3280a479e4411f9143cf32921e3d6564",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_reuse.S",
+      "source_sha256": "560fde995ed90ea10b301e2fc59688f4d89bff13ad9d3d6355b6ce3e05bab2cb",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_seg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_seg: segment loads and stores",
+        "checks": 90,
+        "lines": 92,
+        "path": "expected/hybridcap/vec_seg.console",
+        "provenance": "reference_model",
+        "sha256": "7a022a76bf71d7b14159b43c278d8b03c32d2fb4ae690388c5b9dfb677abee8a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": {
+        "banner": "vec_seg: segment loads and stores",
+        "checks": 90,
+        "lines": 92,
+        "path": "expected/ruled/vec_seg.console",
+        "provenance": "ruled_console",
+        "sha256": "447cbd570974ddc9e4ec6f219a59c466f23777aca0133d767d86a5f261bf7ffc",
+        "verdict": "<<FAIL>>"
+      },
+      "source": "tests/vector/vec_seg.S",
+      "source_sha256": "5f88ca9c877f0c5fef5925b96dd1c83597a26989f9222c57896edda691a9ecbd",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_stride.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_stride: strided loads and stores",
+        "checks": 96,
+        "lines": 98,
+        "path": "expected/hybridcap/vec_stride.console",
+        "provenance": "reference_model",
+        "sha256": "87b9cff18fb16f151b0ea797684fb221b91eef8f084e98adb6e3d2ab3d37399c",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_stride.S",
+      "source_sha256": "8b6aca3fa2bc6866ec3b7253022c74ff2703d95d5142e38df6f6e8bb0e005202",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_sv39.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sv39: vector accesses under translation",
+        "checks": 119,
+        "lines": 121,
+        "path": "expected/hybridcap/vec_sv39.console",
+        "provenance": "reference_model",
+        "sha256": "da97a7d1d9429cf486c1eacb9448346fa3144d8b44c891932ce7ad78eb15f2c4",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sv39.S",
+      "source_sha256": "1e70fc4245a28ec589b3874e6cc1cb97c398a19941d5caa1c68615ed03280b40",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_sv39_va.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sv39_va: invalid Sv39 addresses inside finite bounds",
+        "checks": 21,
+        "lines": 23,
+        "path": "expected/hybridcap/vec_sv39_va.console",
+        "provenance": "reference_model",
+        "sha256": "2c3353636676a2427b892f183ad7218be300e2c49731b23574a96f74d09d7ff3",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sv39_va.S",
+      "source_sha256": "3a780ec9750eb6d3934db3be997576edf49df0d0cd4a4538cd969fe70b0b20a3",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_sweep.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sweep: every top of the bounds",
+        "checks": 9,
+        "lines": 11,
+        "path": "expected/hybridcap/vec_sweep.console",
+        "provenance": "reference_model",
+        "sha256": "582cf0fd9eda005426b2011ae4240dcac5861d3d04a6286cb12f12ac5b681095",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sweep.S",
+      "source_sha256": "2c50c914b385a79b1419dc1a6e33e55b7629a636ba2e52f3152da663a8f94699",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_tags.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_tags: vector stores clear tags, vector results have none",
+        "checks": 84,
+        "lines": 86,
+        "path": "expected/hybridcap/vec_tags.console",
+        "provenance": "reference_model",
+        "sha256": "4213461d466b5ef318894efdfc1e35e79e06ed149924b533561f7548fc332f0a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_tags.S",
+      "source_sha256": "531aa17bd40c138f07c713d25f0d121e8a834c17a89d3415b6d4a661614fa0a0",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_tile.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_tile.inc": "b6236c4dff4700f61ff3b0db53d781f3e32a873b62ce408f01269bad0aa181ec"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "program_checks",
+      "reference": {
+        "banner": "vec_tile: tile loads and stores",
+        "checks": 124,
+        "lines": 126,
+        "path": "expected/hybridcap/vec_tile.console",
+        "provenance": "program_checks",
+        "sha256": "cd7c05378bf14f4802bd333a7a066b5eb4181989bbee1b79249ccd91eda0cbca",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_tile.S",
+      "source_sha256": "622b169c59bed131809b27561012cf7968bfcbc654feaf75f09faff202c44295",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_u.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_u: vector accesses from U-mode",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/hybridcap/vec_u.console",
+        "provenance": "reference_model",
+        "sha256": "1c262b8458133668afc890cbac534d2976d45e269f6853c00980162a42882772",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_u.S",
+      "source_sha256": "088e035c21d5c3d0fa7ef07b4419f719590034b22f63d113b58439a801cc9634",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_unit.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_unit.inc": "e609735200a19e73fc89d8f40637509633dd6acd6e72ee28f3b68f21228c1df6"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_unit: unit-stride loads and stores",
+        "checks": 177,
+        "lines": 179,
+        "path": "expected/hybridcap/vec_unit.console",
+        "provenance": "reference_model",
+        "sha256": "c9c8df7c0b55f5dda79a6a262b0fc9a21cf620f7d60fcbf10773789d4e4cabaf",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_unit.S",
+      "source_sha256": "8726d1f801a924775f156b39399c00ff36c1c46004770de146e2dd45c1d25163",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_whole.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_whole: whole-register and mask loads and stores",
+        "checks": 129,
+        "lines": 131,
+        "path": "expected/hybridcap/vec_whole.console",
+        "provenance": "reference_model",
+        "sha256": "5ce0f4bcd20f1dfaff805aea07cc5d3996161977680f365a5c93e09a83236443",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_whole.S",
+      "source_sha256": "4a61315191bfadcd71a4388ceaf58b61804099a984089a95b151ff8423dd7839",
+      "vlen": 256
+    },
+    "hybridcap:tests/vector/vec_x0.S": {
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_x0: base register x0 is reserved",
+        "checks": 95,
+        "lines": 97,
+        "path": "expected/hybridcap/vec_x0.console",
+        "provenance": "reference_model",
+        "sha256": "661541693325c9117e39090d903b9a7ed484e065afd35cce49e6a4336fece612",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_x0.S",
+      "source_sha256": "9df90989fcdc2b5c57f242e68c7779579aff8cfe6cff1e004652efc9ae756c14",
+      "vlen": 256
+    },
+    "purecap:tests/csr/csr_envcfg_y.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_envcfg_y: the Y bit of menvcfg and senvcfg",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/purecap/csr_envcfg_y.console",
+        "provenance": "reference_model",
+        "sha256": "1ce31443dadd2923e1ad171c634c01e5542dbc8ddda64f8467134560727ebda6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_envcfg_y.S",
+      "source_sha256": "cf42e011fb919c030b016b4268986e0b9f38fe767056d97eb86a8012a25cc99e",
+      "vlen": null
+    },
+    "purecap:tests/csr/csr_medeleg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_medeleg: medeleg and mideleg WARL masks",
+        "checks": 11,
+        "lines": 13,
+        "path": "expected/purecap/csr_medeleg.console",
+        "provenance": "reference_model",
+        "sha256": "9c155632d45beb61600e10876440ea278b4896ce5c3f863336f2ca6614716bed",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_medeleg.S",
+      "source_sha256": "0931d6e808991ac782453fc403c8010db8dd31611a276ba9dede92e55e0dc46c",
+      "vlen": null
+    },
+    "purecap:tests/csr/csr_pmm.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_pmm: senvcfg.PMM",
+        "checks": 7,
+        "lines": 9,
+        "path": "expected/purecap/csr_pmm.console",
+        "provenance": "reference_model",
+        "sha256": "994c9b74b6bb2f4e6ef0928db6062a4c2878c6c444c70a9e8c5b4cc89920519d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_pmm.S",
+      "source_sha256": "358543d6018d0c21d8732abae6632efced97adca70cf48ce8340389b78011f8e",
+      "vlen": null
+    },
+    "purecap:tests/csr/csr_svyrg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_svyrg: mstatus/sstatus UYRG, SYRG, YRGE",
+        "checks": 32,
+        "lines": 34,
+        "path": "expected/purecap/csr_svyrg.console",
+        "provenance": "reference_model",
+        "sha256": "084eb8b02ea4e12f3acf631551e889ad2e940829be9ea8f67070c5ea6c917a66",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_svyrg.S",
+      "source_sha256": "57f468d2941c3db8fe0e01b387758008bf6ef022e1f3689e6c0a5b1777d214c5",
+      "vlen": null
+    },
+    "purecap:tests/purecap/asr.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "asr: CSRs and xRET without the system-register permission",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/purecap/asr.console",
+        "provenance": "reference_model",
+        "sha256": "d099cb1c4398b3fb02177920f3a86679b06e1e86461bac09f4cb5f09cc5e727e",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/asr.S",
+      "source_sha256": "6b849f46ac6c02d8c69ab887cf591f7dc2c2ac990aa15b4c05ccc7bbe7f26da6",
+      "vlen": null
+    },
+    "purecap:tests/purecap/capatomic.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capatomic: LR.Y SC.Y AMOSWAP.Y, LR/SC permissions",
+        "checks": 86,
+        "lines": 88,
+        "path": "expected/purecap/capatomic.console",
+        "provenance": "reference_model",
+        "sha256": "f3824e138dd9b74e4dbb00d0b0a71385cd7fee6707245fcc9e7040309ffbd4fb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capatomic.S",
+      "source_sha256": "ed34b9a2d09b1809f459e5c105c42a7541e6b2f1d3ccada236d37760898f1a65",
+      "vlen": null
+    },
+    "purecap:tests/purecap/capatomic_lowram.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capatomic_lowram: capability atomics in low RAM [RULED]",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/purecap/capatomic_lowram.console",
+        "provenance": "reference_model",
+        "sha256": "5a0d519279f5e75652116983530ef3a3ad0c94d232821d0942c45a21eb225bcd",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": {
+        "banner": "capatomic_lowram: capability atomics in low RAM [RULED]",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/ruled/capatomic_lowram.console",
+        "provenance": "ruled_console",
+        "sha256": "adcb14cdec57157334a5f07e3c20eb2e6f457b9114f90ac984d2c9540cdd61f9",
+        "verdict": "<<FAIL>>"
+      },
+      "source": "tests/purecap/capatomic_lowram.S",
+      "source_sha256": "dadcbbc77ae10b6c0e2446169c77eb7201934e0e8546cbb99ffad1d79c674dd3",
+      "vlen": null
+    },
+    "purecap:tests/purecap/capmem.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capmem: LY SY, tag clearing, authorisation faults",
+        "checks": 116,
+        "lines": 118,
+        "path": "expected/purecap/capmem.console",
+        "provenance": "reference_model",
+        "sha256": "d821f212c05f55878f4da8510ea1d8642d949aa99f8d6d725eab85ab02613821",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capmem.S",
+      "source_sha256": "e29ad584b67ac7a3e2099eb2cf8f162b5c05e9f09709a21d83d9a8113eb5782a",
+      "vlen": null
+    },
+    "purecap:tests/purecap/capsoak.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/capsoak.c": "0d129f9dc6a153dc14efbd18c2bff7a4eac6feddbb379146a8f67c8cf609502e"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capsoak: random accesses against a model",
+        "checks": 2,
+        "lines": 4,
+        "path": "expected/purecap/capsoak.console",
+        "provenance": "reference_model",
+        "sha256": "f9c55271f589730230f4cc3b382ca3b4fbf2dd8159e63b8b1400b21fcbd9739f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capsoak.S",
+      "source_sha256": "43f26a26a7a7d44a25e93bdcd7e2ff46b6319d095efecfb1853042478b7f842f",
+      "vlen": null
+    },
+    "purecap:tests/purecap/capsoak_sv39.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/capsoak_sv39.c": "8f6f59617b63acfa4a0aad639c56c8e7d570c9c76c720d3866a47b1c1c290c57"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capsoak_sv39: random accesses against a model, S-mode under Sv39",
+        "checks": 3,
+        "lines": 5,
+        "path": "expected/purecap/capsoak_sv39.console",
+        "provenance": "reference_model",
+        "sha256": "aae1faa3ae64c8d09937a1489a3ec875179a7bfed3e518b5587693da02070757",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capsoak_sv39.S",
+      "source_sha256": "635e023d41921c3109837f0497c13fb01193192a6464e6191f4c3b158dc02f98",
+      "vlen": null
+    },
+    "purecap:tests/purecap/cbo.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "cbo: cache-block operations, authority and tags",
+        "checks": 127,
+        "lines": 129,
+        "path": "expected/purecap/cbo.console",
+        "provenance": "reference_model",
+        "sha256": "99a4e18278e4f06af8eb67137ee7ba47dda6b762372317a0d9acb5684c28c237",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/cbo.S",
+      "source_sha256": "0ef72d4a2acf6e476f7c8d60b4c4b1019fd75d13130563aa537eec31eb7784d0",
+      "vlen": null
+    },
+    "purecap:tests/purecap/copypair.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "copypair: a load through a copy of its base",
+        "checks": 26,
+        "lines": 28,
+        "path": "expected/purecap/copypair.console",
+        "provenance": "reference_model",
+        "sha256": "c61e77450babcd21c2115d0c137f5e27be45d35b32758fb146bebb7873e3d29f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/copypair.S",
+      "source_sha256": "537a52b75e0fa77453a3498b4fcca4af50df2ad60311160c03f3cb9980e90c13",
+      "vlen": null
+    },
+    "purecap:tests/purecap/csrcap.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csrcap: capability CSRs, envcfg.Y, PMM, no Zyhybrid",
+        "checks": 76,
+        "lines": 78,
+        "path": "expected/purecap/csrcap.console",
+        "provenance": "reference_model",
+        "sha256": "35a80f81de3609937f3d0b1197d57a7699a260dd848771a79080fff82d3a3c96",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/csrcap.S",
+      "source_sha256": "188ffd1d52f030646fb0e3a6d0ec1d6266be200359dee6b9f96bed26e8637393",
+      "vlen": null
+    },
+    "purecap:tests/purecap/devcap.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "devcap: capability access to a device page",
+        "checks": 10,
+        "lines": 12,
+        "path": "expected/purecap/devcap.console",
+        "provenance": "reference_model",
+        "sha256": "a76ba82fb89adff8affc7ee8a6ef69d79a9411a2585b0363495985b5dc2ac214",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "devcap: capability access to a device page",
+        "checks": 10,
+        "lines": 12,
+        "path": "expected/ruled/devcap.console",
+        "provenance": "ruled_console",
+        "sha256": "459f7fe413fd7a0aebe35de2b9e6a34f1a7e2b5a64e30aab221b44072f8cb0a5",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/purecap/devcap.S",
+      "source_sha256": "cb17a7423673cf3ef7ac0680d74a03f37bfac8cc74ec2b6c55ca0ac49aec14eb",
+      "vlen": null
+    },
+    "purecap:tests/purecap/jumps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "jumps: capability-mode AUIPC JAL JALR",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/purecap/jumps.console",
+        "provenance": "reference_model",
+        "sha256": "42d0246701e4c4e6043a1c573f53e7e2acc4608e8662ae698bf6b0b1480baae7",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/jumps.S",
+      "source_sha256": "b371ac043cecfbdb2d28b187f5a7569c66239669ec916a4f3947d05d57f965f0",
+      "vlen": null
+    },
+    "purecap:tests/purecap/misaligned.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "misaligned: engine accesses, tags and authority",
+        "checks": 118,
+        "lines": 120,
+        "path": "expected/purecap/misaligned.console",
+        "provenance": "reference_model",
+        "sha256": "4f2392a1e63c2bb6b5f3588bdef55f3a7c44139589a82a6cfd4e932317c5ce7f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/misaligned.S",
+      "source_sha256": "3b9bd40a67da8755eacfe12a32665456bb376d506382f94fe0a9c268abf5effb",
+      "vlen": null
+    },
+    "purecap:tests/purecap/pairsoak.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "pairsoak: random copies of a base and accesses through them",
+        "checks": 2,
+        "lines": 4,
+        "path": "expected/purecap/pairsoak.console",
+        "provenance": "reference_model",
+        "sha256": "1a08e45a0253f51c6c60474f436cbaf26fca88f68901da2b6cd869674a0f8b08",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/pairsoak.S",
+      "source_sha256": "39e739918b9b7e6364d3377921fcec4bd65b12ecc98b305cb35437ce86165dc6",
+      "vlen": null
+    },
+    "purecap:tests/purecap/pte.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "pte: cause 36, capability bit of the PTE",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/purecap/pte.console",
+        "provenance": "reference_model",
+        "sha256": "85ecf4d96274222138bf72c3e94aa3fa31de6d4129effc83a6cb2294095e5296",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/pte.S",
+      "source_sha256": "eb102bd1f618ccca95ea7eef0cbdf2ea0c5d656f4df9c56bb46beef5024d1975",
+      "vlen": null
+    },
+    "purecap:tests/purecap/reset.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "reset: purecap reset state",
+        "checks": 26,
+        "lines": 28,
+        "path": "expected/purecap/reset.console",
+        "provenance": "reference_model",
+        "sha256": "47f33dba18ee5c95a1b51161f78e0882b0dcd9885123892f914b65a8c5604f1e",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/reset.S",
+      "source_sha256": "8c94cf3f42252688fef130e8d60333b321b7094a337517423f420b1345818090",
+      "vlen": null
+    },
+    "purecap:tests/purecap/rvc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "rvc: 16-bit capability forms and RV64Y-reserved encodings",
+        "checks": 44,
+        "lines": 46,
+        "path": "expected/purecap/rvc.console",
+        "provenance": "reference_model",
+        "sha256": "c02f430368fc7e645270f04654267f5e39674cf2c376ae934f60120fb45a7952",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/rvc.S",
+      "source_sha256": "0ff2bc52da8811b98df3acf3bc90a9039acd5750a189b8355af698776844d106",
+      "vlen": null
+    },
+    "purecap:tests/purecap/stateen_tidc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "stateen_tidc: mstateen0.TIDC and sstateen0.TIDC gate stidc and utidc",
+        "checks": 36,
+        "lines": 38,
+        "path": "expected/purecap/stateen_tidc.console",
+        "provenance": "reference_model",
+        "sha256": "eb2a916beed8a6eadbaf41db3fc51b0597703bab438e0e69d6d37edb01d1af03",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/stateen_tidc.S",
+      "source_sha256": "e0c40a645a119c443685269b16bef195c59d236b2dc6ab6b5d1bb310178e3a26",
+      "vlen": null
+    },
+    "purecap:tests/purecap/svyrg_base.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_base: YRGE = 0 is base RVY; reserved PTE bits",
+        "checks": 54,
+        "lines": 56,
+        "path": "expected/purecap/svyrg_base.console",
+        "provenance": "reference_model",
+        "sha256": "acd0f085a5b4fca3c78f0e3892b52e0f8e9b4cfc77ed7ab3b4be7d4aa1813f78",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_base.S",
+      "source_sha256": "badc28420c9cefc1e3290cd31f6735647b89391cd50b1ce8b175369702a9ae6c",
+      "vlen": null
+    },
+    "purecap:tests/purecap/svyrg_load.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_load: cause 35 and the loaded tag",
+        "checks": 47,
+        "lines": 49,
+        "path": "expected/purecap/svyrg_load.console",
+        "provenance": "reference_model",
+        "sha256": "049b8d5ef96422a7ba12e1cd7d1c6d726be31a2572543854ce4e7bbb685b9011",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_load.S",
+      "source_sha256": "7d40cea1e6b2269223cda91a9e0a15ba44770e16783390cac7bf796334f77726",
+      "vlen": null
+    },
+    "purecap:tests/purecap/svyrg_order.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_order: Svyrg faults against page faults",
+        "checks": 67,
+        "lines": 69,
+        "path": "expected/purecap/svyrg_order.console",
+        "provenance": "reference_model",
+        "sha256": "4394d3049474a5744244824d69c9d7fa749d430d067b181e70b268ff5a855d36",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_order.S",
+      "source_sha256": "7372a75aeaa4d11014905de4cb629f6fb8d0cc4985943f48230fadcdd15519a0",
+      "vlen": null
+    },
+    "purecap:tests/purecap/svyrg_store.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "svyrg_store: cause 36, capability dirty tracking",
+        "checks": 52,
+        "lines": 54,
+        "path": "expected/purecap/svyrg_store.console",
+        "provenance": "reference_model",
+        "sha256": "ce95e013dadbc94b2137b3a2a3134920a6478008ab9d84c95b2ef083e572fda1",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/svyrg_store.S",
+      "source_sha256": "c7856eb11a1aa9fa2c17975796d1d0fb4cca2d23160faac91953c49d482d09d7",
+      "vlen": null
+    },
+    "purecap:tests/purecap/tagrt.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/tagmem.inc": "590a8c8fa20762b4800c2feea715dfaf3782660ad9bd9faa1364856bfdc84841"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tagrt: capability tags through DDR and back",
+        "checks": 9,
+        "lines": 11,
+        "path": "expected/purecap/tagrt.console",
+        "provenance": "reference_model",
+        "sha256": "3b0edd77d4570992bf4b2c5d7119cb80f18de2d3ff222b32500d68446c360738",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tagrt.S",
+      "source_sha256": "d03021606c6c51c966f32013474e3b1ddd168629b1e17baef5de0c8d5922672c",
+      "vlen": null
+    },
+    "purecap:tests/purecap/tagsoak.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/tagmem.inc": "590a8c8fa20762b4800c2feea715dfaf3782660ad9bd9faa1364856bfdc84841"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tagsoak: seeded capability tags through DDR and back",
+        "checks": 5,
+        "lines": 9,
+        "path": "expected/purecap/tagsoak.console",
+        "provenance": "reference_model",
+        "sha256": "e46b12617a49b45ee01eaec13ad7dc1ced050d6fb37c1547fcc3ebf8a2b536c9",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tagsoak.S",
+      "source_sha256": "c0e808d77414cabff6cfcdb895dd937488f11574423a43a5b06e040d35091046",
+      "vlen": null
+    },
+    "purecap:tests/purecap/traps.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "traps: causes 32, 33, 34 in M, S and U",
+        "checks": 57,
+        "lines": 59,
+        "path": "expected/purecap/traps.console",
+        "provenance": "reference_model",
+        "sha256": "f7ed1a8a06ee44ee13039b1d61dd25ea8a3357fad846c5d77f71f5620168ac27",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/traps.S",
+      "source_sha256": "3860ac0fd302bb1b345f962c5588776579766416fba877e1789d4f51e7016145",
+      "vlen": null
+    },
+    "purecap:tests/purecap/tvec.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tvec: mtvec and stvec capability writes, vectored range check",
+        "checks": 34,
+        "lines": 36,
+        "path": "expected/purecap/tvec.console",
+        "provenance": "reference_model",
+        "sha256": "6d978f49a9fb1f6ef6b25c687b0b592efe23e1365d0b6f33ee47968914e18837",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tvec.S",
+      "source_sha256": "fc97618e9dd572b1cc9213d9211541055f42eab3e901b83a7914e0ec18e25880",
+      "vlen": null
+    },
+    "purecap:tests/purecap/xepc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "xepc: odd writes to mepc and sepc clear the tag",
+        "checks": 41,
+        "lines": 43,
+        "path": "expected/purecap/xepc.console",
+        "provenance": "reference_model",
+        "sha256": "444081de8a16aabe90b6bad7c68826c304aaa09a8809b8d9adfdacce532b78fb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/xepc.S",
+      "source_sha256": "ce805f35b8d46747f1b2f5cd8a88878ff97df3858099d888b3d2b2a6b4200266",
+      "vlen": null
+    },
+    "purecap:tests/purecap/yaddr.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yaddr: YADD YADDI YADDRW YMV YSHnADD",
+        "checks": 42,
+        "lines": 44,
+        "path": "expected/purecap/yaddr.console",
+        "provenance": "reference_model",
+        "sha256": "f2ca854994da2acf097e5a79925e18fc858dd97c540f17ff9351797431be0303",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yaddr.S",
+      "source_sha256": "41c105ba334168869fd64dc31624b536d466cce63eb992e63b140501da27263b",
+      "vlen": null
+    },
+    "purecap:tests/purecap/ybounds.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "ybounds: YBNDSW YBNDSRW YBNDSWI YAMASK",
+        "checks": 172,
+        "lines": 174,
+        "path": "expected/purecap/ybounds.console",
+        "provenance": "reference_model",
+        "sha256": "3ecbef3cf97187caec7a70ab1f42b081b04f095def580f75bd2be7766cd989e6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/ybounds.S",
+      "source_sha256": "8782c45003b3949d4cea785300651e65ea2bf84ebbe257166546417c2fa03218",
+      "vlen": null
+    },
+    "purecap:tests/purecap/yhi.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yhi: YHIR, YHIW",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/purecap/yhi.console",
+        "provenance": "reference_model",
+        "sha256": "d1a62b2d05c803c063c04ccf1a3a858af6728ded13b0176f8de51f71f3be7efa",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yhi.S",
+      "source_sha256": "98321912fa67596670b0e66c907c16a1be5aa4a4763dbe5a762fd984b5041067",
+      "vlen": null
+    },
+    "purecap:tests/purecap/yinspect.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yinspect: YTAGR YPERMR YTYPER YBASER YTOPR YLENR",
+        "checks": 33,
+        "lines": 35,
+        "path": "expected/purecap/yinspect.console",
+        "provenance": "reference_model",
+        "sha256": "02d579059617d6fa5203b464b2ee3afba87530e336dbf3d699a5755d87b8f799",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yinspect.S",
+      "source_sha256": "6ea32b284624922cadbab757a0ef36ca20f016e29535240905ba874dc6676846",
+      "vlen": null
+    },
+    "purecap:tests/purecap/ypermc.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "ypermc: YPERMC and permission legalisation",
+        "checks": 47,
+        "lines": 49,
+        "path": "expected/purecap/ypermc.console",
+        "provenance": "reference_model",
+        "sha256": "6ec1cce89324acd846e4d8a82b4927f292e47b35578e058f927c0b5cb9e4aa75",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/ypermc.S",
+      "source_sha256": "41697cfbc6f5f40e69064bfc5880580c033d4cc619b56e468f5e4be4f0651790",
+      "vlen": null
+    },
+    "purecap:tests/purecap/yseal.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yseal: YSEALE YUNSEALS YBLD YSS YEQ",
+        "checks": 50,
+        "lines": 52,
+        "path": "expected/purecap/yseal.console",
+        "provenance": "reference_model",
+        "sha256": "85d586e59ca242e3387f40218d696af72e4a7553bbe01f187f3098999920e46d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yseal.S",
+      "source_sha256": "fca76cbf7c7845eeb84c21edc1d2e805c0a4dd5c770cc23b76f8990364960886",
+      "vlen": null
+    },
+    "purecap:tests/purecap/zylg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "zylg: levels and the load filter",
+        "checks": 19,
+        "lines": 21,
+        "path": "expected/purecap/zylg.console",
+        "provenance": "reference_model",
+        "sha256": "36409dcc48d244c1144cf865a0ba47f0d75c210bbf7288a90cc738a24d1f5b53",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/zylg.S",
+      "source_sha256": "fa2bbfbd0875390f50052faccd9a07305a5dcbe74d807179874ca7ad62075644",
+      "vlen": null
+    },
+    "purecap:tests/vector/vec_device.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_device: vector accesses to device registers",
+        "checks": 25,
+        "lines": 29,
+        "path": "expected/purecap/vec_device.console",
+        "provenance": "reference_model",
+        "sha256": "e8f3e1394d791fc02a5820a69f8458a66579c1c1444d7d686d557f14579a8eeb",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_device.S",
+      "source_sha256": "8d07f0ead6bb89f59b7a85eee91396fc2dc6a17dcb607d250e52976c82385c50",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_ff.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_ff: fault-only-first loads",
+        "checks": 72,
+        "lines": 74,
+        "path": "expected/purecap/vec_ff.console",
+        "provenance": "reference_model",
+        "sha256": "c3b22fd75565a5eae518bbecf7f92c25f83499e3c0aedd9242a149aa8517916d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_ff.S",
+      "source_sha256": "c53b75def6c28847a88d8910a4a4151219fc260fc15f7afcbb2cdf673bbe2c3c",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_index.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_index: indexed loads and stores",
+        "checks": 85,
+        "lines": 87,
+        "path": "expected/purecap/vec_index.console",
+        "provenance": "reference_model",
+        "sha256": "22cc05b582b88e0ec6ceb6b59d10cb04d91c43b468cef0c6ef9712184ce5e571",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_index.S",
+      "source_sha256": "fd4af5cc5a97acf096234314edc0fb1f902c6c4f71a35fcd0faa7c6168a3eff9",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_order.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_order: capability and vector accesses to one granule",
+        "checks": 24,
+        "lines": 26,
+        "path": "expected/purecap/vec_order.console",
+        "provenance": "reference_model",
+        "sha256": "fff38a29f5b9e14b778c003cee79609f08839f8237b739a2836e2b9e768fd8ba",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_order.S",
+      "source_sha256": "c08929f9e7cf9d295089c4a625247b017e54af690d31c4280733b6a88e53e4bd",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_prep.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_prep: accesses behind older vector work",
+        "checks": 60,
+        "lines": 62,
+        "path": "expected/purecap/vec_prep.console",
+        "provenance": "reference_model",
+        "sha256": "3459ac4cec1f9bea0e7699a026f67fba8aa856bf9129ac948c2cb6c0087e8c7d",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_prep.S",
+      "source_sha256": "ab11c2b159248f4bd55018eabde87fc38b1732a570a90f3763d8b118d2f54e6a",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_restart.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_restart: vstart restart after a CHERI fault",
+        "checks": 125,
+        "lines": 127,
+        "path": "expected/purecap/vec_restart.console",
+        "provenance": "reference_model",
+        "sha256": "e0d3a9aa542e446fe75c035c673c3503c41b45ea6baa38c8413f013489ba302c",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_restart.S",
+      "source_sha256": "a0866fe69cea0fb2fb4f118c23a94a692673625782cb25abc5b7fd71b3f215a4",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_reuse.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_reuse: elements that share a translation",
+        "checks": 97,
+        "lines": 99,
+        "path": "expected/purecap/vec_reuse.console",
+        "provenance": "reference_model",
+        "sha256": "f88224f8de8e12cfbd2351d2bc20ed1f3280a479e4411f9143cf32921e3d6564",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_reuse.S",
+      "source_sha256": "560fde995ed90ea10b301e2fc59688f4d89bff13ad9d3d6355b6ce3e05bab2cb",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_seg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_seg: segment loads and stores",
+        "checks": 90,
+        "lines": 92,
+        "path": "expected/purecap/vec_seg.console",
+        "provenance": "reference_model",
+        "sha256": "7a022a76bf71d7b14159b43c278d8b03c32d2fb4ae690388c5b9dfb677abee8a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": {
+        "banner": "vec_seg: segment loads and stores",
+        "checks": 90,
+        "lines": 92,
+        "path": "expected/ruled/vec_seg.console",
+        "provenance": "ruled_console",
+        "sha256": "447cbd570974ddc9e4ec6f219a59c466f23777aca0133d767d86a5f261bf7ffc",
+        "verdict": "<<FAIL>>"
+      },
+      "source": "tests/vector/vec_seg.S",
+      "source_sha256": "5f88ca9c877f0c5fef5925b96dd1c83597a26989f9222c57896edda691a9ecbd",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_stride.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_stride: strided loads and stores",
+        "checks": 96,
+        "lines": 98,
+        "path": "expected/purecap/vec_stride.console",
+        "provenance": "reference_model",
+        "sha256": "87b9cff18fb16f151b0ea797684fb221b91eef8f084e98adb6e3d2ab3d37399c",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_stride.S",
+      "source_sha256": "8b6aca3fa2bc6866ec3b7253022c74ff2703d95d5142e38df6f6e8bb0e005202",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_sv39.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sv39: vector accesses under translation",
+        "checks": 119,
+        "lines": 121,
+        "path": "expected/purecap/vec_sv39.console",
+        "provenance": "reference_model",
+        "sha256": "da97a7d1d9429cf486c1eacb9448346fa3144d8b44c891932ce7ad78eb15f2c4",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sv39.S",
+      "source_sha256": "1e70fc4245a28ec589b3874e6cc1cb97c398a19941d5caa1c68615ed03280b40",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_sv39_va.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sv39_va: invalid Sv39 addresses inside finite bounds",
+        "checks": 21,
+        "lines": 23,
+        "path": "expected/purecap/vec_sv39_va.console",
+        "provenance": "reference_model",
+        "sha256": "2c3353636676a2427b892f183ad7218be300e2c49731b23574a96f74d09d7ff3",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sv39_va.S",
+      "source_sha256": "3a780ec9750eb6d3934db3be997576edf49df0d0cd4a4538cd969fe70b0b20a3",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_sweep.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_sweep: every top of the bounds",
+        "checks": 9,
+        "lines": 11,
+        "path": "expected/purecap/vec_sweep.console",
+        "provenance": "reference_model",
+        "sha256": "582cf0fd9eda005426b2011ae4240dcac5861d3d04a6286cb12f12ac5b681095",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_sweep.S",
+      "source_sha256": "2c50c914b385a79b1419dc1a6e33e55b7629a636ba2e52f3152da663a8f94699",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_tags.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_tags: vector stores clear tags, vector results have none",
+        "checks": 84,
+        "lines": 86,
+        "path": "expected/purecap/vec_tags.console",
+        "provenance": "reference_model",
+        "sha256": "4213461d466b5ef318894efdfc1e35e79e06ed149924b533561f7548fc332f0a",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_tags.S",
+      "source_sha256": "531aa17bd40c138f07c713d25f0d121e8a834c17a89d3415b6d4a661614fa0a0",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_tile.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_tile.inc": "b6236c4dff4700f61ff3b0db53d781f3e32a873b62ce408f01269bad0aa181ec"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "program_checks",
+      "reference": {
+        "banner": "vec_tile: tile loads and stores",
+        "checks": 124,
+        "lines": 126,
+        "path": "expected/purecap/vec_tile.console",
+        "provenance": "program_checks",
+        "sha256": "cd7c05378bf14f4802bd333a7a066b5eb4181989bbee1b79249ccd91eda0cbca",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_tile.S",
+      "source_sha256": "622b169c59bed131809b27561012cf7968bfcbc654feaf75f09faff202c44295",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_u.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_u: vector accesses from U-mode",
+        "checks": 51,
+        "lines": 53,
+        "path": "expected/purecap/vec_u.console",
+        "provenance": "reference_model",
+        "sha256": "1c262b8458133668afc890cbac534d2976d45e269f6853c00980162a42882772",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_u.S",
+      "source_sha256": "088e035c21d5c3d0fa7ef07b4419f719590034b22f63d113b58439a801cc9634",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_unit.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_unit.inc": "e609735200a19e73fc89d8f40637509633dd6acd6e72ee28f3b68f21228c1df6"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_unit: unit-stride loads and stores",
+        "checks": 177,
+        "lines": 179,
+        "path": "expected/purecap/vec_unit.console",
+        "provenance": "reference_model",
+        "sha256": "c9c8df7c0b55f5dda79a6a262b0fc9a21cf620f7d60fcbf10773789d4e4cabaf",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_unit.S",
+      "source_sha256": "8726d1f801a924775f156b39399c00ff36c1c46004770de146e2dd45c1d25163",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_unit_v128.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_unit.inc": "e609735200a19e73fc89d8f40637509633dd6acd6e72ee28f3b68f21228c1df6"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_unit_v128: unit-stride loads and stores",
+        "checks": 177,
+        "lines": 179,
+        "path": "expected/purecap/vec_unit_v128.console",
+        "provenance": "reference_model",
+        "sha256": "d9e43afcb32fd7b520ac06acc98a827c1d015f091a961c2a489181b424cd97ef",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_unit_v128.S",
+      "source_sha256": "1a4e4f612554ca0407216990155fe8c185eef989e7ed15c03a327da6c58942b0",
+      "vlen": 128
+    },
+    "purecap:tests/vector/vec_whole.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_whole: whole-register and mask loads and stores",
+        "checks": 129,
+        "lines": 131,
+        "path": "expected/purecap/vec_whole.console",
+        "provenance": "reference_model",
+        "sha256": "5ce0f4bcd20f1dfaff805aea07cc5d3996161977680f365a5c93e09a83236443",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_whole.S",
+      "source_sha256": "4a61315191bfadcd71a4388ceaf58b61804099a984089a95b151ff8423dd7839",
+      "vlen": 256
+    },
+    "purecap:tests/vector/vec_x0.S": {
+      "elf_sha256": null,
+      "hardware_profile": "purecap",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "purecap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_x0: base register x0 is reserved",
+        "checks": 95,
+        "lines": 97,
+        "path": "expected/purecap/vec_x0.console",
+        "provenance": "reference_model",
+        "sha256": "661541693325c9117e39090d903b9a7ed484e065afd35cce49e6a4336fece612",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_x0.S",
+      "source_sha256": "9df90989fcdc2b5c57f242e68c7779579aff8cfe6cff1e004652efc9ae756c14",
+      "vlen": 256
+    },
+    "rvy0:tests/csr/csr_envcfg_y.S": {
+      "elf_sha256": null,
+      "hardware_profile": "rvy0",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "rvy0",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_envcfg_y: the Y bit of menvcfg and senvcfg",
+        "checks": 14,
+        "lines": 16,
+        "path": "expected/rvy0/csr_envcfg_y.console",
+        "provenance": "reference_model",
+        "sha256": "1ce31443dadd2923e1ad171c634c01e5542dbc8ddda64f8467134560727ebda6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_envcfg_y.S",
+      "source_sha256": "cf42e011fb919c030b016b4268986e0b9f38fe767056d97eb86a8012a25cc99e",
+      "vlen": null
+    },
+    "rvy0:tests/csr/csr_medeleg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "rvy0",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "rvy0",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_medeleg: medeleg and mideleg WARL masks",
+        "checks": 11,
+        "lines": 13,
+        "path": "expected/rvy0/csr_medeleg.console",
+        "provenance": "reference_model",
+        "sha256": "9c155632d45beb61600e10876440ea278b4896ce5c3f863336f2ca6614716bed",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_medeleg.S",
+      "source_sha256": "0931d6e808991ac782453fc403c8010db8dd31611a276ba9dede92e55e0dc46c",
+      "vlen": null
+    },
+    "rvy0:tests/csr/csr_pmm.S": {
+      "elf_sha256": null,
+      "hardware_profile": "rvy0",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "rvy0",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_pmm: senvcfg.PMM",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/rvy0/csr_pmm.console",
+        "provenance": "reference_model",
+        "sha256": "86ba1e3ce692bf3b1c2cb310b46a94fe9ac5fb7e0ac55c908335bb5916f96b02",
+        "verdict": "<<FAIL>>"
+      },
+      "ruled_console": {
+        "banner": "csr_pmm: senvcfg.PMM",
+        "checks": 6,
+        "lines": 8,
+        "path": "expected/ruled/csr_pmm.console",
+        "provenance": "source_derived",
+        "sha256": "98e13815a4678510ae5ee9cf7046a295b3c2eb899c9fefb305020d56363ac1fd",
+        "verdict": "<<PASS>>"
+      },
+      "source": "tests/csr/csr_pmm.S",
+      "source_sha256": "358543d6018d0c21d8732abae6632efced97adca70cf48ce8340389b78011f8e",
+      "vlen": null
+    },
+    "rvy0:tests/csr/csr_svyrg.S": {
+      "elf_sha256": null,
+      "hardware_profile": "rvy0",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "model_rev": null,
+      "profile": "rvy0",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csr_svyrg: mstatus/sstatus UYRG, SYRG, YRGE",
+        "checks": 32,
+        "lines": 34,
+        "path": "expected/rvy0/csr_svyrg.console",
+        "provenance": "reference_model",
+        "sha256": "084eb8b02ea4e12f3acf631551e889ad2e940829be9ea8f67070c5ea6c917a66",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/csr/csr_svyrg.S",
+      "source_sha256": "57f468d2941c3db8fe0e01b387758008bf6ef022e1f3689e6c0a5b1777d214c5",
+      "vlen": null
+    }
+  },
+  "schema": 1
+}

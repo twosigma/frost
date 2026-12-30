@@ -1,7 +1,7 @@
 # Copyright (c) 2026 John Goodacre.
 #
 # The RVY directed programs and the build profiles each runs on.
-#   <source>  <profiles>  [RULED]
+#   <source>  <profiles>  [RULED  CONSOLE[=<profiles>]]
 # Profiles: rvy0 (no RVY), purecap, hybrid, and hybridcap (a purecap program
 # on the hybrid build, entered through a switch to capability pointer mode;
 # the three purecap programs that check purecap-only state are left out, as
@@ -26,18 +26,21 @@
 # RULED marks a program whose
 # expected result on FROST rests on an approved FROST ruling that differs
 # from the reference model; expected/ruled/<program>.txt states the ruling,
-# and expected/<profile>/ holds the reference model's result unchanged. When
-# the ruling changes what FROST prints, expected/ruled/<program>.console is
-# FROST's console under it, for every profile listed, and the program's lane
-# passes only when its console equals that file (FROST_EXPECTED_CONSOLE).
+# and expected/<profile>/ holds the reference model's result unchanged.
+# CONSOLE declares that expected/ruled/<program>.console is required for all
+# listed profiles, or CONSOLE=<profiles> for the named profiles only. Every
+# lane sets FROST_EXPECTED_CONSOLE to that ruled console when it applies and
+# to expected/<profile>/<program>.console otherwise.
+# expected/references.json binds each entry's inputs, configuration, checks,
+# verdict and console digest.
 tests/purecap/asr.S                  purecap,hybridcap
 tests/purecap/capatomic.S            purecap,hybridcap
-tests/purecap/capatomic_lowram.S     purecap,hybridcap  RULED
+tests/purecap/capatomic_lowram.S     purecap,hybridcap  RULED  CONSOLE
 tests/purecap/capmem.S               purecap,hybridcap
 tests/purecap/copypair.S            purecap,hybridcap
 tests/purecap/csrcap.S               purecap
 tests/purecap/stateen_tidc.S         purecap
-tests/purecap/devcap.S               purecap,hybridcap  RULED
+tests/purecap/devcap.S               purecap,hybridcap  RULED  CONSOLE
 tests/purecap/jumps.S                purecap,hybridcap
 tests/purecap/pairsoak.S            purecap,hybridcap
 tests/purecap/pte.S                  purecap,hybridcap
@@ -72,9 +75,9 @@ tests/hybrid/h_jalr_mode.S           hybrid
 tests/hybrid/h_modesw.S              hybrid
 tests/hybrid/h_modesw_pair.S         hybrid
 tests/hybrid/h_pairsoak.S            hybrid
-tests/hybrid/h_pm_ddc.S              hybrid  RULED
-tests/hybrid/h_pm_end.S              hybrid  RULED
-tests/hybrid/h_pm_modesw.S           hybrid  RULED
+tests/hybrid/h_pm_ddc.S              hybrid  RULED  CONSOLE
+tests/hybrid/h_pm_end.S              hybrid  RULED  CONSOLE
+tests/hybrid/h_pm_modesw.S           hybrid  RULED  CONSOLE
 tests/hybrid/h_pte_int.S             hybrid
 tests/hybrid/h_reset.S               hybrid
 tests/hybrid/h_rvc_hints.S           hybrid
@@ -89,7 +92,7 @@ tests/hybrid/h_y_off_u.S             hybrid
 tests/hybrid/h_ymode.S               hybrid
 tests/csr/csr_envcfg_y.S             rvy0,purecap,hybrid
 tests/csr/csr_medeleg.S              rvy0,purecap,hybrid
-tests/csr/csr_pmm.S                  rvy0,purecap,hybrid  RULED
+tests/csr/csr_pmm.S                  rvy0,purecap,hybrid  RULED  CONSOLE=rvy0,hybrid
 tests/csr/csr_svyrg.S                rvy0,purecap,hybrid
 tests/purecap/svyrg_store.S          purecap,hybridcap
 tests/purecap/svyrg_order.S          purecap,hybridcap
@@ -107,7 +110,7 @@ tests/vector/vec_whole.S             purecap,hybridcap
 tests/vector/vec_stride.S            purecap,hybridcap
 tests/vector/vec_index.S             purecap,hybridcap
 tests/vector/vec_ff.S                purecap,hybridcap
-tests/vector/vec_seg.S               purecap,hybridcap  RULED
+tests/vector/vec_seg.S               purecap,hybridcap  RULED  CONSOLE
 tests/vector/vec_x0.S                purecap,hybridcap
 tests/vector/vec_tags.S              purecap,hybridcap
 tests/vector/vec_order.S             purecap,hybridcap
@@ -122,9 +125,9 @@ tests/vector/vec_sweep.S             purecap,hybridcap
 tests/vector/vec_tile.S              purecap,hybridcap
 tests/vector/vec_unit_v128.S         purecap
 tests/vector/h_vec_ddc.S             hybrid
-tests/vector/h_vec_misaligned.S      hybrid  RULED
+tests/vector/h_vec_misaligned.S      hybrid  RULED  CONSOLE
 tests/vector/h_vec_modesw.S          hybrid
-tests/vector/h_vec_pm.S              hybrid  RULED
-tests/vector/h_vec_pm_end.S          hybrid  RULED
-tests/vector/h_vec_seg.S             hybrid  RULED
+tests/vector/h_vec_pm.S              hybrid  RULED  CONSOLE
+tests/vector/h_vec_pm_end.S          hybrid  RULED  CONSOLE
+tests/vector/h_vec_seg.S             hybrid  RULED  CONSOLE
 tests/vector/h_vec_tile.S            hybrid

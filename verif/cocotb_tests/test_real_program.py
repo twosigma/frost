@@ -3533,10 +3533,8 @@ def uart_failure_texts() -> tuple[str, ...]:
 def expected_console() -> list[str] | None:
     """Return the lines of FROST_EXPECTED_CONSOLE, or None when it is unset.
 
-    A lane whose program's verdict on FROST rests on a ruling sets it (a path
-    from the top of the checkout): the run then ends at either marker and
-    passes only when its console, from the file's first line to the marker,
-    equals the file. Unset for every other lane.
+    Directed RVY lanes compare each boot's UART output against the selected
+    profile console or declared ruling.
     """
     name = os.environ.get("FROST_EXPECTED_CONSOLE", "")
     if not name:

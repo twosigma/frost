@@ -12630,15 +12630,16 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # of tests/MANIFEST and each build profile, purecap on a build with
 # FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
 # built for the hybrid design) and hybrid on the Zyhybrid build
-# (FROST_RVY=1 and FROST_RVY_HYBRID=1). A lane does not choose the build;
-# like every other lane it runs on the one FROST_VERILATOR_EXTRA_ARGS
-# selects (+define+FROST_RVY=1 for purecap). Each
-# program prints one line per check and <<PASS>> or <<FAIL>>;
-# sw/apps/rvy_directed/compare_console.py compares a lane's log with the
-# reference model's console. The programs are assembled by the RVY LLVM
-# (FROST_RVY_LLVM), which CI does not have, so
-# the lanes are run by name only. tests/test_rvy_directed.py keeps these
-# lists equal to the manifest.
+# (FROST_RVY=1 and FROST_RVY_HYBRID=1). Before compiling or running, each lane
+# requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
+# (check_rvy_directed_profile). Each program prints one line per check and
+# <<PASS>> or <<FAIL>>; every lane checks every boot against its saved
+# console (FROST_EXPECTED_CONSOLE, ruled when declared in tests/MANIFEST,
+# otherwise expected/<profile>/<program>.console), and
+# sw/apps/rvy_directed/compare_console.py checks saved lane logs as well.
+# The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
+# not have, so the lanes are run by name only. tests/test_rvy_directed.py
+# keeps these lists equal to the manifest and checks expected/references.json.
 RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
     "purecap": (
         "tests/purecap/asr.S",
@@ -12887,15 +12888,78 @@ def rvy_directed_vector_args(source: str) -> tuple[str, ...]:
 RVY_DIRECTED_VECTOR_ENV = (("COCOTB_MAX_CYCLES", "2000000"),)
 
 
-def rvy_directed_ruled_console(source: str) -> str | None:
-    """Return FROST's console under a ruling (from the checkout's top), if any.
+RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
+    "rvy0": "rvy0",
+    "purecap": "purecap",
+    "hybrid": "hybrid",
+    "hybridcap": "hybrid",
+}
 
-    A RULED program whose ruling changes what FROST prints has its console
-    in expected/ruled/<program>.console; its lanes pass only on that console
-    (FROST_EXPECTED_CONSOLE), not on the program's marker.
+
+def check_rvy_directed_profile(
+    program_profile: str, verilator_args: Iterable[str]
+) -> str:
+    """Require a directed program profile to match the simulated hardware build."""
+    expected_hw = RVY_DIRECTED_HARDWARE_PROFILE.get(program_profile)
+    if expected_hw is None:
+        raise ValueError(
+            f"unknown RVY directed program profile '{program_profile}'; "
+            f"expected one of {', '.join(RVY_DIRECTED_HARDWARE_PROFILE)}"
+        )
+    actual_hw = rvy_design_profile(verilator_args)
+    if actual_hw != expected_hw:
+        raise ValueError(
+            f"RVY directed profile '{program_profile}' requires hardware build "
+            f"'{expected_hw}', got '{actual_hw}'"
+        )
+    return actual_hw
+
+
+def rvy_directed_manifest_ruled_consoles(
+    suite_root: Path | None = None,
+) -> dict[str, frozenset[str]]:
+    """Return {source: profiles} requiring expected/ruled/<program>.console."""
+    root = suite_root or (REPOSITORY_ROOT / "sw/apps/rvy_directed")
+    ruled: dict[str, frozenset[str]] = {}
+    for line in (root / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if len(fields) < 3 or fields[2] != "RULED":
+            continue
+        if len(fields) == 4 and fields[3] == "CONSOLE":
+            ruled[fields[0]] = frozenset(fields[1].split(","))
+        elif len(fields) == 4 and fields[3].startswith("CONSOLE="):
+            ruled[fields[0]] = frozenset(fields[3].split("=", 1)[1].split(","))
+    return ruled
+
+
+def rvy_directed_ruled_console(
+    source: str, profile: str | None = None, *, suite_root: Path | None = None
+) -> str | None:
+    """Return FROST's ruled console path declared in MANIFEST, if any.
+
+    A RULED program whose ruling declares CONSOLE (or CONSOLE=<profiles>) in
+    sw/apps/rvy_directed/tests/MANIFEST requires expected/ruled/<program>.console.
+    This returns that path from the manifest declaration without falling back
+    to None when the file is missing on disk.
     """
-    console = f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
-    return console if (REPOSITORY_ROOT / console).is_file() else None
+    profiles = rvy_directed_manifest_ruled_consoles(suite_root).get(source)
+    if not profiles:
+        return None
+    if profile is not None and profile not in profiles:
+        return None
+    return f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
+
+
+def rvy_directed_expected_console(
+    profile: str, source: str, *, suite_root: Path | None = None
+) -> str:
+    """Return the console path a directed lane checks on every boot."""
+    ruled = rvy_directed_ruled_console(source, profile, suite_root=suite_root)
+    if ruled is not None:
+        return ruled
+    return f"sw/apps/rvy_directed/expected/{profile}/{Path(source).stem}.console"
 
 
 for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
@@ -12903,7 +12967,7 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
         _tag_lane = (
             RVY_DIRECTED_TAG_LANES.get(_source) if _profile == "purecap" else None
         )
-        _ruled_console = rvy_directed_ruled_console(_source)
+        _expected_console = rvy_directed_expected_console(_profile, _source)
         TEST_REGISTRY[rvy_directed_lane(_profile, _source)] = CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
@@ -12923,13 +12987,9 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
             extra_env=(
                 ("RVY_DIRECTED_TEST", _source),
                 ("RVY_DIRECTED_PROFILE", _profile),
+                ("FROST_EXPECTED_CONSOLE", _expected_console),
                 *(() if _tag_lane is None else _tag_lane.extra_env),
                 *(RVY_DIRECTED_VECTOR_ENV if rvy_directed_vector_args(_source) else ()),
-                *(
-                    ()
-                    if _ruled_console is None
-                    else (("FROST_EXPECTED_CONSOLE", _ruled_console),)
-                ),
                 # The refusal must come from the data MMU's S1 cache, and
                 # nothing may leave the core (mmu/cap_device_watch.py).
                 *(
@@ -13956,10 +14016,20 @@ class CocotbRunner:
             == "hybrid"
         )
 
+    def _check_rvy_directed_build(self) -> None:
+        """Reject a directed program run against the wrong hardware profile."""
+        if self.app_name != "rvy_directed":
+            return
+        program_profile = dict(self.extra_env).get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+        )
+        check_rvy_directed_profile(program_profile, shlex.split(self._raw_arguments()))
+
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
         if not self.app_name:
             return True
+        self._check_rvy_directed_build()
         purecap = self._purecap_app_build()
         if purecap:
             print(f"FROST_RVY=1: building {self.app_name} as RVY purecap code")
@@ -14734,6 +14804,7 @@ class CocotbRunner:
         self, check: bool = True, capture_output: bool = True
     ) -> subprocess.CompletedProcess[str]:
         """Run the cocotb simulation under the entry's environment overrides."""
+        self._check_rvy_directed_build()
         if self.app_name and not self.skip_app_compile:
             compiled = (
                 self._compile_app_isolated()

@@ -18,9 +18,12 @@ The RVY CI jobs' lanes and time limits (test-rvy on the purecap build and
 test-rvy-hybrid on the Zyhybrid build) are checked here as well.
 """
 
+import hashlib
 import importlib.util
 import json
 import lzma
+import re
+import shutil
 import sys
 from math import ceil
 from pathlib import Path
@@ -30,12 +33,16 @@ from typing import Any
 import pytest
 
 from test_run_cocotb import (
+    RVY_DIRECTED_HARDWARE_PROFILE,
     RVY_DIRECTED_PROGRAMS,
     RVY_DIRECTED_TAG_ARGS,
     RVY_DIRECTED_TAG_CACHES,
     RVY_DIRECTED_TAG_LANES,
     RVY_DIRECTED_VECTOR_ENV,
     TEST_REGISTRY,
+    CocotbRunner,
+    check_rvy_directed_profile,
+    rvy_directed_expected_console,
     rvy_directed_lane,
     rvy_directed_ruled_console,
     rvy_directed_vector_args,
@@ -43,30 +50,271 @@ from test_run_cocotb import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
+REFERENCES_PATH = SUITE / "expected/references.json"
+INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+CHECK_PREFIXES = ("  PASS: ", "  FAIL: ")
+PROGRAM_CHECKS_ONLY = frozenset(
+    {"tests/vector/vec_tile.S", "tests/vector/h_vec_tile.S"}
+)
+SOURCE_DERIVED_REFS: frozenset[str] = frozenset()
+SOURCE_DERIVED_RULED = frozenset({"tests/csr/csr_pmm.S"})
 
 
-def ruled_sources() -> set[str]:
-    """Return the sources the manifest marks RULED."""
-    ruled = set()
-    for line in (SUITE / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if fields and not fields[0].startswith("#") and fields[2:] == ["RULED"]:
-            ruled.add(fields[0])
-    return ruled
-
-
-def manifest() -> dict[str, list[str]]:
-    """Return the sources of tests/MANIFEST by build profile, in file order."""
+def parse_manifest(
+    suite: Path = SUITE,
+) -> tuple[dict[str, list[str]], dict[str, set[str]], dict[str, set[str]]]:
+    """Return (by_profile, ruled_profiles, ruled_console_profiles) from MANIFEST."""
     by_profile: dict[str, list[str]] = {}
-    for line in (SUITE / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
+    ruled_profiles: dict[str, set[str]] = {}
+    ruled_consoles: dict[str, set[str]] = {}
+    for line in (suite / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
-        assert len(fields) in (2, 3), line
-        assert fields[2:] in ([], ["RULED"]), line
-        for profile in fields[1].split(","):
+        assert len(fields) in (2, 4), line
+        profiles = fields[1].split(",")
+        for profile in profiles:
             by_profile.setdefault(profile, []).append(fields[0])
-    return by_profile
+        if len(fields) == 4:
+            assert fields[2] == "RULED", line
+            ruled_profiles[fields[0]] = set(profiles)
+            if fields[3] == "CONSOLE":
+                ruled_consoles[fields[0]] = set(profiles)
+            elif fields[3].startswith("CONSOLE="):
+                named = set(fields[3].split("=", 1)[1].split(","))
+                assert named and named <= set(profiles), line
+                ruled_consoles[fields[0]] = named
+            else:
+                raise AssertionError(f"bad ruling declaration: {line}")
+    return by_profile, ruled_profiles, ruled_consoles
+
+
+def ruled_sources(suite: Path = SUITE) -> set[str]:
+    """Return the sources the manifest marks RULED."""
+    return set(parse_manifest(suite)[1])
+
+
+def manifest(suite: Path = SUITE) -> dict[str, list[str]]:
+    """Return the sources of tests/MANIFEST by build profile, in file order."""
+    return parse_manifest(suite)[0]
+
+
+def sha256_file(path: Path) -> str:
+    """Return lowercase hex SHA-256 of a file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def collect_program_inputs(suite: Path, source: str) -> list[str]:
+    """Return sorted companion input files (includes and sibling .c) of source."""
+    seen: set[Path] = set()
+    source_path = (suite / source).resolve()
+    stack = [source_path]
+    suite_resolved = suite.resolve()
+    while stack:
+        current = stack.pop()
+        text = current.read_text(encoding="utf-8")
+        for inc in INCLUDE_RE.findall(text):
+            candidates = [current.parent / inc, suite_resolved / inc]
+            target = next((c.resolve() for c in candidates if c.is_file()), None)
+            if target is None:
+                raise ValueError(f"{source}: missing included file {inc}")
+            if target == source_path or target in seen:
+                continue
+            target.relative_to(suite_resolved)
+            seen.add(target)
+            stack.append(target)
+    sibling_c = source_path.with_suffix(".c")
+    if sibling_c.is_file():
+        seen.add(sibling_c.resolve())
+    return sorted(str(p.relative_to(suite_resolved)) for p in seen)
+
+
+def reference_provenance(source: str) -> str:
+    """Return provenance for expected/<profile>/<program>.console."""
+    if source in PROGRAM_CHECKS_ONLY:
+        return "program_checks"
+    if source in SOURCE_DERIVED_REFS:
+        return "source_derived"
+    return "reference_model"
+
+
+def ruled_provenance(source: str) -> str:
+    """Return provenance for expected/ruled/<program>.console."""
+    return "source_derived" if source in SOURCE_DERIVED_RULED else "ruled_console"
+
+
+def console_summary(
+    path: Path, rel_path: str, *, provenance: str | None = None
+) -> dict[str, Any]:
+    """Return digest, structure and verdict metadata for one console file."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) < 3:
+        raise ValueError(f"{rel_path}: expected at least 3 lines, got {len(lines)}")
+    checks = sum(1 for line in lines[1:-1] if line.startswith(CHECK_PREFIXES))
+    if checks < 1:
+        raise ValueError(f"{rel_path}: reference console has no check lines")
+    if lines[-1] not in ("<<PASS>>", "<<FAIL>>"):
+        raise ValueError(f"{rel_path}: invalid verdict {lines[-1]!r}")
+    summary: dict[str, Any] = {
+        "path": rel_path,
+        "sha256": sha256_file(path),
+        "lines": len(lines),
+        "checks": checks,
+        "banner": lines[0],
+        "verdict": lines[-1],
+    }
+    if provenance is not None:
+        summary["provenance"] = provenance
+    return summary
+
+
+def expected_vlen(suite: Path, source: str) -> int | None:
+    """Return the VLEN a program targets, or None for non-vector programs."""
+    if not source.startswith("tests/vector/"):
+        return None
+    text = (suite / source).read_text(encoding="utf-8")
+    defined = [
+        int(line.split()[2])
+        for line in text.splitlines()
+        if line.startswith("#define VEC_VLEN ")
+    ]
+    return defined[0] if defined else 256
+
+
+def build_reference_records(suite: Path = SUITE) -> dict[str, Any]:
+    """Build expected/references.json records from the current suite tree."""
+    by_profile, _, ruled_consoles = parse_manifest(suite)
+    entries: dict[str, Any] = {}
+    for profile, sources in sorted(by_profile.items()):
+        for source in sorted(sources):
+            stem = Path(source).stem
+            ref_rel = f"expected/{profile}/{stem}.console"
+            ruled_rel: str | None = None
+            if profile in ruled_consoles.get(source, set()):
+                ruled_rel = f"expected/ruled/{stem}.console"
+            entries[f"{profile}:{source}"] = {
+                "profile": profile,
+                "hardware_profile": RVY_DIRECTED_HARDWARE_PROFILE[profile],
+                "source": source,
+                "source_sha256": sha256_file(suite / source),
+                "includes_sha256": {
+                    rel: sha256_file(suite / rel)
+                    for rel in collect_program_inputs(suite, source)
+                },
+                "vlen": expected_vlen(suite, source),
+                "provenance": reference_provenance(source),
+                "elf_sha256": None,
+                "model_rev": None,
+                "instruction_count": None,
+                "reference": console_summary(
+                    suite / ref_rel, ref_rel, provenance=reference_provenance(source)
+                ),
+                "ruled_console": (
+                    None
+                    if ruled_rel is None
+                    else console_summary(
+                        suite / ruled_rel,
+                        ruled_rel,
+                        provenance=ruled_provenance(source),
+                    )
+                ),
+            }
+    return {"schema": 1, "entries": entries}
+
+
+def validate_reference_records(suite: Path = SUITE) -> None:
+    """Validate expected/references.json against MANIFEST, sources and consoles."""
+    records = json.loads(
+        (suite / "expected/references.json").read_text(encoding="utf-8")
+    )
+    if records.get("schema") != 1:
+        raise ValueError(f"unsupported references schema: {records.get('schema')!r}")
+    entries = records.get("entries")
+    if not isinstance(entries, dict):
+        raise ValueError("references.json entries must be an object")
+
+    by_profile, ruled_profiles, ruled_consoles = parse_manifest(suite)
+    expected_keys = {
+        f"{profile}:{source}"
+        for profile, sources in by_profile.items()
+        for source in sources
+    }
+    if set(entries) != expected_keys:
+        missing = sorted(expected_keys - set(entries))
+        extra = sorted(set(entries) - expected_keys)
+        raise ValueError(
+            f"references.json key mismatch: missing={missing[:3]} extra={extra[:3]}"
+        )
+
+    for source in ruled_profiles:
+        txt = suite / f"expected/ruled/{Path(source).stem}.txt"
+        if not txt.is_file():
+            raise ValueError(f"missing ruling text: {txt.relative_to(suite)}")
+
+    for key, rec in sorted(entries.items()):
+        profile, source = key.split(":", 1)
+        if rec.get("profile") != profile or rec.get("source") != source:
+            raise ValueError(f"{key}: profile/source record mismatch")
+        if rec.get("hardware_profile") != RVY_DIRECTED_HARDWARE_PROFILE[profile]:
+            raise ValueError(f"{key}: hardware_profile mismatch")
+        if rec.get("vlen") != expected_vlen(suite, source):
+            raise ValueError(f"{key}: vlen mismatch")
+        want_prov = reference_provenance(source)
+        if rec.get("provenance") != want_prov:
+            raise ValueError(f"{key}: provenance mismatch")
+        elf_sha = rec.get("elf_sha256")
+        if elf_sha is not None and not (
+            isinstance(elf_sha, str) and HEX64_RE.match(elf_sha)
+        ):
+            raise ValueError(f"{key}: invalid elf_sha256")
+        model_rev = rec.get("model_rev")
+        if model_rev is not None and not (isinstance(model_rev, str) and model_rev):
+            raise ValueError(f"{key}: invalid model_rev")
+        insn_count = rec.get("instruction_count")
+        if insn_count is not None and not (type(insn_count) is int and insn_count > 0):
+            raise ValueError(f"{key}: invalid instruction_count")
+        actual_source_sha = sha256_file(suite / source)
+        if rec.get("source_sha256") != actual_source_sha:
+            raise ValueError(f"{key}: stale source_sha256")
+        actual_includes = {
+            rel: sha256_file(suite / rel)
+            for rel in collect_program_inputs(suite, source)
+        }
+        if rec.get("includes_sha256") != actual_includes:
+            raise ValueError(f"{key}: stale includes_sha256")
+
+        stem = Path(source).stem
+        ref_rel = f"expected/{profile}/{stem}.console"
+        ref_path = suite / ref_rel
+        if not ref_path.is_file():
+            raise ValueError(f"{key}: missing reference console {ref_rel}")
+        actual_ref = console_summary(ref_path, ref_rel, provenance=want_prov)
+        if rec.get("reference") != actual_ref:
+            raise ValueError(f"{key}: reference console record mismatch for {ref_rel}")
+
+        wants_ruled = profile in ruled_consoles.get(source, set())
+        if wants_ruled:
+            ruled_rel = f"expected/ruled/{stem}.console"
+            ruled_path = suite / ruled_rel
+            if not ruled_path.is_file():
+                raise ValueError(f"{key}: missing required ruled console {ruled_rel}")
+            actual_ruled = console_summary(
+                ruled_path, ruled_rel, provenance=ruled_provenance(source)
+            )
+            if rec.get("ruled_console") != actual_ruled:
+                raise ValueError(
+                    f"{key}: ruled console record mismatch for {ruled_rel}"
+                )
+            if actual_ruled["banner"] != actual_ref["banner"]:
+                raise ValueError(f"{key}: ruled banner differs from reference banner")
+            if (
+                ruled_path.read_text(encoding="utf-8").splitlines()
+                == ref_path.read_text(encoding="utf-8").splitlines()
+            ):
+                raise ValueError(f"{key}: ruled console equals reference console")
+        elif rec.get("ruled_console") is not None:
+            raise ValueError(f"{key}: unexpected ruled_console record")
 
 
 def compare_console() -> ModuleType:
@@ -103,9 +351,6 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert config.python_test_module == "cocotb_tests.test_real_program"
             # CI has no RVY compiler.
             assert not config.include_in_pytest
-            # The build setting is the caller's, as for every other lane; the
-            # tag round-trip lanes add only their cache sizes and the sparse DDR
-            # model, and the vector lanes the vector unit and its VLEN.
             tag_lane = (
                 RVY_DIRECTED_TAG_LANES.get(source) if profile == "purecap" else None
             )
@@ -114,20 +359,16 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
                 if tag_lane is None
                 else RVY_DIRECTED_TAG_ARGS
             )
-            ruled_console = rvy_directed_ruled_console(source)
+            expected_console = rvy_directed_expected_console(profile, source)
             assert dict(config.extra_env) == {
                 "RVY_DIRECTED_TEST": source,
                 "RVY_DIRECTED_PROFILE": profile,
+                "FROST_EXPECTED_CONSOLE": expected_console,
                 **({} if tag_lane is None else dict(tag_lane.extra_env)),
                 **(
                     dict(RVY_DIRECTED_VECTOR_ENV)
                     if rvy_directed_vector_args(source)
                     else {}
-                ),
-                **(
-                    {}
-                    if ruled_console is None
-                    else {"FROST_EXPECTED_CONSOLE": ruled_console}
                 ),
                 **(
                     {"FROST_CAP_DEVICE_WATCH": "1"}
@@ -153,12 +394,7 @@ def test_vector_lanes_build_the_vector_length_of_their_program() -> None:
             assert args == (), source
             assert "vec.inc" not in text, source
             continue
-        defined = [
-            line.split()[2]
-            for line in text.splitlines()
-            if line.startswith("#define VEC_VLEN ")
-        ]
-        vlen = defined[0] if defined else "256"
+        vlen = str(expected_vlen(SUITE, source))
         assert args == ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1"), source
         lengths.add(vlen)
     assert lengths == {"128", "256"}
@@ -215,42 +451,154 @@ def test_tag_round_trip_minima_name_watch_events() -> None:
 
 
 def test_every_lane_has_a_reference_console() -> None:
-    """A reference console exists for each lane and ends in a verdict."""
+    """A reference console exists for each lane with banner, checks and verdict."""
     for profile, sources in RVY_DIRECTED_PROGRAMS.items():
         for source in sources:
-            console = SUITE / "expected" / profile / f"{Path(source).stem}.console"
-            lines = console.read_text(encoding="utf-8").splitlines()
-            assert lines[-1] in ("<<PASS>>", "<<FAIL>>"), console
+            rel = f"expected/{profile}/{Path(source).stem}.console"
+            console_summary(SUITE / rel, rel)
 
 
 def test_rulings_are_files_of_ruled_programs() -> None:
-    """Each RULED program states its ruling; nothing else has one.
-
-    A ruled console is FROST's console under the ruling: it differs from the
-    reference model's, ends in a verdict, and its lanes compare against it.
-    """
-    ruled = {Path(source).stem for source in ruled_sources()}
+    """Each RULED program states its ruling; declared consoles exist and match."""
+    by_profile, ruled_profiles, ruled_consoles = parse_manifest()
+    ruled = {Path(source).stem for source in ruled_profiles}
     stated = {path.stem for path in (SUITE / "expected/ruled").glob("*.txt")}
     assert stated == ruled
-    consoles = {path.stem for path in (SUITE / "expected/ruled").glob("*.console")}
-    assert consoles <= ruled
-    assert "capatomic_lowram" in consoles
-    for profile, sources in manifest().items():
+    expected_console_stems = {Path(source).stem for source in ruled_consoles}
+    actual_console_stems = {
+        path.stem for path in (SUITE / "expected/ruled").glob("*.console")
+    }
+    assert actual_console_stems == expected_console_stems
+    assert "capatomic_lowram" in actual_console_stems
+    assert "h_vec_seg" in actual_console_stems
+    for profile, sources in by_profile.items():
         for source in sources:
             program = Path(source).stem
-            if program not in consoles:
+            if profile not in ruled_consoles.get(source, set()):
+                assert rvy_directed_ruled_console(source, profile) is None
                 continue
+            assert rvy_directed_ruled_console(source, profile) == (
+                f"sw/apps/rvy_directed/expected/ruled/{program}.console"
+            )
             console = SUITE / "expected/ruled" / f"{program}.console"
             lines = console.read_text(encoding="utf-8").splitlines()
-            reference = SUITE / "expected" / profile / f"{program}.console"
+            reference = (
+                (SUITE / "expected" / profile / f"{program}.console")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            assert len(lines) >= 3
             assert lines[-1] in ("<<PASS>>", "<<FAIL>>"), console
-            assert lines[0] == reference.read_text(encoding="utf-8").splitlines()[0]
-            assert lines != reference.read_text(encoding="utf-8").splitlines()
+            assert lines[0] == reference[0]
+            assert lines != reference
             if profile in RVY_DIRECTED_PROGRAMS:
                 config = TEST_REGISTRY[rvy_directed_lane(profile, source)]
                 assert dict(config.extra_env)["FROST_EXPECTED_CONSOLE"] == str(
                     console.relative_to(ROOT)
                 )
+
+
+def test_reference_records_validate() -> None:
+    """expected/references.json binds inputs, configuration, counts and outputs."""
+    validate_reference_records(SUITE)
+
+
+def _copy_suite(tmp_path: Path) -> Path:
+    dest = tmp_path / "rvy_directed"
+    shutil.copytree(SUITE, dest)
+    return dest
+
+
+def test_reference_records_reject_truncated_swapped_missing_and_stale(
+    tmp_path: Path,
+) -> None:
+    """Reject a one-line console, swapped hybridcap record, missing override, stale input."""
+    suite = _copy_suite(tmp_path)
+    (suite / "expected/purecap/capmem.console").write_text(
+        "<<PASS>>\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="capmem.console: expected at least 3 lines"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "swap")
+    records = json.loads(
+        (suite / "expected/references.json").read_text(encoding="utf-8")
+    )
+    records["entries"]["hybridcap:tests/purecap/devcap.S"] = records["entries"][
+        "purecap:tests/purecap/devcap.S"
+    ]
+    (suite / "expected/references.json").write_text(
+        json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="profile/source record mismatch"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "missing_ruled")
+    (suite / "expected/ruled/h_vec_seg.console").unlink()
+    assert (
+        rvy_directed_expected_console(
+            "hybrid", "tests/vector/h_vec_seg.S", suite_root=suite
+        )
+        == "sw/apps/rvy_directed/expected/ruled/h_vec_seg.console"
+    )
+    with pytest.raises(
+        ValueError,
+        match="missing required ruled console expected/ruled/h_vec_seg.console",
+    ):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_source")
+    src = suite / "tests/purecap/capmem.S"
+    src.write_text(src.read_text(encoding="utf-8") + "\n// stale\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="stale source_sha256"):
+        validate_reference_records(suite)
+
+
+@pytest.mark.parametrize(
+    ("program_profile", "args", "valid"),
+    [
+        ("rvy0", (), True),
+        ("rvy0", ("+define+FROST_RVY=1",), False),
+        ("rvy0", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
+        ("purecap", (), False),
+        ("purecap", ("+define+FROST_RVY=1",), True),
+        ("purecap", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
+        ("hybrid", (), False),
+        ("hybrid", ("+define+FROST_RVY=1",), False),
+        ("hybrid", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), True),
+        ("hybridcap", (), False),
+        ("hybridcap", ("+define+FROST_RVY=1",), False),
+        ("hybridcap", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), True),
+    ],
+)
+def test_directed_profile_pairing(
+    program_profile: str, args: tuple[str, ...], valid: bool
+) -> None:
+    """Only the four matching (program profile, hardware build) pairs pass."""
+    if valid:
+        assert (
+            check_rvy_directed_profile(program_profile, args)
+            == RVY_DIRECTED_HARDWARE_PROFILE[program_profile]
+        )
+    else:
+        with pytest.raises(ValueError, match="requires hardware build"):
+            check_rvy_directed_profile(program_profile, args)
+
+
+def test_runner_rejects_mismatched_directed_profile_before_compile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CocotbRunner rejects rvy0 csr_pmm on hybrid without needing FROST_RVY_LLVM."""
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+    )
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    with pytest.raises(
+        ValueError,
+        match="RVY directed profile 'rvy0' requires hardware build 'rvy0', got 'hybrid'",
+    ):
+        runner._compile_app()
 
 
 def test_makefile_takes_the_lane_variables() -> None:
@@ -283,7 +631,9 @@ def test_compare_console_accepts_equal_runs(tmp_path: Path, compressed: bool) ->
     log = tmp_path / ("lane.log.xz" if compressed else "lane.log")
     data = LOG.encode()
     log.write_bytes(lzma.compress(data) if compressed else data)
-    assert compare_console().main([str(expected), str(log)]) == 0
+    assert (
+        compare_console().main(["--expected-runs", "2", str(expected), str(log)]) == 0
+    )
 
 
 @pytest.mark.parametrize(
@@ -299,20 +649,81 @@ def test_compare_console_accepts_equal_runs(tmp_path: Path, compressed: bool) ->
         ),
         # The second run never reaches a verdict.
         ("<<PASS>>140757.00ns", "140757.00ns", 1),
-        # The log holds no run at all.
-        ("demo: a program", "another program", 2),
+        # Damaged banner lines still expose the check lines and verdict.
+        ("demo: a program", "another program", 1),
     ],
 )
 def test_compare_console_rejects_a_different_run(
     tmp_path: Path, original: str, changed: str, status: int
 ) -> None:
-    """A run that differs from the reference, or no run, is not a pass."""
+    """A run that differs from the reference, including a damaged banner, fails."""
     expected = tmp_path / "demo.console"
     expected.write_text(EXPECTED, encoding="utf-8")
     assert original in LOG
     log = tmp_path / "lane.log"
     log.write_text(LOG.replace(original, changed), encoding="utf-8")
     assert compare_console().main([str(expected), str(log)]) == status
+
+
+def test_compare_console_rejects_empty_log_and_short_reference(tmp_path: Path) -> None:
+    """A log with no program output or a one-line reference returns exit 2."""
+    expected = tmp_path / "demo.console"
+    expected.write_text(EXPECTED, encoding="utf-8")
+    empty_log = tmp_path / "empty.log"
+    empty_log.write_text(
+        "     0.00ns INFO     test    unrelated line\n", encoding="utf-8"
+    )
+    assert compare_console().main([str(expected), str(empty_log)]) == 2
+    short_ref = tmp_path / "short.console"
+    short_ref.write_text("<<PASS>>\n", encoding="utf-8")
+    log = tmp_path / "lane.log"
+    log.write_text(LOG, encoding="utf-8")
+    assert compare_console().main([str(short_ref), str(log)]) == 2
+
+
+def test_compare_console_catches_missing_banner_and_missing_boot_on_capmem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Deleting lines 1 and 16 of boot 2 fails instead of hiding boot 2."""
+    ref = SUITE / "expected/purecap/capmem.console"
+    lines = ref.read_text(encoding="utf-8").splitlines()
+    boot1 = lines[:-1] + [lines[-1] + " 1000.00ns INFO     test    Run 1 PASSED: ok"]
+    boot2 = [line for idx, line in enumerate(lines, 1) if idx not in (1, 16)]
+    boot2[-1] = boot2[-1] + " 2000.00ns INFO     test    Run 2 PASSED: ok"
+    log = tmp_path / "capmem.log"
+    log.write_text(
+        "\n".join(
+            boot1
+            + [" 1000.00ns INFO     test    Run 1 completed after 100 cycles"]
+            + boot2
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert compare_console().main(["--expected-runs", "2", str(ref), str(log)]) == 1
+    out = capsys.readouterr().out
+    assert "run 2: differs" in out
+    assert f"-{lines[0]}" in out
+    assert f"-{lines[15]}" in out
+
+    # Deleting boot 2 entirely is caught both by --expected-runs and by log lines.
+    one_boot = tmp_path / "one_boot.log"
+    one_boot.write_text("\n".join(boot1) + "\n", encoding="utf-8")
+    assert (
+        compare_console().main(["--expected-runs", "2", str(ref), str(one_boot)]) == 1
+    )
+    reported_two = tmp_path / "reported_two.log"
+    reported_two.write_text(
+        "\n".join(
+            boot1
+            + [
+                " 2000.00ns INFO     test    Run 2 PASSED: Program printed success marker"
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert compare_console().main([str(ref), str(reported_two)]) == 1
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
