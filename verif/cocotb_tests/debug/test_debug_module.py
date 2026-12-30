@@ -1599,7 +1599,16 @@ async def test_published_instructions(dut: Any) -> None:
                 0,
             )
             tail = INSN_NOP if postexec else INSN_EBREAK
-            await drain(2, [instruction, tail, tail])
+            aarsize = (command >> 20) & 7
+            write_ack = (
+                RVY
+                and bool(postexec)
+                and bool(command & (1 << 17))
+                and bool(command & (1 << 16))
+                and aarsize != 7
+            )
+            a1 = csrw(CSR_DDATA, 0) if write_ack else tail
+            await drain(2, [instruction, a1, tail])
             assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
             assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
             await _complete_go(dut, resume=False)
@@ -1867,6 +1876,176 @@ if RVY:
             status, abstractcs = await _request(dut, OP_READ, DM_ABSTRACTCS)
             assert (abstractcs >> 8) & 7 == CMDERR_BUSY, f"abstractcs {abstractcs:#x}"
             assert await _get_data(dut) == (ADDR, ROOT_META, 1)
+
+    @cocotb.test()
+    async def test_rvy_postexec_uses_full_ddata_view(dut: Any) -> None:
+        """The transfer size governs a0 only; postexec reads and writes full ddata."""
+        other = 0x0123_4567_89AB_CDEF
+        cap_val = _pack(other, NO_ASR_META, 1)
+        before = 0xFEDC_BA98_0000_0000 | ADDR
+        narrow = (before & ~0xFFFF_FFFF) | (ADDR & 0xFFFF_FFFF)
+        await _setup(dut)
+        await _activate_hart(dut)
+
+        async def start_cmd(command: int, autoexec_addr: int | None = None) -> int:
+            await _go_edge(dut, i_slice_all_done=0)
+            if autoexec_addr is None:
+                await _write(dut, DM_COMMAND, command)
+            else:
+                await _write(dut, autoexec_addr, ADDR & 0xFFFF_FFFF)
+            await _drain_slice(dut)
+            await _go_edge(dut, i_slice_all_done=1)
+            for _ in range(4):
+                if (await _go_edge(dut))[0]:
+                    break
+            else:
+                raise AssertionError(f"command {command:#x} was not started")
+            seen_a0 = int(dut.o_data.value)
+            await _go_edge(dut, i_go_taken=1)
+            await _go_edge(dut, i_go_taken=0, i_parked=0)
+            return seen_a0
+
+        # Register reads (write=0) with postexec=1: a0 stores its narrowed or
+        # untagged view, then program-buffer writes and reads move full capabilities.
+        for aarsize, after_a0 in (
+            (2, (narrow, 0, 0)),
+            (3, (ADDR, 0, 0)),
+            (4, (ADDR, ROOT_META, 0)),
+        ):
+            await _set_data(dut, before, NO_ASR_META, 1)
+            await start_cmd(_access(aarsize, write=False, postexec=True))
+            # Stall before a0 commits.
+            for _ in range(3):
+                await _go_edge(dut)
+            # a0 = csrw ddata, xN
+            await _go_edge(dut, i_data_we=1, i_data_wdata=_pack(ADDR, ROOT_META, 1))
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)  # one cycle for capability check to settle
+            assert int(dut.o_data.value) == _pack(*after_a0), (
+                f"aarsize={aarsize} after a0"
+            )
+            # Program buffer writes a full tagged capability and reads it back.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)  # one cycle for capability check to settle
+            assert int(dut.o_data.value) == cap_val, f"aarsize={aarsize} progbuf read"
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            assert await _get_data(dut) == (other, NO_ASR_META, 1), f"aarsize={aarsize}"
+
+        # Register writes (write=1) with postexec=1: a0 reads the narrowed or
+        # untagged view; a1 (csrw ddata, x0) releases the view without changing
+        # data0..data10; then program-buffer reads and writes see full capabilities.
+        for aarsize, a0_view in (
+            (3, _pack(ADDR, 0, 0)),
+            (4, _pack(ADDR, ROOT_META, 0)),
+        ):
+            await _set_data(dut, ADDR, ROOT_META, 1)
+            seen_a0 = await start_cmd(_access(aarsize, write=True, postexec=True))
+            assert seen_a0 == a0_view, f"aarsize={aarsize} a0 view"
+            # Stall while a0 runs: the narrowed view stays held.
+            for _ in range(3):
+                await _go_edge(dut)
+                assert int(dut.o_data.value) == a0_view
+            # a1 = csrw ddata, x0 releases the view and preserves data0..data10.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+            await _go_edge(dut, i_data_we=0)
+            assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1), (
+                f"aarsize={aarsize} progbuf read after a1"
+            )
+            # Program buffer writes a full tagged capability.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)
+            assert int(dut.o_data.value) == cap_val, f"aarsize={aarsize} progbuf read2"
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            assert await _get_data(dut) == (other, NO_ASR_META, 1), f"aarsize={aarsize}"
+
+        # Faulting postexec run (i_cmd_err=1): cmderr=3 and idle restores full view.
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        seen_a0 = await start_cmd(_access(3, write=True, postexec=True))
+        assert seen_a0 == _pack(ADDR, 0, 0)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+        await _go_edge(dut, i_data_we=0)
+        await _go_edge(dut, i_parked=1, i_cmd_err=1)
+        await _go_edge(dut, i_cmd_err=1)  # CmdCheck samples sticky i_cmd_err
+        for _ in range(3):
+            await _go_edge(dut, i_cmd_err=0)
+        assert await _cmderr(dut) == 3
+        await _write(dut, DM_ABSTRACTCS, 7 << 8)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (ADDR, ROOT_META, 1)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+
+        # Core-reset abort before a1 executes: idle restores full view.
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        await _go_edge(dut, i_slice_all_done=0)
+        await _write(dut, DM_COMMAND, _access(3, write=True, postexec=True))
+        await _go_edge(dut, i_core_in_reset=1)
+        await _go_edge(dut, i_core_in_reset=0)
+        await _go_edge(dut)
+        assert await _cmderr(dut) == 4
+        await _write(dut, DM_ABSTRACTCS, 7 << 8)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+
+        # Autoexec via data0 (write=1, aarsize=3, postexec=1) and progbuf0 (write=0).
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        # Prime command_q with a completed aarsize=3, write=1, postexec=1 command.
+        await start_cmd(_access(3, write=True, postexec=True))
+        await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        assert await _cmderr(dut) == 0
+        await _write(dut, DM_ABSTRACTAUTO, 0x1)  # autoexecdata[0]
+        seen_a0 = await start_cmd(
+            _access(3, write=True, postexec=True), autoexec_addr=DM_DATA0
+        )
+        assert seen_a0 == _pack(ADDR, 0, 0)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+        await _go_edge(dut, i_data_we=0)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        await _write(dut, DM_ABSTRACTAUTO, 0x0)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (other, NO_ASR_META, 1)
+
+        # Autoexec via progbuf0 (write=0, aarsize=3, postexec=1).
+        await _set_data(dut, before, ROOT_META, 1)
+        await start_cmd(_access(3, write=False, postexec=True))
+        await _go_edge(dut, i_data_we=1, i_data_wdata=_pack(ADDR, ROOT_META, 1))
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        assert await _cmderr(dut) == 0
+        await _write(dut, DM_ABSTRACTAUTO, 1 << 16)  # autoexecprogbuf[0]
+        await _set_data(dut, before, ROOT_META, 1)
+        await _go_edge(dut, i_slice_all_done=0)
+        await _write(dut, 0x20, INSN_NOP)
+        await _drain_slice(dut)
+        await _go_edge(dut, i_slice_all_done=1)
+        for _ in range(4):
+            if (await _go_edge(dut))[0]:
+                break
+        await _go_edge(dut, i_go_taken=1)
+        await _go_edge(dut, i_go_taken=0, i_parked=0)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=_pack(ADDR, ROOT_META, 1))
+        await _go_edge(dut, i_data_we=0)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        await _write(dut, DM_ABSTRACTAUTO, 0x0)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (other, NO_ASR_META, 1)
 
 else:
 
