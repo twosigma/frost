@@ -166,9 +166,14 @@ completion includes the last-beat decision before address classification;
 every cached launch completes its entry. These are the same launch and
 completion conditions with no added state or cycles.
 A scalar store uses one 64-bit beat. Sub-dword data is replicated across the
-beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
-as its address. A cached block launches one write at the naturally aligned
-block base with zero data, every strobe set and `o_coherent_write_zero`.
+beat and the byte strobe selects the lanes. With RVY, an SY or successful
+SC.Y writes both dwords and the tag of one aligned granule. It invalidates
+the whole L0 block so the high dword cannot retain stale data. The L1D
+zero-write flag stays clear.
+
+A `cbo.zero` entry keeps `rs1` as its address. A cached block launches one
+write at the naturally aligned block base with zero data, every strobe set
+and `o_coherent_write_zero`.
 With the write buffer, its acknowledgement frees the SQ entry before the
 buffer sends the block write to the L1D. Without the buffer, the L1D
 acknowledges the SQ once it allocates the upper sector record. At the actual
@@ -460,12 +465,15 @@ The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
 forwarding (including an independent capture-time payload reference around
-`u_sq_data_fwd`), and that committed stores survive a partial flush; `sq_forwarding_unit`
-proves the standalone forwarding unit by four-step induction at eight and
-sixteen entries (`prove` and `prove_cpu`), runs a bounded six-step `cover` at
-sixteen, and proves `tree_equiv` by three-step induction between the
-synthesized fixed-priority newest pick and the linear formal selector at the
-core's `SqDepth`.
+`u_sq_data_fwd`), and that committed stores survive a partial flush.
+The nine-cycle `store_queue:rvy_bmc` task checks the unshifted upper bits
+from the selected row and the block invalidation for capability writes.
+The `sq_forwarding_unit` target proves the forwarding rule by four-step
+induction at eight and sixteen entries (`prove` and `prove_cpu`) and runs
+a six-step `cover` at sixteen. With RVY, `rvy_prove` and `rvy_cover` check
+the capability forwarding rule at eight entries. The `tree_equiv` task
+uses three-step induction to compare the fixed-priority newest pick with
+the linear formal selector at the core's `SqDepth`.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

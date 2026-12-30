@@ -5536,9 +5536,10 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "store_queue.sby",
-        "Store-queue capacity, forwarding, and committed-write preservation",
+        "Store-queue capacity, forwarding, capability writes and committed-write preservation",
         tasks=(
             "bmc",
+            "rvy_bmc",
             "cover",
             "bmc_cover",
             "bmc_trusted",
