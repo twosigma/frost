@@ -261,7 +261,18 @@ module vec_fp_roll_formal #(
         p_retry :
         assert ((!dut.pre_q || !dut.force_addr_q) && !dut.redminmax_q &&
             (LANES != 2 || ((!dut.pre_q || !dut.bf_d) && !dut.bf_roll_q &&
-                            !dut.bf_roll_installed_q)));
+                            !dut.bf_roll_installed_q)) &&
+            dut.roll_more_next_q ==
+                (vec_pkg::FpRolling &&
+                 (({1'b0, dut.group_q} + 4'd1) < {1'b0, dut.last_group_q})) &&
+            dut.stream_src_rdata_q ==
+                {LANES{(dut.state == 3) || (dut.state == 7) ||
+                       (vec_pkg::FpRolling && (dut.state == 15) &&
+                        dut.roll_q && dut.roll_single)}} &&
+            dut.stream_nonstream_en_q ==
+                {LANES{dut.stream_q && ((dut.state == 3 && dut.first_snapshot_q) ||
+                                        dut.state == 7 || dut.state == 8)}} &&
+            dut.stream_in_stream_q == {LANES{dut.stream_q && (dut.state == 15)}});
       end
     end
   end

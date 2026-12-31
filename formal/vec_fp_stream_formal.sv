@@ -520,7 +520,13 @@ module vec_fp_stream_formal #(
           end
           if (!dut.idx_done_q && (dut.state inside {5'd4, 5'd5, 5'd6, 5'd7}))
             single_instruction &= dut.group_active_q[dut.cur_grp_q];
-          if (dut.state inside {5'd6, 5'd7, 5'd8, 5'd15}) begin
+          if (dut.state == 5'd6) begin
+            for (int b = 0; b < 4; b++) begin
+              if (dut.read_grp_beats_q[b])
+                single_instruction &= dut.beat_to_elem(dut.cur_grp_q, 2'(b)) < dut.limit_q;
+            end
+          end
+          if (dut.state inside {5'd7, 5'd8, 5'd15}) begin
             for (int b = 0; b < 4; b++) begin
               if (dut.cur_grp_beats_q[b])
                 single_instruction &= dut.beat_to_elem(dut.cur_grp_q, 2'(b)) < dut.limit_q;

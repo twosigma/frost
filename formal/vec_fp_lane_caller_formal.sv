@@ -261,7 +261,8 @@ vec_fp_exec #(
   always @(posedge i_clk) begin
     seen <= 1;
     if (!seen) assume (i_rst);
-    // Upstream issue and queue contracts, vec_fp_exec.sv:808-813,2290-2306.
+    // Issue requires o_ready.
+    // A prepared queue head holds its instruction and SEW through acceptance.
     if (!i_rst && i_valid) begin
       assume (dut.o_ready);
       assume (i_insn[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(i_insn));
