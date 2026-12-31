@@ -8876,8 +8876,8 @@ endmodule : load_queue
 // live slots therefore only removes dependencies, including after recovery.
 // An invalid load row rearms every column before reuse. No tag-age scan,
 // commit comparison, allocation enable or speculative drain credit is needed.
-// The clear masks have no reset. The caller must drive i_match to zero on
-// the first cycle after reset or a full flush to ignore the previous masks.
+// The address and dependency samples have no reset. The caller must drive
+// i_match to zero after reset or a full flush to ignore the previous sample.
 //
 // Every store in the write buffer is older than every load, so the buffer
 // supplies one pair of sets for all loads instead of a column per load. A
@@ -8902,18 +8902,33 @@ module lq_sq_exclusion #(
     input logic i_wbuf_block,
     output logic o_wbuf_clear
 );
-  // A beat match requires both [6:3] and {8:7,5:4} to match. Build the
-  // possible values of each group before the AGU produces the load address.
-  // Different stores can set the two bits, causing only a redundant probe.
-  logic [STORES-1:0] hits_a[16], hits_b[16];
-  for (genvar slot = 0; slot < STORES; slot++) begin : gen_slot
-    wire [5:0] key = i_sq_key[slot*6+:6];
-    for (genvar k = 0; k < 16; k++) begin : gen_key
-      assign hits_a[k][slot] = !i_sq_single[slot] || key[3:0] == 4'(k);
-      assign hits_b[k][slot] = !i_sq_single[slot] || {key[5:4], key[2:1]} == 4'(k);
+  // Sample a store key once for all loads. A beat match needs both
+  // [6:3] and {8:7,5:4}. Compare the common bits [5:4] once. Unknown
+  // and multi-beat stores match every load in both groups.
+  logic [DEPTH-1:0] eligible_q;
+  always_ff @(posedge i_clk) eligible_q <= i_live & i_plain_load;
+
+  // Pad to whole pairs in each half. A padded slot never matches.
+  localparam int unsigned Pairs = 2 * ((STORES + 3) / 4);
+  localparam int unsigned Split = Pairs / 2;
+  logic [2*Pairs-1:0] mid, outer_a, outer_b;
+  for (genvar slot = 0; slot < 2*Pairs; slot++) begin : gen_slot
+    if (slot < STORES) begin : gen_key
+      logic [5:0] key_q;
+      logic single_q;
+      always_ff @(posedge i_clk) begin
+        key_q <= i_sq_key[slot*6+:6];
+        single_q <= i_sq_single[slot];
+      end
+      assign mid[slot] = !single_q || key_q[2:1] == i_key[2:1];
+      assign outer_a[slot] = !single_q || {key_q[3], key_q[0]} == {i_key[3], i_key[0]};
+      assign outer_b[slot] = !single_q || key_q[5:4] == i_key[5:4];
+    end else begin : gen_pad
+      assign mid[slot] = 1'b0;
+      assign outer_a[slot] = 1'b0;
+      assign outer_b[slot] = 1'b0;
     end
   end
-
 `ifdef F_LQ_SQ_EXCLUSION_PROOF
   // Track an arbitrary pair from the first live edge until either slot
   // goes invalid. No assumption about allocation order, issue, the address
@@ -8953,27 +8968,64 @@ module lq_sq_exclusion #(
       i_wbuf_present_b[{f_buffer_sector[3:2], f_buffer_sector[0], f_buffer_dword[1]}];
   wire f_buffer_alias = f_load_ppn == f_buffer_ppn && f_load_va[38:12] != f_buffer_va[38:12];
 `endif
-  logic [DEPTH-1:0] clear_row;
+
+  // Each pair compares six inputs. Reduce the two halves separately
+  // so alignment joins the address test at the last reduction per row.
+  logic [2*DEPTH-1:0] first, last;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_load
-    logic [STORES-1:0] older_q;
+    logic [STORES-1:0] older_q, test_q;
 `ifdef F_LQ_SQ_EXCLUSION_PROOF
     assign f_column[entry] = older_q[f_store];
 `endif
     wire [STORES-1:0] older = older_q & i_sq_live;
-    logic [15:0] clear_a_q, clear_b_q;
     always_ff @(posedge i_clk) begin
       if (!i_rst_n || i_flush_all || !i_live[entry]) older_q <= '1;
       else older_q <= older;
-      for (int k = 0; k < 16; k++) begin
-        clear_a_q[k] <= i_live[entry] && i_plain_load[entry] && !(|(older & hits_a[k]));
-        clear_b_q[k] <= i_live[entry] && i_plain_load[entry] && !(|(older & hits_b[k]));
-      end
+      // Snapshot before rearming the dependency history. This row
+      // travels with the store keys and load eligibility sampled here.
+      test_q <= older;
     end
-    assign clear_row[entry] = clear_a_q[i_key[3:0]] || clear_b_q[{i_key[5:4], i_key[2:1]}];
+    wire [2*Pairs-1:0] row = (2*Pairs)'(test_q);
+    logic [Pairs-1:0] hit_a, hit_b;
+    for (genvar s = 0; s < Pairs; s++) begin : gen_pair
+      lq_sq_hit_pair pair (
+          .i_test(row[2*s+:2]),
+          .i_mid(mid[2*s+:2]),
+          .i_a(outer_a[2*s+:2]),
+          .i_b(outer_b[2*s+:2]),
+          .o_hit_a(hit_a[s]),
+          .o_hit_b(hit_b[s])
+      );
+    end
+    lq_sq_first_half #(
+        .COUNT(Split)
+    ) first_half (
+        .i_match(i_match[entry]),
+        .i_eligible(eligible_q[entry]),
+        .i_hits_a(hit_a[Split-1:0]),
+        .i_hits_b(hit_b[Split-1:0]),
+        .o_first_a(first[2*entry]),
+        .o_first_b(first[2*entry+1])
+    );
+    assign last[2*entry] = !(|hit_a[Pairs-1:Split]);
+    assign last[2*entry+1] = !(|hit_b[Pairs-1:Split]);
   end
-  // Match and address arrive together. A miss in either registered group
-  // proves disjointness. Unknown addresses set every bit of both hit sets.
-  assign o_clear = |(i_match & clear_row);
+
+  // A miss in either group proves disjointness. Different stores
+  // matching the two groups must still send the load to the full probe.
+  localparam int unsigned Groups = (2 * DEPTH + 2) / 3;
+  wire [3*Groups-1:0] low = (3*Groups)'(first);
+  wire [3*Groups-1:0] high = (3*Groups)'(last);
+  logic [Groups-1:0] any_clear;
+  for (genvar g = 0; g < Groups; g++) begin : gen_or
+    lq_sq_clear_group clear_group (
+        .i_low(low[3*g+:3]),
+        .i_high(high[3*g+:3]),
+        .o_clear(any_clear[g])
+    );
+  end
+  assign o_clear = |any_clear;
+
   // The same test against the buffered beats. The caller needs both misses.
   assign o_wbuf_clear = !i_wbuf_block &&
       (!i_wbuf_present_a[i_key[3:0]] || !i_wbuf_present_b[{i_key[5:4], i_key[2:1]}]);
@@ -9027,6 +9079,53 @@ module lq_sq_exclusion #(
     end
   end
 `endif
+endmodule
+
+// Three candidate misses per LUT leave one final reduction for eight loads.
+`ifdef FROST_XILINX_PRIMS
+(* keep_hierarchy = "yes" *)
+`endif
+module lq_sq_clear_group (
+    input  logic [2:0] i_low,
+    input  logic [2:0] i_high,
+    output logic o_clear
+);
+  assign o_clear = |(i_low & i_high);
+endmodule
+
+// Two columns per group fit a single six-input LUT. Keep the two shared
+// key bits in the preceding comparison when flattening the load queue.
+`ifdef FROST_XILINX_PRIMS
+(* keep_hierarchy = "yes" *)
+`endif
+module lq_sq_hit_pair (
+    input  logic [1:0] i_test,
+    input  logic [1:0] i_mid,
+    input  logic [1:0] i_a,
+    input  logic [1:0] i_b,
+    output logic o_hit_a,
+    output logic o_hit_b
+);
+  assign o_hit_a = |(i_test & i_mid & i_a);
+  assign o_hit_b = |(i_test & i_mid & i_b);
+endmodule
+
+// An aligned match meets four paired store results in a single LUT.
+`ifdef FROST_XILINX_PRIMS
+(* keep_hierarchy = "yes" *)
+`endif
+module lq_sq_first_half #(
+    parameter int unsigned COUNT = 4
+) (
+    input  logic i_match,
+    input  logic i_eligible,
+    input  logic [COUNT-1:0] i_hits_a,
+    input  logic [COUNT-1:0] i_hits_b,
+    output logic o_first_a,
+    output logic o_first_b
+);
+  assign o_first_a = i_match && i_eligible && !(|i_hits_a);
+  assign o_first_b = i_match && i_eligible && !(|i_hits_b);
 endmodule
 
 // Two-bit release classes exclude the launch-hold, L0-hit and fault selections.

@@ -6929,6 +6929,10 @@ The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
 carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
 variation around the nine small partial products and their XOR trees.
 
+The `synthesis` test `test_lq_sq_exclusion_lut_budget` maps the comparison
+of eight loads against sixteen stores. The limit includes its reductions
+and catches replication of a full address table for each load.
+
 `test_vec_sha2_group_lut_budget` maps the direct-input SHA-2 group and
 bounds the cost of the round and message schedule logic. Short sums
 can stop at the first or second carry-save stage.
