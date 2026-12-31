@@ -171,9 +171,9 @@ def test_sail_vector_config_validates(tmp_path: Path, vlen: int) -> None:
 
 
 def _compare_two_sail(
-    tmp_path: Path, trace_dir: Path, vlen_a: int, vlen_b: int
+    tmp_path: Path, trace_dir: Path, vlen_a: int | None, vlen_b: int | None
 ) -> subprocess.CompletedProcess[str]:
-    """Run QuickCheckVEngine between two Sail instances, at two vector lengths."""
+    """Run QuickCheckVEngine between two Sail instances, in scalar or vector mode."""
     sail = shutil.which("sail_riscv_sim")
     engine = shutil.which("QCVEngine")
     if sail is None or engine is None:
@@ -209,7 +209,9 @@ def _compare_two_sail(
                 "-b",
                 str(port_b),
                 "-r",
-                vector.ARCHITECTURE,
+                vector.ARCHITECTURE
+                if vlen_a or vlen_b
+                else test_testrig.DEFAULT_ARCHITECTURE,
                 "-d",
                 str(trace_dir),
                 "-v",
@@ -294,7 +296,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (47, instructions + 27871) if vector_directed else (15, instructions)
+    expected = (47, instructions + 27881) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -303,7 +305,7 @@ def test_vector_directed_replay(
             VERIF_DIR / "testrig" / filename
         ).read_bytes()
     for filename, words, checks in (
-        ("vector_state_results.S", 72, 59),
+        ("vector_state_results.S", 82, 67),
         ("vector_fractional_lmul.S", 54, 62),
         ("vector_fp_results_flags.S", 74, 51),
         ("vector_fli_h.S", 119, 174),

@@ -2,7 +2,11 @@
 # Tail and mask undisturbed. The scalar checks read only the five
 # initialized mask bits or element zero of an initialized vector.
 .noshrink
-# The vector configuration advertises V.
+# The vector configuration advertises V and Y.
+.4byte 0x30102573  # csrr a0, misa
+.4byte 0x01855513  # srli a0, a0, 24
+.4byte 0x00157513  # andi a0, a0, 1
+.assert rd_wdata == 1 "misa.Y is set"
 .4byte 0x30102573  # csrr a0, misa
 .assert trap == 0 "misa is readable"
 .4byte 0x01555513  # srli a0, a0, 21
@@ -18,8 +22,14 @@
 .4byte 0x00337513  # andi a0, t1, 3
 .assert rd_addr == 10 "andi a0, t1, 3 writes x10"
 .assert rd_wdata == 0x0 "andi a0, t1, 3 result"
+.4byte 0x03f02573  # csrr y10, ddc
+.assert trap == 0 "read the reset ddc"
+.4byte 0xf44505fb  # ytagr a1, y10
+.assert rd_wdata == 1 "the destination starts tagged"
 .4byte 0xc002f557  # vsetivli a0, 5, e8, m1, tu, mu
 .assert trap == 1 "vsetivli traps with VS Off"
+.4byte 0xf44505fb  # ytagr a1, y10
+.assert rd_wdata == 1 "trapping vsetivli preserves the destination tag"
 .4byte 0x34202573  # csrr a0, mcause
 .assert rd_addr == 10 "csrr a0, mcause writes x10"
 .assert rd_wdata == 0x2 "csrr a0, mcause result"
@@ -42,9 +52,17 @@
 .assert rd_wdata == 0x2 "andi a0, t1, 3 result"
 
 # The successful configuration writes vector state and sets VS Dirty.
+.4byte 0x03f02573  # csrr y10, ddc
+.assert trap == 0 "read the reset ddc"
+.4byte 0xf44505fb  # ytagr a1, y10
+.assert rd_wdata == 1 "the destination starts tagged"
 .4byte 0xc002f557  # vsetivli a0, 5, e8, m1, tu, mu
 .assert rd_addr == 10 "vsetivli a0, 5, e8, m1, tu, mu writes x10"
 .assert rd_wdata == 0x5 "vsetivli a0, 5, e8, m1, tu, mu result"
+.4byte 0xf44505fb  # ytagr a1, y10
+.assert rd_wdata == 0 "retiring vsetivli clears the destination tag"
+.4byte 0xf47505fb  # yhir a1, y10
+.assert rd_wdata == 0 "the integer result has null metadata"
 .4byte 0xc20025f3  # csrr a1, vl
 .assert rd_addr == 11 "csrr a1, vl writes x11"
 .assert rd_wdata == 0x5 "csrr a1, vl result"

@@ -28,6 +28,7 @@ conformance bugs fixed for
 | [`hw/sim/frost_rvfi_platform.sv`](../../hw/sim/frost_rvfi_platform.sv) | Simulation platform with a fixed-latency instruction injection interface and coherent caches |
 | [`rvfi_dii.py`](rvfi_dii.py) | RVFI-DII packet formats |
 | [`preamble.py`](preamble.py) | Instructions FROST runs after each reset, before a test |
+| [`capabilities.py`](capabilities.py) | Seeded RV64Y bounds, tag, permission and sealing checks |
 | [`atomics.py`](atomics.py) | Random A-extension tests (see [The A extension](#the-a-extension)) |
 | [`fp_ext.py`](fp_ext.py) | Random scalar FP (F, D, Zfh, and Zfa) tests (see [Scalar floating point and Zcb](#scalar-floating-point-and-zcb)) |
 | [`compressed_mops.py`](compressed_mops.py) | Random Zcb, Zcmop, Zimop, and Zihintntl tests (see [Scalar floating point and Zcb](#scalar-floating-point-and-zcb)) |
@@ -92,6 +93,14 @@ with all permissions and a zero address. The
 reset clear. [`capability_csrs.S`](traces/capability_csrs.S) checks both
 disabled traps, then retries the operations after setting the enable bits.
 
+`--capabilities` builds each trace from a fresh read of `ddc` and initializes
+every operand. The seed chooses registers, addresses and lengths. The tests
+derive exact and rounded bounds, try to widen authority, clear permissions,
+seal and unseal capabilities and try to restore a tag. RVFI-DII reports only
+the address part of a capability write. Subsequent integer reads expose the
+tag, bounds, permissions, type and raw metadata to the comparison. Explicit
+assertions also check the expected values and trap status.
+
 ## Running
 
 The frost image provides Sail RISC-V 0.17.1-frost-rvy (`sail_riscv_sim`) and
@@ -103,6 +112,7 @@ The frost image provides Sail RISC-V 0.17.1-frost-rvy (`sail_riscv_sim`) and
 ./scripts/frost.py run python3 tests/test_testrig.py --include '^(mem|pte)$' --tests 500
 ./scripts/frost.py run python3 tests/test_testrig.py --trace verif/testrig/traces/access_fault_tval.S
 ./scripts/frost.py run python3 tests/test_testrig.py --trace-dir verif/testrig/traces
+./scripts/frost.py run python3 tests/test_testrig.py --capabilities 20 --seed 42
 ./scripts/frost.py run python3 tests/test_testrig.py --atomics 200         # A-extension tests
 ./scripts/frost.py run python3 tests/test_testrig.py --mmu 40              # Sv39 MMU, ASID, and SFENCE.VMA tests
 ./scripts/frost.py run python3 tests/test_testrig.py --cmo 80              # CMO, prefetch, Zawrs, and Sstvala tests
@@ -210,7 +220,8 @@ The fixture uses `i_clk` for the CPU and SoC and requires
 `platform_top` integration.
 
 CI runs four scalar TestRIG shards, with at most two running at once on pushes.
-Each draws its own 100 sequences per template, 200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
+Each draws its own 100 sequences per template, 20 RV64Y register tests,
+200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
 tests, 60 scalar FP tests (`--fp-ext 60 --test-length 250`), and 50 Zcb, Zcmop,
 Zimop, and Zihintntl tests (`--zcb 50 --test-length 200`). Shard 1 also replays
 `verif/testrig/traces` and runs `--misaligned`, `--page-transitions`,
@@ -225,6 +236,7 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--arch` | `rv64imfdcs_zicsr_zifencei` | Architecture the templates target (`rv64imafdcs_zicsr_zifencei` with `--atomics`, `--misaligned`, `--mmu` or `--cmo`; `rv64imafdcsv_zicsr_zifencei` with `--vector`, `--vector-segments` or `--vector-ext`) |
 | `--tests` | 50 | Tests per template |
 | `--ddr-capacity-log2-bytes` | 30 (1 GiB) | Set the DDR aperture for both FROST and Sail; accepted values 30–37 (1–128 GiB) |
+| `--capabilities` | off | Replay this many RV64Y register traces |
 | `--atomics` | off | Replay this many random A-extension tests instead of the templates |
 | `--mmu` | off | Replay this many random Sv39 MMU, ASID, SFENCE.VMA, and Sstvala tests instead of the templates |
 | `--cmo` | off | Replay this many random Zicbom, Zicboz, Zicbop, Zawrs, device-window, and Sstvala tests instead of the templates |
@@ -710,7 +722,7 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 
 | Trace | Instruction family and coverage |
 |-------|---------------------------------|
-| [`vector_state_results.S`](vector_state_results.S) | `misa.V`, vector CSRs, `mstatus.VS`, `vsetivli`, `vsetvl`, `vcpop.m`, `vfirst.m`, `vfmv.f.s`, and selected trap outcomes |
+| [`vector_state_results.S`](vector_state_results.S) | `misa.V`, `misa.Y`, tag preservation on a trap and clearing on integer writeback, vector CSRs, `mstatus.VS`, `vsetivli`, `vsetvl`, `vcpop.m`, `vfirst.m`, `vfmv.f.s`, and selected trap outcomes |
 | [`vector_fractional_lmul.S`](vector_fractional_lmul.S) | `vl`/`vtype` and arithmetic at `e8/mf8`, `e16/mf4`, and `e32/mf2`, widening, `tu`/`ta`/`ma` readouts, and illegal `e64/mf2` and `e32/mf8` `vill` recovery |
 | [`vector_fp_results_flags.S`](vector_fp_results_flags.S) | Single- and double-precision vector add, multiply, and divide results, canonical NaN, all five `fflags`, and masked sNaN flag suppression |
 | [`vector_fli_h.S`](vector_fli_h.S) | All 32 Zfa `fli.h` encodings with `mstatus.VS = Off`, NaN-boxing, `frm` independence, `mstatus.FS` dirtying, and nonzero `funct3` / `FS = Off` traps |

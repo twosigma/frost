@@ -240,7 +240,7 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         [
             "state",
             "vector_state_results",
-            "order=52 insn=0x42182557 rd=x10",
+            "order=62 insn=0x42182557 rd=x10",
             "0x3 != 0x2",
         ],
         [

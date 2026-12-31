@@ -32,6 +32,7 @@ repository root:
     ./scripts/frost.py run python3 tests/test_testrig.py --mmu 100
     ./scripts/frost.py run python3 tests/test_testrig.py --cmo 100
     ./scripts/frost.py run python3 tests/test_testrig.py --fp-ext 60 --test-length 250
+    ./scripts/frost.py run python3 tests/test_testrig.py --capabilities 20 --seed 42
     ./scripts/frost.py run python3 tests/test_testrig.py --zcb 50
     ./scripts/frost.py run python3 tests/test_testrig.py --wfi
     ./scripts/frost.py run python3 tests/test_testrig.py --misaligned
@@ -87,6 +88,7 @@ if str(VERIF_DIR) not in sys.path:
     sys.path.insert(0, str(VERIF_DIR))
 atomics = importlib.import_module("testrig.atomics")
 cmo = importlib.import_module("testrig.cmo")
+capabilities = importlib.import_module("testrig.capabilities")
 crypto = importlib.import_module("testrig.crypto")
 mmu = importlib.import_module("testrig.mmu")
 rvfi_dii = importlib.import_module("testrig.rvfi_dii")
@@ -662,6 +664,18 @@ def prepare_inputs(
             flush=True,
         )
         command += ["-d", str(trace_dir)]
+    elif arguments.capabilities:
+        seed = (
+            arguments.seed if arguments.seed is not None else random.randrange(1 << 32)
+        )
+        trace_dir = work_dir / "capabilities"
+        shutil.rmtree(trace_dir, ignore_errors=True)
+        capabilities.write_tests(trace_dir, arguments.capabilities, seed)
+        print(
+            f"Wrote {arguments.capabilities} RV64Y register tests from seed {seed}",
+            flush=True,
+        )
+        command += ["-d", str(trace_dir)]
     elif arguments.crypto:
         seed = (
             arguments.seed if arguments.seed is not None else random.randrange(1 << 32)
@@ -823,6 +837,7 @@ def prepare_inputs(
                 count
                 for count in (
                     arguments.atomics,
+                    arguments.capabilities,
                     arguments.crypto,
                     arguments.zcb,
                     arguments.fp_ext,
@@ -1350,6 +1365,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "(verif/testrig/sscofpmf/controls.S); --trace overrides the trace path",
     )
     parser.add_argument(
+        "--capabilities",
+        type=positive_count,
+        help="replay this many RV64Y capability register traces in Integer Pointer Mode",
+    )
+    parser.add_argument(
         "--crypto",
         type=positive_count,
         help="replay this many scalar cryptography tests from verif/testrig/crypto.py",
@@ -1443,7 +1463,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--seed",
         type=int,
         help=(
-            "seed for --atomics, --crypto, --zcb, --fp-ext, --mmu, --cmo, --svinval, "
+            "seed for --atomics, --capabilities, --crypto, --zcb, --fp-ext, --mmu, --cmo, --svinval, "
             "--vector or --vector-segments (default: random, or fixed seed for "
             "--vector-segments)"
         ),
@@ -1503,6 +1523,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             arguments.page_transition_controls,
             arguments.sscofpmf,
             arguments.atomics,
+            arguments.capabilities,
             arguments.crypto,
             arguments.zcb,
             arguments.fp_ext,
@@ -1519,7 +1540,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         parser.error(
             "--trace, --trace-dir, --wfi, --misaligned, --page-transitions, "
-            "--page-transition-controls, --sscofpmf, --atomics, --crypto, --zcb, "
+            "--page-transition-controls, --sscofpmf, --atomics, --capabilities, --crypto, --zcb, "
             "--fp-ext, --svinval, --mmu, --cmo, --vector, --vector-segments and "
             "--vector-ext are mutually exclusive (except --sscofpmf --trace)"
         )
