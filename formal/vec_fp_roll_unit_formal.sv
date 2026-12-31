@@ -139,6 +139,23 @@ module vec_fp_roll_unit_formal #(
       if ($past(!rst && pop && u.viq_csr_q[u.head_q][1])) assert (pending[1]);
     end
   end
+
+  // Only two commits can reach the queue between resets. A widening
+  // accumulate cannot share the ports with a packed dot. Prove this for
+  // each populated slot, including a push concurrent with the first pop.
+  if (LOCAL_CHECK) begin : g_queue
+    always @(posedge clk) begin
+      if (past) begin
+        p_push_time : assert (!u.push || t == 4 || t == 5);
+        p_push_kind : assert (!u.push || u.push_pair == '0);
+        p_tail : assert (u.tail_q <= (t <= 4 ? 0 : t == 5 ? 1 : 2));
+        p_fill : assert (u.head_q <= u.tail_q && u.count_q == 4'(u.tail_q - u.head_q));
+        p_slot0 : assert (u.tail_q < 1 || u.gen_pair.viq_pair_q[0] == '0);
+        p_slot1 : assert (u.tail_q < 2 || u.gen_pair.viq_pair_q[1] == '0);
+      end
+    end
+  end
+
   if (!LOCAL_CHECK) begin : g_trace
     logic [1:0] pops, completions;
     logic [6:0] beats;

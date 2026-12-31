@@ -228,7 +228,7 @@ def test_v512_proof_width(target: str, tmp_path: Path) -> None:
             before, after = source.task(task), replay.task(task)
             assert int(after.options["depth"]) >= int(before.options["depth"])
             assert after.options["mode"] == before.options["mode"]
-            word_bmc = after.options["mode"] == "bmc" and target != "vec_fp_roll_csr"
+            word_bmc = after.options["mode"] == "bmc"
             word_cover = after.options["mode"] == "cover" and target in (
                 "vec_fp_roll",
                 "vec_fp_roll_lanes4",

@@ -55,8 +55,7 @@ TARGETS: dict[str, dict[str, int]] = {
 }
 
 # Use the word-level model directly for the long reset-to-drain walks.
-# The CSR source uses ABC and the sum source uses BTORMC --checkall.
-# Preserve those engines along with the induction engines
+# Keep BTORMC --checkall for sums, and preserve the induction engines
 # and symbolic resets in the local safety proofs.
 BTOR_WALKS = frozenset(
     {

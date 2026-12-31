@@ -208,16 +208,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("stimecmp_irq_window", "prove"): 60,
     ("stimecmp_irq_window", "cover"): 60,
     ("vec_fp_roll_csr", "prove"): 3600,
-    ("vec_fp_roll_csr", "bmc"): 3600,
     ("vec_fp_roll_csr", "cover"): 3600,
     ("vec_fp_roll_csr", "original_prove"): 3600,
-    ("vec_fp_roll_csr", "original_bmc"): 3600,
     ("vec_fp_roll_csr", "original_cover"): 3600,
     ("vec_fp_roll_csr", "lanes2_prove"): 3600,
-    ("vec_fp_roll_csr", "lanes2_bmc"): 3600,
     ("vec_fp_roll_csr", "lanes2_cover"): 3600,
     ("vec_fp_roll_csr", "lanes2_original_prove"): 3600,
-    ("vec_fp_roll_csr", "lanes2_original_bmc"): 3600,
     ("vec_fp_roll_csr", "lanes2_original_cover"): 3600,
     ("vec_fp_roll_lanes", "prove"): 600,
     ("vec_fp_roll_lanes", "bmc"): 600,
@@ -4367,15 +4363,11 @@ FORMAL_TARGETS = [
         "Vector and BF16 matrix flag ownership, CPU completion and CSR observation ordering",
         tasks=("prove", "lanes2_prove"),
         local_tasks=(
-            "lanes2_bmc",
             "lanes2_cover",
             "lanes2_original_prove",
-            "lanes2_original_bmc",
             "lanes2_original_cover",
-            "bmc",
             "cover",
             "original_prove",
-            "original_bmc",
             "original_cover",
         ),
     ),
@@ -20014,6 +20006,34 @@ def test_vector_fp_lane_variants(name: str) -> None:
             ]
             goal[2] = "8"
         assert commands == two.commands(directory)
+
+
+def test_vector_fp_queue_inductions() -> None:
+    """Keep both readers under induction, with no restriction on the unit inputs."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    for target, depth, assertions, assumptions in (
+        ("vec_fp_roll_unit", "2", 13, 0),
+        ("vec_fp_roll_csr", "16", 16, 3),
+    ):
+        source = sby_config.source(directory / f"{target}.sby")
+        for prefix in ("", "original_", "lanes2_", "lanes2_original_"):
+            task = source.task(prefix + "prove")
+            assert task.options["mode"] == "prove"
+            assert task.options["depth"] == depth
+            commands = task.commands(directory)
+            for kind, count in (("assert", assertions), ("assume", assumptions)):
+                assert [
+                    "select",
+                    "-assert-count",
+                    str(count),
+                    "t:$check",
+                    f"r:FLAVOR={kind}",
+                    "%i",
+                ] in commands
+            if target == "vec_fp_roll_unit":
+                assert not any(
+                    cmd[0] in {"connect", "cutpoint", "chformal"} for cmd in commands
+                )
 
 
 def test_vec_fp_cut_reaches_drain(tmp_path: Path) -> None:
