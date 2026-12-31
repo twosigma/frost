@@ -2,6 +2,18 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v128_aes_cover]": {
     "seconds": 2129.813,
     "source": "local-vector-bypass-families",
-    "memory_peak_bytes": 6015889408
+    "memory_peak_bytes": 6015889408,
+    "observations": [
+      {
+        "kind": "timeout_lower_bound",
+        "seconds": 5164.26,
+        "source": "local-vector-bypass-interrupted"
+      },
+      {
+        "kind": "timeout_lower_bound",
+        "seconds": 5165.38,
+        "source": "local-vector-bypass-interrupted"
+      }
+    ]
   }
 }

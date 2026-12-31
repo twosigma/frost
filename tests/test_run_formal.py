@@ -159,7 +159,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_crypto_bypass", "v256_bmc"): 3120,
     ("vec_crypto_bypass", "v512_bmc"): 6240,
     ("vec_crypto_bypass", "v128_cover"): 4020,
-    ("vec_crypto_bypass", "v128_aes_cover"): 5160,
+    ("vec_crypto_bypass", "v128_aes_cover"): 12540,
     ("vec_crypto_bypass", "v256_cover"): 4500,
     ("vec_crypto_bypass", "v256_aes_cover"): 780,
     ("vec_crypto_bypass", "v256_key_cover"): 3900,
@@ -35117,7 +35117,10 @@ def test_vector_memory_measured_allowances() -> None:
         assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
     readers = {key: cfg for key, cfg in readers.items() if key in registered}
     measured = {
-        (row["target"], row["task"]): row["seconds"] for row in measurements["tasks"]
+        (row["target"], row["task"]): max(
+            row["seconds"], row.get("timeout_lower_bound_seconds", 0)
+        )
+        for row in measurements["tasks"]
     }
     assert len(measured) == len(measurements["tasks"])
     assert measured.keys() == readers.keys()

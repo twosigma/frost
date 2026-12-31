@@ -1,0 +1,5 @@
+{
+  "local-vector-bypass-interrupted": {
+    "description": "Two 100-frame VLEN 128 bypass covers exhausted the 5,160 second SBY ceiling. The larger pytest wall time of 5,164.26 and 5,165.38 seconds is a lower bound for planning. Retain the previous completed run\u2019s memory measurement."
+  }
+}

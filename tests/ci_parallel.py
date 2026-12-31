@@ -124,15 +124,15 @@ def _collect_pytest_nodes(
 
 
 def _formal_duration_estimates() -> dict[str, float]:
-    """Load recorded per-node formal durations for longest-first ordering."""
+    """Load planned per-node formal durations for longest-first ordering."""
     if str(TESTS) not in sys.path:
         sys.path.insert(0, str(TESTS))
     try:
-        from ci_formal import load_formal_budgets
+        from ci_formal import load_formal_budgets, planned_task_seconds
 
         fixture = load_formal_budgets()
         return {
-            node: float(record["seconds"])
+            node: float(planned_task_seconds(record))
             for node, record in fixture.get("measurements", {}).items()
             if isinstance(record.get("seconds"), (int, float))
         }

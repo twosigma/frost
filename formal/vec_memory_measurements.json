@@ -1161,7 +1161,8 @@
       "task": "v128_aes_cover",
       "seconds": 2129.813,
       "source": "local-vector-bypass-families",
-      "memory_peak_bytes": 6015889408
+      "memory_peak_bytes": 6015889408,
+      "timeout_lower_bound_seconds": 5165.38
     },
     {
       "target": "vec_crypto_bypass",

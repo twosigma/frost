@@ -138,7 +138,7 @@ def formal_tasks_by_shard() -> dict[str, FormalTasks]:
             ):
                 continue
             peak = ci_formal.recorded_memory_peak_bytes(record)
-            serial = Decimal(str(record["seconds"]))
+            serial = ci_formal.planned_task_seconds(record)
             parallel = serial
             if (
                 peak is not None
@@ -317,6 +317,7 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
                     break
                 assert index is not None
                 serial, slowed, peak, node = tasks[pending.pop(index)]
+                assert estimates[node] == float(serial), (name, node)
                 assert peak is not None and peaks[node] == peak, (name, node)
                 # With nothing left that fits beside it, a task runs alone.
                 alone = not running and all(

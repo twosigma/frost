@@ -43,6 +43,21 @@ PARALLEL_CONTENTION_FACTOR: dict[int, Decimal] = {
 FORMAL_BUDGET_DIR = Path(__file__).with_name("fixtures") / "ci_formal_budgets"
 
 
+def planned_task_seconds(record: dict[str, Any]) -> Decimal:
+    """Keep the completed measurement and reserve at least the time already spent."""
+    seconds = Decimal(str(record["seconds"]))
+    for observation in record.get("observations", []):
+        if observation.get("kind") != "timeout_lower_bound" or observation.get(
+            "superseded"
+        ):
+            continue
+        bound = observation.get("seconds")
+        if type(bound) not in (int, float) or not math.isfinite(bound) or bound <= 0:
+            raise ValueError(f"Invalid timeout lower bound: {bound!r}")
+        seconds = max(seconds, Decimal(str(bound)))
+    return seconds
+
+
 def _valid_peak_bytes(value: Any) -> int | None:
     """Return a positive integer byte count or None when invalid."""
     if type(value) is bool or not isinstance(value, (int, float)):
@@ -312,7 +327,8 @@ def check_formal_shard_budgets(
     """Require complete plans, usable task margins and strict job headroom.
 
     Convention ``allowances`` sums runner limits, including preprocessing and
-    mutation subprocesses. Convention ``measured`` sums recorded task costs.
+    mutation subprocesses. Convention ``measured`` sums task costs including
+    retained timeout lower bounds.
     Both reserve 600 seconds and stay strictly below 80% of the job timeout.
     Every selected task needs a recorded measurement under either convention,
     with a 2.2x margin in both the runner and any inner SBY timeout.
@@ -362,7 +378,7 @@ def check_formal_shard_budgets(
         ):
             errors.append(f"{node}: invalid measurement or missing source")
             continue
-        raw_s = Decimal(str(seconds))
+        raw_s = planned_task_seconds(record)
         measured_s[node] = raw_s
         assigned_workers = node_workers.get(node, 1)
         peak = memory_peaks[node]
@@ -381,7 +397,7 @@ def check_formal_shard_budgets(
         if node in limits and 5 * limits[node].effective_s < 11 * parallel_s:
             errors.append(
                 f"{node}: {limits[node].effective_s}s limit is below 2.2 x "
-                f"{parallel_s}s (measured {seconds}s, workers {assigned_workers})"
+                f"{parallel_s}s (planned {raw_s}s, workers {assigned_workers})"
             )
         if record.get("kind") == "timeout_lower_bound":
             errors.append(f"{node}: timed-out measurement needs a completed proof")

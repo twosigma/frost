@@ -7894,7 +7894,13 @@ job with it. Add a run only if the proof still has the engines, options and
 script that it ran with. Added source files do not matter.
 An observation measured before an optimization that made the task much faster
 may carry a `superseded` reason; it stays in the history but no longer sets
-`seconds`, which is the largest measurement that is not superseded.
+`seconds`, which is the largest completed measurement that is not superseded.
+Keep interrupted runs in `observations` with `kind` set to
+`timeout_lower_bound`. Each task still needs a completed measurement.
+The task allowance, the job plan and the workers' longest-first ordering
+use the greater of the completed time and any retained timeout lower
+bound before applying the worker factor. Mark an obsolete bound
+`superseded` with the reason when an optimization removes that cost.
 `ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
 and `job_measurements` dictionaries used by the policy checks and rejects
 duplicate record keys across files. No shared index or merge driver is needed.
