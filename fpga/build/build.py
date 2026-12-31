@@ -5076,8 +5076,11 @@ Examples:
             if last_report_prefix
             else None,
         )
-        if all_util:
-            update_readme_utilization(script_dir, all_util)
+        if all_util and not update_readme_utilization(script_dir, all_util):
+            print(
+                "Error: Could not update the FPGA utilization table.", file=sys.stderr
+            )
+            sys.exit(1)
     else:
         print(
             "\nfpga/README.md utilization table not updated: it tracks only full-rate "

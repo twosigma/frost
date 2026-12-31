@@ -1137,9 +1137,11 @@ just-completed stage to the summary script. When run directly,
 stage recorded in `completed_reports.json`. This includes optimization after
 routing and the second route even when the result stays at that stage.
 In both cases, the configuration, checkpoint and report hashes must match
-the record. The standalone script exits successfully if there are no reports
-or record. It exits with an error if it finds reports or a record but cannot
-verify a reference build.
+the record. With verified reports, both commands require ordered utilization
+markers in this guide. A failed table refresh makes the build command exit
+with an error after writing its build outputs. The standalone script exits
+successfully if there are no reports or record. It exits with an error if it
+finds reports or a record but cannot verify a reference build.
 
 To route a finished phys_opt sweep while the original build keeps going, fork
 it into a new build directory:
