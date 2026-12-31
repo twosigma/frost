@@ -99,19 +99,22 @@ module nic_byte_pack #(
   // stays high until that beat is placed.
   logic accepting_q;
   logic [1:0] beat_count_q;
-  logic beat_rd_q, beat_wr_q;
-  logic [63:0] beat_data_q[2];
-  logic [3:0] beat_bytes_q[2];
-  logic [7:0] beat_keep_q[2];
-  logic beat_last_q[2];
-  logic [63:0] beat_data;
-  logic [3:0] beat_bytes;
-  logic [7:0] beat_keep;
-  logic beat_last, beat_push, beat_fire;
-  assign beat_data = beat_data_q[beat_rd_q];
-  assign beat_bytes = beat_bytes_q[beat_rd_q];
-  assign beat_keep = beat_keep_q[beat_rd_q];
-  assign beat_last = beat_last_q[beat_rd_q];
+  // Keep the older beat at a fixed register so byte rotation and window
+  // placement do not also have to select between the two queue entries.
+  typedef struct packed {
+    logic [63:0] data;
+    logic [3:0] bytes;
+    logic [7:0] keep;
+    logic last;
+  } beat_t;
+  beat_t incoming, head_q, spare_q;
+  logic beat_push, beat_fire;
+  always_comb begin
+    incoming.data  = i_beat_data;
+    incoming.bytes = i_beat_bytes;
+    incoming.last  = i_beat_last;
+    for (int j = 0; j < 8; j++) incoming.keep[j] = (j < int'(i_beat_bytes));
+  end
   assign o_beat_ready = accepting_q && !beat_count_q[1];
   assign beat_push = i_beat_valid && o_beat_ready;
 
@@ -119,32 +122,24 @@ module nic_byte_pack #(
     if (i_rst || i_flush || i_start) begin
       accepting_q  <= !i_rst && !i_flush && i_start;
       beat_count_q <= '0;
-      beat_rd_q    <= 1'b0;
-      beat_wr_q    <= 1'b0;
     end else begin
       beat_count_q <= beat_count_q + 2'(beat_push) - 2'(beat_fire);
-      if (beat_push) begin
-        beat_wr_q <= !beat_wr_q;
-        if (i_beat_last) accepting_q <= 1'b0;
-      end
-      if (beat_fire) beat_rd_q <= !beat_rd_q;
+      if (beat_push && i_beat_last) accepting_q <= 1'b0;
     end
   end
 
+  // A full queue cannot push. With one beat, a simultaneous pop and push
+  // replaces the head directly. The count qualifies both data registers.
   always_ff @(posedge i_clk) begin
-    if (beat_push) begin
-      beat_data_q[beat_wr_q]  <= i_beat_data;
-      beat_bytes_q[beat_wr_q] <= i_beat_bytes;
-      beat_last_q[beat_wr_q]  <= i_beat_last;
-      for (int j = 0; j < 8; j++) beat_keep_q[beat_wr_q][j] <= (j < int'(i_beat_bytes));
-    end
+    if (beat_fire || beat_count_q == 0) head_q <= beat_count_q[1] ? spare_q : incoming;
+    if (!beat_count_q[1]) spare_q <= incoming;
   end
 
   // ---- beat rotation and placement -------------------------------------------------
   // Rotate the 8 beat bytes cyclically by rot_q. Lanes below rot_q wrap into
   // chunk pos/8 + 1; the rest stay in chunk pos/8.
   logic [7:0] byte_keep;
-  assign byte_keep = beat_keep & room_mask_q;
+  assign byte_keep = head_q.keep & room_mask_q;
   logic [3:0] bytes_kept_now;  // bytes of this beat that fit under the limit
   always_comb begin
     bytes_kept_now = '0;
@@ -159,7 +154,7 @@ module nic_byte_pack #(
     for (int lane = 0; lane < 8; lane++) begin
       logic [2:0] src;
       src = 3'(lane) - rot_q;
-      rot8[lane]    = beat_data[src*8+:8];
+      rot8[lane]    = head_q.data[src*8+:8];
       rot8_en[lane] = byte_keep[src];
     end
   end
@@ -195,15 +190,15 @@ module nic_byte_pack #(
   // line can be issued this cycle if the beat completes it.
   logic lower_complete_after;  // the lower line is complete once this beat is placed
   logic [OffsetBits:0] pos_after, pos_wrap;
-  assign pos_after = pos_q + (OffsetBits + 1)'(beat_bytes);
+  assign pos_after = pos_q + (OffsetBits + 1)'(head_q.bytes);
   assign pos_wrap = pos_after - (OffsetBits + 1)'(LINE_BYTES);
-  assign lower_complete_after = (pos_after >= (OffsetBits + 1)'(LINE_BYTES)) || beat_last;
+  assign lower_complete_after = (pos_after >= (OffsetBits + 1)'(LINE_BYTES)) || head_q.last;
   // Skip completed lines with no strobes. A beat adds a lower-line byte
   // exactly when it is nonempty, below LIMIT, and its first byte lands below
   // LINE_BYTES. That position is chunk_base + rot_q, so pos_q's top bit
   // suffices to choose the half.
   logic beat_adds_lower;
-  assign beat_adds_lower = !pos_q[OffsetBits] && beat_keep[0] && room_mask_q[0];
+  assign beat_adds_lower = !pos_q[OffsetBits] && head_q.keep[0] && room_mask_q[0];
   logic lower_issue;
   assign lower_issue = lower_complete_after && (lower_any_q || beat_adds_lower);
 `ifndef SYNTHESIS
@@ -263,7 +258,7 @@ module nic_byte_pack #(
           lower_any_q <= upper_any_after;
           pos_q       <= pos_wrap;
           chunk_eq_q  <= NumChunks'(1) << pos_wrap[OffsetBits:3];
-          if (beat_last) begin
+          if (head_q.last) begin
             // The upper half may still hold bytes: flush it next.
             active_q   <= 1'b0;
             flushing_q <= upper_any_after;

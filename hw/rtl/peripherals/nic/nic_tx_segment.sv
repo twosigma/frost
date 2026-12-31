@@ -20,7 +20,7 @@
  * segmentation-capable device.
  *
  * Structure, every step a short registered stage:
- *   capture   the header beats are stored in a byte array; the IPv4 header sum without
+ *   capture   the header beats are stored in eight byte banks; the IPv4 header sum without
  *             its length, identification and checksum words accumulates as they pass.
  *   init      the identification, sequence number, flags and TCP checksum are read back.
  *   prepare   per segment: the payload length (the lesser of MSS and what is left), the
@@ -198,25 +198,9 @@ module nic_tx_segment (
   assign o_out_csum = pass_mode ? h_cfg_csum : {7'd8, l4off_q[7:1], 1'b1};
 
   // ---- the header store ----------------------------------------------------------
-  logic [7:0] hb_q[HbBytes];
-  logic [4:0] cap_idx_q;
-  logic [4:0] hb_rd_q;  // header beat being emitted
-  logic [63:0] hdr_beat_q;  // that beat, registered
-
-  function automatic logic [63:0] hb_beat(input logic [4:0] idx);
-    logic [63:0] v;
-    v = '0;
-    for (int b = 0; b < HbBeats; b++)
-    if (idx == 5'(b)) for (int j = 0; j < 8; j++) v[8*j+:8] = hb_q[8*b+j];
-    return v;
-  endfunction
-
-  function automatic logic [7:0] hb_byte(input logic [7:0] off);
-    logic [7:0] v;
-    v = '0;
-    for (int b = 0; b < HbBytes; b++) if (off == 8'(b)) v = hb_q[b];
-    return v;
-  endfunction
+  logic [  4:0] cap_idx_q;
+  logic [  4:0] hb_rd_q;  // header beat being emitted
+  logic [ 63:0] hdr_beat_q;  // that beat, registered
 
   // ---- the payload accumulator ---------------------------------------------------
   logic [127:0] acc_q;
@@ -376,90 +360,68 @@ module nic_tx_segment (
   logic [7:0] flag_mask;
   assign flag_mask = 8'hFF & (prep_last_q ? 8'hFF : 8'hF6) & (prep_first_q ? 8'hFF : 8'h7F);
 
-  // The jth byte written into the stored header: offset, value, enable.
-  logic [4:0] pw_j;
-  logic [7:0] pw_off, pw_val;
-  logic pw_en;
-  assign pw_j = pp_step_q - 5'd5;
-  always_comb begin
-    pw_en  = 1'b0;
-    pw_off = '0;
-    pw_val = '0;
-    case (pw_j)
-      5'd0: begin
-        pw_en  = 1'b1;
-        pw_off = l3_q + (ip6_q ? 8'd4 : 8'd2);
-        pw_val = tot_len_q[15:8];
-      end
-      5'd1: begin
-        pw_en  = 1'b1;
-        pw_off = l3_q + (ip6_q ? 8'd5 : 8'd3);
-        pw_val = tot_len_q[7:0];
-      end
-      5'd2: begin
-        pw_en  = !ip6_q;
-        pw_off = l3_q + 8'd4;
-        pw_val = id_q[15:8];
-      end
-      5'd3: begin
-        pw_en  = !ip6_q;
-        pw_off = l3_q + 8'd5;
-        pw_val = id_q[7:0];
-      end
-      5'd4: begin
-        pw_en  = !ip6_q;
-        pw_off = l3_q + 8'd10;
-        pw_val = ipck_q[15:8];
-      end
-      5'd5: begin
-        pw_en  = !ip6_q;
-        pw_off = l3_q + 8'd11;
-        pw_val = ipck_q[7:0];
-      end
-      5'd6: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd4;
-        pw_val = seq_q[31:24];
-      end
-      5'd7: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd5;
-        pw_val = seq_q[23:16];
-      end
-      5'd8: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd6;
-        pw_val = seq_q[15:8];
-      end
-      5'd9: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd7;
-        pw_val = seq_q[7:0];
-      end
-      5'd10: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd13;
-        pw_val = flags_q;
-      end
-      5'd11: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd16;
-        pw_val = tck_q[15:8];
-      end
-      5'd12: begin
-        pw_en  = 1'b1;
-        pw_off = l4off_q + 8'd17;
-        pw_val = tck_q[7:0];
-      end
-      default: ;
+  // Prepare each patch one step before writing it. The lengths, ID, sequence
+  // and flags are ready after step 1, the TCP seed after 3 and IP checksum
+  // after 5. The byte bank enables use a registered address.
+  logic [7:0] pw_off_q, pw_val_q;
+  logic pw_en_q, pw_now;
+  always_ff @(posedge i_clk) begin
+    case (pp_step_q)
+      5'd4: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l3_q + (ip6_q ? 8'd4 : 8'd2), tot_len_q[15:8]};
+      5'd5: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l3_q + (ip6_q ? 8'd5 : 8'd3), tot_len_q[7:0]};
+      5'd6: {pw_en_q, pw_off_q, pw_val_q} <= {!ip6_q, l3_q + 8'd4, id_q[15:8]};
+      5'd7: {pw_en_q, pw_off_q, pw_val_q} <= {!ip6_q, l3_q + 8'd5, id_q[7:0]};
+      5'd8: {pw_en_q, pw_off_q, pw_val_q} <= {!ip6_q, l3_q + 8'd10, ipck_q[15:8]};
+      5'd9: {pw_en_q, pw_off_q, pw_val_q} <= {!ip6_q, l3_q + 8'd11, ipck_q[7:0]};
+      5'd10: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd4, seq_q[31:24]};
+      5'd11: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd5, seq_q[23:16]};
+      5'd12: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd6, seq_q[15:8]};
+      5'd13: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd7, seq_q[7:0]};
+      5'd14: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd13, flags_q};
+      5'd15: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd16, tck_q[15:8]};
+      5'd16: {pw_en_q, pw_off_q, pw_val_q} <= {1'b1, l4off_q + 8'd17, tck_q[7:0]};
+      default: {pw_en_q, pw_off_q, pw_val_q} <= '0;
     endcase
   end
-  logic pw_now;
-  assign pw_now = (pp_step_q >= 5'd5) && (pp_step_q <= PpLast) && pw_en;
+  // A restart or a flush discards any speculative patch.
+  assign pw_now = (pp_step_q >= 5'd5) && (pp_step_q <= PpLast) && pw_en_q;
+
+  // Read the original field bytes during initialization, then the
+  // next beat during transmission. An out-of-range read returns zero.
+  logic [4:0] header_read, header_write;
+  logic [63:0] header_data;
+  logic [7:0] untagged_ip_q, vlan_ip_q;
+  assign header_read  = state_q == S_INIT ? rd_off_q[7:3] : em_q == EM_WAIT ? 5'd0 : hb_rd_q + 5'd1;
+
+  // Capture writes all eight bytes. A patch writes one byte on its
+  // scheduled step. Each bank has one write and one asynchronous read.
+  assign header_write = state_q == S_CAP ? cap_idx_q : pw_off_q[7:3];
+  for (genvar lane = 0; lane < 8; lane++) begin : gen_header
+    (* ram_style = "distributed" *) logic [7:0] bytes_q[HbBeats];
+    wire patch = state_q == S_RUN && pw_now && pw_off_q[2:0] == 3'(lane);
+    wire write_byte = (cap_fire || patch) && header_write < 5'(HbBeats);
+    wire [7:0] value = state_q == S_CAP ? h_data[8*lane+:8] : pw_val_q;
+    always_ff @(posedge i_clk) begin
+      if (write_byte) bytes_q[header_write] <= value;
+    end
+    // Keep the two possible version/IHL bytes beside the format check.
+    // Its decision on the last capture must not wait for a header read.
+    if (lane == 6) begin : gen_untagged
+      always_ff @(posedge i_clk) begin
+        if (write_byte && header_write == 1) untagged_ip_q <= value;
+      end
+    end
+    if (lane == 2) begin : gen_vlan
+      always_ff @(posedge i_clk) begin
+        if (write_byte && header_write == 2) vlan_ip_q <= value;
+      end
+    end
+    assign header_data[8*lane+:8] = header_read < 5'(HbBeats) ? bytes_q[header_read] : 8'd0;
+  end
 
   // ---- the read-back of the originals -------------------------------------------
   logic [7:0] rd_byte;
-  assign rd_byte = hb_byte(rd_off_q);
+  assign rd_byte = header_data[8*rd_off_q[2:0]+:8];
   function automatic logic [7:0] init_off(input logic [3:0] step, input logic [7:0] l3,
                                           input logic [7:0] l4);
     case (step)
@@ -507,7 +469,7 @@ module nic_tx_segment (
       ((in_last && !cap_final) || (in_last && cap_final && (in_bytes < hl_in_last)));
   // Both possible version/IHL bytes are already stored by the final header beat.
   // cfg_bad enforces the minimum IPv4 length. IHL gives the exact length in words.
-  assign ipv4_first = (l3_q == 8'd18) ? hb_q[18] : hb_q[14];
+  assign ipv4_first = (l3_q == 8'd18) ? vlan_ip_q : untagged_ip_q;
   assign ipv4_bad = !ip6_q && ((ipv4_first[7:4] != 4'd4) ||
       (l4off_q != l3_q + {2'b00, ipv4_first[3:0], 2'b00}));
   assign end_now = (state_q == S_RUN) && (em_q == EM_END) && (in_done_q || (run_fire && in_last));
@@ -661,8 +623,6 @@ module nic_tx_segment (
       S_CAP: begin
         if (cap_vld_q) s0_q <= s0_q + 21'(cap_sum);
         if (cap_fire) begin
-          for (int j = 0; j < 8; j++)
-          for (int b = 0; b < HbBeats; b++) if (cap_idx_q == 5'(b)) hb_q[8*b+j] <= h_data[8*j+:8];
           for (int w = 0; w < 4; w++)
           cap_w_q[w] <= cap_keep[w] ? {h_data[16*w+:8], h_data[16*w+8+:8]} : 16'd0;
           if (cap_final) begin
@@ -721,9 +681,6 @@ module nic_tx_segment (
           5'd5: ipck_q <= ~ip_f2_q;
           default: ;
         endcase
-        if (pw_now) begin
-          for (int b = 0; b < HbBytes; b++) if (pw_off == 8'(b)) hb_q[b] <= pw_val;
-        end
         if (pp_step_q == PpLast) begin
           sent_q <= sent_q + 16'(prep_plen_q);
           kk_q   <= kk_q + 16'd1;
@@ -736,13 +693,13 @@ module nic_tx_segment (
               cur_plen_q <= prep_plen_q;
               cur_last_q <= prep_last_q;
               hb_rd_q    <= '0;
-              hdr_beat_q <= hb_beat(5'd0);
+              hdr_beat_q <= header_data;
             end
           end
           EM_HDR: begin
             if (hdr_fire) begin
               hb_rd_q    <= hb_rd_q + 5'd1;
-              hdr_beat_q <= hb_beat(hb_rd_q + 5'd1);
+              hdr_beat_q <= header_data;
               if (hdr_final) begin
                 seg_rem_q    <= cur_plen_q;
                 seg_n_q      <= min8_14(cur_plen_q);

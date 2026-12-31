@@ -1651,6 +1651,67 @@ def test_completion_dispatch_storage() -> None:
 
 
 @pytest.mark.synthesis
+def test_nic_byte_buffer_paths() -> None:
+    """Keep the header offset, FIFO select and request checks off wide loads."""
+    nic = "hw/rtl/peripherals/nic"
+    _evaluate_module(
+        "read_verilog",
+        "nic_tx_segment",
+        [f"{nic}/nic_tx_segment.sv"],
+        {},
+        [],
+        [
+            "memory_collect",
+            "select -assert-count 8 nic_tx_segment/t:$mem_v2 a:ram_style=distributed %i "
+            "r:WIDTH=8 %i r:SIZE=20 %i r:RD_PORTS=1 %i r:WR_PORTS=1 %i",
+        ],
+    )
+    for module, dest, expected, excluded in (
+        ("nic_byte_pack", "win_data_q*", "head_q", "spare_q"),
+        ("nic_dma_front", "rq_wdata_q", "rq_valid_q", "i_req_valid"),
+    ):
+        _evaluate_module(
+            "read_verilog",
+            module,
+            [f"{nic}/{module}.sv"],
+            {},
+            [],
+            [
+                "memory_map",
+                f"select -set storage {module}/w:{dest} %ci1 t:$dff %i",
+                "select -assert-any @storage",
+                "select -set inputs @storage %ci1 %cie*",
+                f"select -assert-any @inputs {module}/w:{expected} %i",
+                f"select -assert-none @inputs {module}/w:{excluded} %i",
+            ],
+        )
+
+
+@pytest.mark.synthesis
+def test_local_response_inputs() -> None:
+    """Keep address and device handshakes off the return data register."""
+    _evaluate_module(
+        "read_verilog",
+        "soc_top",
+        [
+            "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+            "hw/rtl/soc_top/bram_window_tags.sv",
+            "hw/rtl/soc_top/soc_top.sv",
+        ],
+        {"L2_LINE_BYTES": 32},
+        [],
+        [
+            "select -set response soc_top/w:local_resp_data %ci1 t:$dff %i",
+            "select -assert-any @response",
+            "select -set inputs @response %ci1 %cie*",
+            "select -assert-any @inputs soc_top/w:local_read_instruction_q %i",
+            "select -assert-none @inputs soc_top/w:local_fire soc_top/w:reg_axil_done "
+            "soc_top/w:alias_done %u %u %i",
+        ],
+    )
+
+
+@pytest.mark.synthesis
 def test_cache_flash_valid_storage() -> None:
     """Keep one write and two reads for all 2,048 instruction-cache valid bits."""
     lib = "hw/rtl/lib"

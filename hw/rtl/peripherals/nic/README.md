@@ -350,11 +350,14 @@ the cache; a BASE or SIZE write also zeroes HEAD and TAIL.
 empty ring holds the frame in the FIFO. It applies the filter to the first
 beat: PROMISC, a group address, or the station address. A rejected frame is
 consumed without a descriptor. An accepted frame goes through
-`nic_byte_pack`. The packer rotates each beat by the buffer address modulo eight and writes
-each completed line with at least one strobe set. Bytes beyond the buffer
-length are dropped, and the status carries TRUNC with the full received
-length. A buffer of length 0 or not wholly inside cached DDR consumes the
-frame and completes with DONE|ERR.
+`nic_byte_pack`. The packer's two-beat queue keeps the oldest beat in
+a dedicated register. With one beat queued, a new beat can replace it
+as it leaves. With two queued, the second moves to the head when the
+first leaves. The packer rotates the head beat by the buffer address
+modulo eight. It writes a completed line if at least one strobe is set.
+Bytes beyond the buffer length are dropped, and the status carries TRUNC
+with the full received length. A buffer of length 0 or not wholly inside
+cached DDR consumes the frame and completes with DONE|ERR.
 
 The status write is issued only after every data write of the frame has been
 acknowledged, and each direction has one status write in flight at a time.
@@ -405,7 +408,11 @@ Descriptor and status misses may use any unpinned way. All requests
 probe private caches and can hit in any L2 way.
 
 `nic_dma_front` puts both engines on the one DMA port. It owes one response
-for every request it accepts from an engine.
+for every request it accepts from an engine. Each empty request slot
+samples its engine's fields. Only acceptance makes that sample valid.
+It stays in the slot until issue or withdrawal. Free entries likewise
+sample the selected line and direction. Only an allocated entry can
+block a later request to that line.
 
 - It has eight entries, and the port id is the entry index, so every
   accepted request has a place for its response. Each engine may hold at most
@@ -550,6 +557,14 @@ only on the last segment, CWR only on the first, and the checksum field set to t
 pseudo-header sum plus the segment's TCP length. The software must write that field as
 the pseudo-header sum without the length. The MAC's checksum
 insertion, requested for every segment, then completes the TCP checksum over the segment.
+
+Eight byte banks store the header. Capturing one beat writes all eight
+banks at the same row. A patch uses the byte offset and data prepared
+on the preceding step to write one bank. The initial field reads and
+transmission share the read port in each bank. Two registers hold the byte
+that gives the IPv4 version and header length at each possible offset,
+14 without a VLAN tag and 18 with one.
+
 The stage requires nonzero MSS and declared payload, at most 160 bytes of headers
 and at least 20 bytes of TCP header. The IP header begins at byte 14, or 18 with
 VLAN. For IPv4 the version must be 4 and the L4 offset must match the end of the

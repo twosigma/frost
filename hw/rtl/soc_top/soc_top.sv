@@ -1962,6 +1962,19 @@ module soc_top #(
 `endif
   wire [63:0] local_read_word = local_read_instruction_q ? bram_fetch_instr :
       local_read_device_q ? mmio_read_data_reg : data_memory_read_data;
+  // Admission clears the full response once, including unused upper
+  // lanes. The dword index starts at zero and advances only on a line
+  // read. For a capability the lower dword arrives while the second
+  // access issues, then the upper dword completes the response.
+  wire [1:0] local_read_lane = local_cap ? {1'b0, !cap_second_q} : local_dword_q;
+  always_ff @(posedge i_clk) begin
+    if (local_valid && local_ready) local_resp_data <= '0;
+    else if (!soc_axi_rst && local_state_q == 1 && (cap_second_q ? cap_beat1 : debug_store_done))
+      for (int word_index = 0; word_index < L2_LINE_BYTES / 8; word_index++)
+      if (int'(local_read_lane) == word_index)
+        local_resp_data[word_index*64+:64] <= local_read_word;
+  end
+
   always_ff @(posedge i_clk) begin
     if (soc_axi_rst) begin
       local_state_q <= 0;
@@ -1976,7 +1989,6 @@ module soc_top #(
           local_resp_status <= 2'b00;
         end
         local_dword_q <= 0;
-        local_resp_data <= 0;
         local_write <= local_req_write;
         local_debug_q <= local_req_user[0];
         // With RVY a capability-width request of the BRAM window (soc_axi_slave
@@ -2003,22 +2015,13 @@ module soc_top #(
         local_state_q <= 1;
         local_resp_status <= rst_core ? 2'b00 : local_write ?
             reg_axil_bresp[reg_axil_port_q*2+:2] : reg_axil_rresp[reg_axil_port_q*2+:2];
-      end else if (riscv_pkg::RVY && cap_second_q) begin
-        // RVY: the second dword of a capability-width access. A load's first
-        // dword is on the RAM's output now and its second a cycle later.
-        if (cap_beat1) local_resp_data[63:0] <= local_read_word;
-      end else if (local_state_q == 1 && debug_store_done) begin
+      end else if (local_state_q == 1 && !cap_second_q && debug_store_done) begin
         local_state_q <= fast_bram_q ? 3 : 2;
         if (fast_bram_q) local_resp_valid <= 1'b1;
-        if (riscv_pkg::RVY && local_cap) begin
-          local_resp_data[127:64] <= local_read_word;
-        end else if (local_line) begin
-          local_resp_data[local_dword_q*64+:64] <= local_read_word;
-          if (local_ok && local_dword_q != 2'd3) begin
-            local_dword_q <= local_dword_q + 1'b1;
-            local_state_q <= 1;
-          end
-        end else local_resp_data <= (L2_LINE_BYTES * 8)'(local_read_word);
+        if (local_line && local_ok && local_dword_q != 2'd3) begin
+          local_dword_q <= local_dword_q + 1'b1;
+          local_state_q <= 1;
+        end
       end else if (local_state_q == 2 && debug_store_done &&
                    (FETCH_VALID_FUZZ == 0 || !local_read_instruction_q ||
                     fetch_fuzz_lfsr_q[1:0] == 0)) begin
