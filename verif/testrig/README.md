@@ -95,12 +95,20 @@ reset clear. [`capability_csrs.S`](traces/capability_csrs.S) checks both
 disabled traps, then retries the operations after setting the enable bits.
 
 `--capabilities` builds each trace from a fresh read of `ddc` and initializes
-every operand. The seed chooses registers, addresses and lengths. The tests
-derive exact and rounded bounds, try to widen authority, clear permissions,
-seal and unseal capabilities and try to restore a tag. RVFI-DII reports only
-the address part of a capability write. Subsequent integer reads expose the
-tag, bounds, permissions, type and raw metadata to the comparison. Explicit
-assertions also check the expected values and trap status.
+every operand. The seed chooses registers, addresses, offsets and lengths.
+The traces exercise all 24 register operations in the reference. They check
+exact and rounded bounds at low and high addresses, alignment masks,
+subsets and equality. They also clear single and combined permissions,
+attempt to modify sealed capabilities, and try to recover a tag after setting
+reserved metadata bits. `YMODEW` changes a register's mode field while the
+executing code stays in Integer Pointer Mode.
+
+RVFI-DII reports only the address part of a capability write. Subsequent
+integer reads expose the tag, bounds, permissions, mode, type and raw
+metadata to the comparison. Explicit assertions check expected results and
+trap status. The generic coverage table in `coverage_stats.txt` groups
+RVY opcodes under `Unknown`. The generated traces name each instruction
+and its assertions.
 
 ## Running
 
