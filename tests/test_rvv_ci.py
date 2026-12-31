@@ -600,6 +600,7 @@ def test_campaign_report_image_lifetime() -> None:
         s["with"]
         for s in jobs["build-docker"]["steps"]
         if s.get("uses", "").startswith("docker/build-push-action@")
+        and s["with"].get("outputs", "").startswith("type=docker,")
     )
     # The build writes the tar; the job compresses it before the upload.
     assert f"{build['outputs']}.zst" == f"type=docker,dest={image['path']}"

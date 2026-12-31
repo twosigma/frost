@@ -88,10 +88,47 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
+        id: buildx
+
+      # Build the two memory-intensive stages in sequence. The final export
+      # uses their results from the same builder and publishes the full cache.
+      - name: Find toolchain stages
+        id: toolchain-stages
+        shell: bash
+        env:
+          TOOLCHAIN_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          docker buildx build --builder "$TOOLCHAIN_BUILDER" --quiet --call=targets . |
+            awk '$1 == "rvy_llvm" || $1 == "sail_riscv" { print $1 "=true" }' >> "$GITHUB_OUTPUT"
+
+      - name: Build the RVY compiler stage
+        if: steps.toolchain-stages.outputs.rvy_llvm == 'true'
+        uses: docker/build-push-action@v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: .
+          target: rvy_llvm
+          outputs: type=cacheonly
+          cache-from: type=gha
+
+      - name: Build the Sail model stage
+        if: steps.toolchain-stages.outputs.sail_riscv == 'true'
+        uses: docker/build-push-action@v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: .
+          target: sail_riscv
+          outputs: type=cacheonly
+          cache-from: type=gha
 
       - name: Build and export Docker image
         uses: docker/build-push-action@v7.4.0
         with:
+          builder: ${{ steps.buildx.outputs.name }}
           context: .
           tags: frost-dev:latest
           build-args: |
