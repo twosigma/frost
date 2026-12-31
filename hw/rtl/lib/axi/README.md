@@ -127,8 +127,10 @@ response has a place in the read buffer. A write takes the lowest free id. A
 read takes the first free id after the last read's, so a retired read id is
 reused last. The coherent ingress registers read responses after accepting
 their grants and holds each ID until both response and release. Writes take the line port first,
-and a read waits for at most `STARVATION_LIMIT` write grants. The choice is
-held while the presented request waits, as the ingress requires.
+and a read waits for at most `STARVATION_LIMIT` write grants. The request
+valid bit and line ID each use a copy of the registered read/write choice.
+All copies hold that choice while the presented request waits, as the
+ingress requires.
 
 The cluster ingress admits eight line requests and preserves every bit of
 the bridge's line ID. In soc_top the bridge's line IDs are four bits wide,
