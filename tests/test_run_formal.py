@@ -19012,7 +19012,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=37509,
+        all_points=37513,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19036,7 +19036,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=243,
-        all_points=47858,
+        all_points=47864,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19048,9 +19048,9 @@ TWIN_COMPARISONS = {
         ),
         registers=763,
         clock="i_clk",
-        paired_free=588,
-        gold_only_free=60,
-        gate_only_free=144,
+        paired_free=589,
+        gold_only_free=59,
+        gate_only_free=143,
         equiv_free=48,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -19060,7 +19060,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_four"): TwinComparison(
         primitive_points=245,
-        all_points=80894,
+        all_points=80905,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19072,9 +19072,9 @@ TWIN_COMPARISONS = {
         ),
         registers=947,
         clock="i_clk",
-        paired_free=977,
-        gold_only_free=61,
-        gate_only_free=145,
+        paired_free=978,
+        gold_only_free=60,
+        gate_only_free=144,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -19084,7 +19084,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=245,
-        all_points=72517,
+        all_points=72528,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19108,7 +19108,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=245,
-        all_points=72471,
+        all_points=72482,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,

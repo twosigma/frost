@@ -1950,13 +1950,13 @@ module coherence_l1d #(
         ld_store_q[ep] || (held_request.opcode == coherence_pkg::GetS &&
         held_request.mask == 0);
 `endif
-    if (StreamEnabled && ep >= MISSES - PrefetchCount) begin : gen_stream_admission
-      assign ep_request_valid[ep] = load_request && acq_ep_q == EpBits'(ep) &&
-          (operation_q != PrefetchOp || prefetch_acquire_ok);
-    end else begin : gen_demand_admission
-      assign ep_request_valid[ep] = acq_ep_q == EpBits'(ep) &&
-          (ep == 0 ? active && phase_q == Acquire && !ep0_credit_wait : load_request);
-    end
+    // Prepare the destination and stream guard before the store veto.
+    (* keep = "true" *) wire target;
+    assign target = acq_ep_q == EpBits'(ep) &&
+        (!(StreamEnabled && ep >= MISSES - PrefetchCount) ||
+         operation_q != PrefetchOp || prefetch_acquire_ok);
+    assign ep_request_valid[ep] = target &&
+        (ep == 0 ? active && phase_q == Acquire && !ep0_credit_wait : load_request);
     assign ep_grant_ready[ep] = grant_accept && pick_onehot[ep];
     if (ep > 0) begin : gen_load_done
       assign ep_done_valid[ep] = ld_done_q[ep];
@@ -9439,15 +9439,15 @@ end
   `include "coherence_l1d_filter_overlap.svh"
 `endif
 
-  // Idle selects this read on the same edge that the hit port samples
-  // the tags. Lookup and LookupWait cannot update the array. In Lookup,
-  // preselect a load endpoint. The next edge can take GetS from the
-  // matching S3 miss. Keep the controller lookup for accounting. Its
-  // registered response must agree and must not start a second request.
-  // Leave adjacent reads on the ordinary merge path. Exclude older
-  // pipeline answers and store, probe, atomic and maintenance conflicts.
-  // Normally the tag reply follows one cycle later. Keep the owner until
-  // that reply even when the array response timing is unconstrained.
+  // Idle selects a read as the hit port samples tags. Lookup preselects
+  // an endpoint for an S3 miss. Neither Lookup nor LookupWait can update
+  // the array. Keep the owner until the array confirms it, without reissue.
+  // Adjacent reads stay on the merge path. Check for earlier answers and
+  // conflicts. A new store can veto the direct path alone.
+  (* keep = "true" *) wire direct_ready, acquire_load, store_present;
+  assign store_present = |i_write_mask;
+  assign acquire_load = active && phase_q == Acquire && !load_acquire_block;
+  assign load_request = acquire_load || direct_get;
   assign direct_eligible = Multi && first_lookup && s2_valid_q && s2_slot_q == selected_read_q &&
       s2_line_q == lookup_addr_q[ADDR_WIDTH-1:5] && load_ep_free && !load_block &&
       !pending_q && !store_push && !grant_retry_q && !i_p_valid && !i_sc_valid &&
@@ -9463,9 +9463,9 @@ end
       if (active) direct_sent_q <= direct_get || (Multi && direct_sent_q && !array_valid);
     end
   end
-  assign load_request = active && ((phase_q == Acquire && !load_acquire_block) || direct_get);
-  assign direct_get = active && direct_shadow_q && !array_valid && !path_hit && !same_line &&
-      !(|i_write_mask) && !i_p_valid && !i_sc_valid && !i_maint_valid && !load_block;
+  assign direct_ready = active && direct_shadow_q && !array_valid && !path_hit && !same_line &&
+      !i_p_valid && !i_sc_valid && !i_maint_valid && !load_block;
+  assign direct_get = direct_ready && !store_present;
 `ifndef SYNTHESIS
   // Until the tag response, the early owner is the only endpoint whose
   // read can still be selected in LookupWait. Keep the allocation and the
