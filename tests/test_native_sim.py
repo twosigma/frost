@@ -4576,6 +4576,68 @@ def _load_boot_runner(name: str) -> Any:
     return module
 
 
+@pytest.mark.parametrize(
+    "stop_reason,marker_cycle,status,message",
+    [
+        ("custom_marker", 17, 0, "reached 'boot ready' at cycle 17"),
+        ("timeout", None, 1, "did not reach 'boot ready' in 40 cycles"),
+        ("uart_failure", 17, 1, "reached 'boot ready' at cycle 17"),
+    ],
+)
+def test_uboot_reports_stop_text_separately_from_native_verdict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stop_reason: str,
+    marker_cycle: int | None,
+    status: int,
+    message: str,
+) -> None:
+    """The native program verdict is separate from seeing a custom stop text."""
+    runner = _load_boot_runner("uboot_boot")
+    for name in ("firmware", "payload", "frost.dtb", "sw.mem", "sw_ddr.mem"):
+        (tmp_path / name).write_bytes(b"fixture")
+    model = tmp_path / "sim_build/model_fixture/frost-native"
+    model.parent.mkdir(parents=True)
+    model.touch()
+
+    def run(command: list[str], **_options: Any) -> SimpleNamespace:
+        assert command[0] == str(model)
+        summary = Path(command[command.index("--summary-json") + 1])
+        summary.write_text(
+            json.dumps(
+                dict(
+                    marker_cycle=marker_cycle,
+                    cycles=40,
+                    passed=False,
+                    stop_reason=stop_reason,
+                )
+            )
+        )
+        return SimpleNamespace(returncode=status)
+
+    monkeypatch.setattr(runner, "run", lambda *_: None)
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    assert (
+        runner.main(
+            [
+                "--firmware",
+                str(tmp_path / "firmware"),
+                "--payload",
+                str(tmp_path / "payload"),
+                "--out",
+                str(tmp_path),
+                "--stop",
+                "boot ready",
+            ]
+        )
+        == status
+    )
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"uboot_boot.py: {message} ({stop_reason}, exit {status})"
+    )
+
+
 @pytest.mark.parametrize("name", ["flash_boot", "uboot_boot"])
 def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
     """The boot runners' designs: integer, purecap, and Zyhybrid.

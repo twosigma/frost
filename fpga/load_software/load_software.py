@@ -1667,7 +1667,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--expected-build-config-sha256",
-        help="With --skip-build, require the exact Make configuration hash reported by --build-only --debug",
+        help="With --skip-build, require the configuration hash reported by "
+        "--build-only for a single-ELF application",
     )
     coremark_pro_mode = parser.add_mutually_exclusive_group()
     coremark_pro_mode.add_argument(

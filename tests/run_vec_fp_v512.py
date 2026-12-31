@@ -216,7 +216,9 @@ def main() -> None:
     parser.add_argument("target", choices=[*TARGETS, "mutations"])
     parser.add_argument("task", nargs="*")
     parser.add_argument(
-        "--setup", action="store_true", help="prepare the SBY work directory only"
+        "--setup",
+        action="store_true",
+        help="prepare an SBY proof task without running it",
     )
     parser.add_argument(
         "--two-rows", action="store_true", help="use 32-result Q4 panels in vec_fp_pair"
@@ -228,6 +230,8 @@ def main() -> None:
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.target == "mutations":
+        if args.setup:
+            parser.error("--setup requires a proof target")
         from test_vec_fp_options_mutations import MUTATIONS_512, check_mutation
 
         for name in args.task or MUTATIONS_512:

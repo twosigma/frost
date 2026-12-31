@@ -19,11 +19,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import NamedTuple
 
 import pytest
 
-from run_vec_fp_v512 import script_512
+import run_vec_fp_v512
 import formal_process
 from sby_config import stage_proof
 
@@ -32,6 +33,22 @@ MUTATION_512_TIMEOUT_S = 300
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTOR = Path("hw/rtl/cpu_and_mem/cpu/vector")
+
+
+def test_v512_setup_rejects_mutations(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Setup-only invocation must stop before starting a mutation."""
+    monkeypatch.setattr(
+        sys, "argv", ["run_vec_fp_v512.py", "mutations", "half_row", "--setup"]
+    )
+    monkeypatch.setattr(
+        sys.modules[__name__], "check_mutation", lambda *_: pytest.fail("started proof")
+    )
+    with pytest.raises(SystemExit) as rejected:
+        run_vec_fp_v512.main()
+    assert rejected.value.code == 2
+    assert "--setup requires a proof target" in capsys.readouterr().err
 
 
 class PlantedBug(NamedTuple):
@@ -166,7 +183,7 @@ def stage_mutation(tmp_path: Path, bug: str, vlen: int, timeout: int) -> Path:
     mutation = (MUTATIONS_512 if vlen == 512 else MUTATIONS)[bug]
     proof = stage_proof(ROOT / f"formal/{mutation.proof}.sby", ROOT, tmp_path)
     if vlen == 512:
-        proof.write_text(script_512(proof.read_text()))
+        proof.write_text(run_vec_fp_v512.script_512(proof.read_text()))
     script, modes = re.subn(
         r"(?m)^(prove\w*): mode prove$",
         r"\1: mode bmc",

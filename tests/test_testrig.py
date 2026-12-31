@@ -1277,13 +1277,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--test-length",
         type=positive_count,
         default=200,
-        help="maximum instructions per test (default 200)",
+        help="template generator's -L setting (default 200). With --zcb it "
+        "counts cases after setup. With --mmu and --cmo it is a minimum "
+        "instruction count",
     )
     parser.add_argument(
         "--arch",
-        help="architecture the templates target (default "
-        f"{DEFAULT_ARCHITECTURE}, or {ATOMICS_ARCHITECTURE} with --atomics, "
-        "--mmu or --cmo)",
+        help=f"architecture the templates target (default {DEFAULT_ARCHITECTURE}, "
+        f"{ATOMICS_ARCHITECTURE} with --atomics, --mmu, --cmo or --misaligned, "
+        f"and {vector.ARCHITECTURE} with --vector, --vector-segments or --vector-ext)",
     )
     parser.add_argument(
         "--include", default=DEFAULT_TEST_INCLUDE, help="template name regex"

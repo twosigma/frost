@@ -438,10 +438,12 @@ def main(argv: list[str] | None = None) -> int:
     print("+ " + " ".join(command), flush=True)
     status = subprocess.run(command, check=False, stdout=subprocess.DEVNULL).returncode
     summary = json.loads((out / "summary.json").read_text())
-    print(
-        f"uboot_boot.py: {'reached' if summary.get('passed') else 'did not reach'} "
-        f"{args.stop!r}; cycles {summary.get('marker_cycle') or summary.get('cycles')}"
-    )
+    marker_cycle = summary["marker_cycle"]
+    if marker_cycle is None:
+        message = f"did not reach {args.stop!r} in {summary['cycles']} cycles"
+    else:
+        message = f"reached {args.stop!r} at cycle {marker_cycle}"
+    print(f"uboot_boot.py: {message} ({summary['stop_reason']}, exit {status})")
     return status
 
 

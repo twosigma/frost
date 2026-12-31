@@ -1226,8 +1226,9 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run FROST development workflows in the pinned container without "
-            "creating root-owned repository files. Tool-workflow arguments pass "
-            "through unchanged; doctor and check parse their documented options."
+            "creating root-owned repository files. The native workflow translates "
+            "its options into Make assignments. Doctor and check parse their own "
+            "options. Other tool workflows pass their arguments through."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
