@@ -216,6 +216,10 @@ between the restart index and the exclusive limit. With mask skipping enabled,
 an empty first beat can select the next active beat's offsets in the same group.
 Forwarding disables mask skipping. A beat waiting for a forwarded operand
 keeps its own offsets for the retry.
+Each slice of the three source rows selects between the live read ports
+and the saved snapshot once for all lanes. The lanes then use their own
+registered offsets. Each element starts at a multiple of its size, so the
+selected 64-bit word contains the entire element.
 A stream launch reads each lane's readiness and the in-order return check from
 registers set a cycle ahead (`o_ready_next`); the lane controls change only
 before the read sequence. The end-of-instruction comparison of the element

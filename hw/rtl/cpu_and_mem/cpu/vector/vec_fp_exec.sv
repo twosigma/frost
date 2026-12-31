@@ -543,6 +543,21 @@ module vec_fp_exec #(
       default: cut = x;
     endcase
   endfunction
+
+  // Each element starts at a multiple of its size, so one aligned word
+  // contains it in full. Select that word before selecting the subfield.
+  function automatic logic [63:0] read_element(
+      input logic [VLEN-1:0] row, input logic [ByteBits-1:0] offset, input logic [1:0] width);
+    logic [63:0] word_data;
+    word_data = row[64*int'(offset[ByteBits-1:3])+:64];
+    case (width)
+      0: read_element = 64'(word_data[8*int'(offset[2:0])+:8]);
+      1: read_element = 64'(word_data[16*int'(offset[2:1])+:16]);
+      2: read_element = 64'(word_data[32*int'(offset[2])+:32]);
+      default: read_element = word_data;
+    endcase
+  endfunction
+
   function automatic logic [63:0] unbox(input logic [63:0] x, input logic [1:0] w);
     case (w)
       1: unbox = x[63:16] == '1 ? 64'(x[15:0]) : 64'h7e00;
@@ -1178,7 +1193,7 @@ module vec_fp_exec #(
     if (i_rst || accept_instruction) ordered_more_q <= 1'b0;
     else if (state == WAIT_RESULT) ordered_more_q <= ordered_more_d;
     if (state == WAIT_RESULT) begin
-      ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(ByteBits'(following_idx << aw)))), aw);
+      ordered_next_a_q <= read_element(regs_q[0], ByteBits'(following_idx << aw), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
   end
@@ -2388,11 +2403,10 @@ module vec_fp_exec #(
                                                  input logic [63:0] fwd,
                                                  input logic [2:0][VLEN-1:0] src_regs);
     logic [63:0] a, b, c;
-    a = forward_sources_q[0] ? fwd :
-        cut(64'(src_regs[0] >> (8 * int'(offsets[2*ByteBits+:ByteBits]))), aw);
-    b = scalar_form ? scalar_element_q : forward_sources_q[1] ? fwd :
-        cut(64'(src_regs[1] >> (8 * int'(offsets[ByteBits+:ByteBits]))), bw);
-    c = forward_sources_q[2] ? fwd : cut(64'(src_regs[2] >> (8 * int'(offsets[0+:ByteBits]))), dw);
+    a = forward_sources_q[0] ? fwd : read_element(src_regs[0], offsets[2*ByteBits+:ByteBits], aw);
+    b = scalar_form ? scalar_element_q :
+        forward_sources_q[1] ? fwd : read_element(src_regs[1], offsets[ByteBits+:ByteBits], bw);
+    c = forward_sources_q[2] ? fwd : read_element(src_regs[2], offsets[0+:ByteBits], dw);
     lane_operands = {dest_a_q ? c : swap_ab_q ? b : a, swap_ab_q ? a : b, dest_a_q ? a : c};
   endfunction
   function automatic logic lane_active(input logic [15:0] ei, input logic [15:0] first);
@@ -2426,9 +2440,9 @@ module vec_fp_exec #(
       else pre_ei[l] = idx_q[ByteBits-1:0];
     end
   end
-  // Predecode the streaming operand source select and capture enables per lane
-  // one cycle ahead so state decode stays off the barrel shifters and each lane
-  // has a local clock-enable net.
+  // Predecode the operand source and per-lane capture enables one cycle
+  // ahead. Each source-select copy controls a slice of the three rows.
+  // All lanes read the same selected rows at their own byte offsets.
   wire next_roll_single = (LANES == 4) && ((pre_q ? last_pair : last_pair_q) == '0);
   wire stream_src_rdata_d = local_next == SNAP || local_next == CAPTURE ||
       (Rolling && next_in_stream && roll_d && next_roll_single);
@@ -2439,6 +2453,14 @@ module vec_fp_exec #(
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_nonstream_en_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_in_stream_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_op_en;
+  localparam int unsigned SliceBits = VLEN / LANES;
+  logic [2:0][VLEN-1:0] stream_rows;
+  for (genvar r = 0; r < 3; r++) begin : g_operand_row
+    for (genvar s = 0; s < LANES; s++) begin : g_slice
+      assign stream_rows[r][s*SliceBits+:SliceBits] = stream_src_rdata_q[s] ?
+          i_rdata[r][s*SliceBits+:SliceBits] : regs_q[r][s*SliceBits+:SliceBits];
+    end
+  end
   always_ff @(posedge i_clk) begin
     stream_src_rdata_q <= {LANES{!i_rst && stream_src_rdata_d}};
     stream_nonstream_en_q <= {LANES{!i_rst && next_stream_q &&
@@ -2485,8 +2507,8 @@ module vec_fp_exec #(
     // wide register enable reduces fanout.
     for (int l = 0; l < LANES; l++) begin
       if (stream_op_en[l]) begin
-        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(
-            stream_offsets_q[l], forward_data[l], stream_src_rdata_q[l] ? i_rdata[2:0] : regs_q);
+        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <=
+            lane_operands(stream_offsets_q[l], forward_data[l], stream_rows);
       end
     end
   end
@@ -2678,11 +2700,9 @@ module vec_fp_exec #(
         end
       end
       EXTRACT: begin
-        a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
-        b_q <= scalar_form ? scalar_element_q : cut(
-            64'(regs_q[1] >> (8 * int'(bbyte[ByteBits-1:0]))), bw
-        );
-        c_q <= cut(64'(regs_q[2] >> (8 * int'(dbyte[ByteBits-1:0]))), dw);
+        a_q <= read_element(regs_q[0], abyte[ByteBits-1:0], aw);
+        b_q <= scalar_form ? scalar_element_q : read_element(regs_q[1], bbyte[ByteBits-1:0], bw);
+        c_q <= read_element(regs_q[2], dbyte[ByteBits-1:0], dw);
         if (reduce_op && idx_q == 0) acc_q <= cut(64'(regs_q[1]), dw);
         active_q <= merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
@@ -2888,9 +2908,34 @@ module vec_fp_exec #(
 `endif
     end
   end
-  always_ff @(posedge i_clk) begin
+  always @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       assert (!(i_valid && !o_ready));
+      assert (stream_src_rdata_q == {LANES{stream_src_rdata_q[0]}});
+      // Check the operand captured by each lane, including retries and
+      // refills. Read the reference row with that lane's own select.
+      // Other cycles and unused bytes may contain unwritten data.
+      for (int l = 0; l < LANES; l++) begin
+        if (stream_op_en[l]) begin
+          logic [2:0][VLEN-1:0] reference_rows;
+          reference_rows = stream_src_rdata_q[l] ? i_rdata[2:0] : regs_q;
+          assert (read_element(
+              stream_rows[0], stream_offsets_q[l][2*ByteBits+:ByteBits], aw
+          ) === cut(
+              64'(reference_rows[0] >> (8 * int'(stream_offsets_q[l][2*ByteBits+:ByteBits]))), aw
+          ));
+          assert (read_element(
+              stream_rows[1], stream_offsets_q[l][ByteBits+:ByteBits], bw
+          ) === cut(
+              64'(reference_rows[1] >> (8 * int'(stream_offsets_q[l][ByteBits+:ByteBits]))), bw
+          ));
+          assert (read_element(
+              stream_rows[2], stream_offsets_q[l][0+:ByteBits], dw
+          ) === cut(
+              64'(reference_rows[2] >> (8 * int'(stream_offsets_q[l][0+:ByteBits]))), dw
+          ));
+        end
+      end
       if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == decoded_overlap);
       if (!REGISTERED_HAZARD && accept_instruction && context_busy) begin
         assert (query_same && query_overlap_q == incoming_overlap);
