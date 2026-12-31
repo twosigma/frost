@@ -10,9 +10,10 @@ application or library.
 
 ## Building
 
-Simulation and the FPGA loader build applications on demand. To build by
-hand, run the [pinned toolchain](../docs/tooling.md#shared-risc-v-toolchain)
-through `scripts/frost.py`:
+Simulation and the FPGA loader build applications on demand. The FPGA build
+also compiles its initial BRAM program. To build by hand, run the
+[pinned toolchain](../docs/tooling.md#shared-risc-v-toolchain) through
+`scripts/frost.py`:
 
 ```bash
 ./scripts/frost.py run python3 sw/apps/compile_app.py hello_world                   # one app, low BRAM
@@ -29,7 +30,10 @@ compliance and torture suites, which have their own
 downloads a toolchain and kernel (`--include-linux-boot` adds it).
 `clean_all_apps.py` runs `make clean` in every app.
 
-With the toolchain on your PATH, `make -C sw/apps/<app>` works natively.
+To invoke Make directly in the image, use
+`./scripts/frost.py run make -C sw/apps/hello_world`. For native builds, first
+run `git submodule update --init --recursive`. With the toolchain on your PATH,
+`make -C sw/apps/<app>` works natively.
 Incremental builds track the compiler command, flags, memory tier, linker
 script, CoreMark-PRO workload and the non-system headers that the dependency
 scan finds with `CFLAGS`. Clean before rebuilding after a system header

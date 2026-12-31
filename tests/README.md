@@ -2241,6 +2241,14 @@ AMO at the ROB head and remain armed through a machine timer trap.
 ```bash
 ./scripts/frost.py cocotb --list-tests                                        # every target, with a description
 ./scripts/frost.py cocotb hello_world                                         # one target
+./scripts/frost.py cocotb directed_traps                                     # directed M-mode traps and interrupts
+./scripts/frost.py cocotb isa_test                                           # ISA self-test
+./scripts/frost.py cocotb coremark                                           # CoreMark benchmark
+./scripts/frost.py cocotb coremark_pro_core                                  # CoreMark-PRO core workload
+./scripts/frost.py cocotb freertos_demo                                      # FreeRTOS demo
+./scripts/frost.py cocotb ddr_heap_test                                      # multi-MiB allocations from cached DDR
+./scripts/frost.py cocotb frost_cache                                        # cache hierarchy unit bench
+WAVES=1 ./scripts/frost.py cocotb directed_traps                              # write tests/dump.fst
 ./scripts/frost.py cocotb cdb_arbiter --random-seed 12345                     # reproduce a random seed
 ./scripts/frost.py cocotb cdb_arbiter --testcase test_random_multi_fu_stress  # one cocotb test function
 ./scripts/frost.py cocotb cdb_arbiter --seed-sweep 20 --max-workers 4         # 20 seeds, 4 at a time

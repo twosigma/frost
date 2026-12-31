@@ -80,15 +80,19 @@ connection does not stop the server or release the cable.
 ```bash
 ./fpga/load_software/load_software.py x3 hello_world
 ./fpga/load_software/load_software.py x3 hello_world --ddr
+./fpga/load_software/load_software.py x3 isa_test
 ./fpga/load_software/load_software.py x3 coremark_pro_core -v1
 ./fpga/load_software/load_software.py x3 coremark_pro_cjpeg -v1
+./fpga/load_software/load_software.py x3 coremark_pro_radix2 -v1
 ./fpga/load_software/load_software.py x3 coremark_pro_radix2 -v0
 ./fpga/load_software/load_software.py x3 vec_state_test
 ./fpga/load_software/load_software.py vcu118 vec_state_test
 ```
 
-Run with `--help` for the list of applications. CoreMark-PRO needs `-v1`
-(validation) or `-v0` (performance, with registry-configured iterations).
+Loading replaces the application in memory while the FPGA keeps its
+programmed configuration. Run with `--help` for the list of applications.
+CoreMark-PRO needs `-v1` (validation) or `-v0` (performance, with
+registry-configured iterations).
 VCU118 iteration budgets are estimates derived from the X3 settings. The
 single performance sweep warns if a sample lasts less than ten seconds.
 See [Collecting CoreMark-PRO results](#collecting-coremark-pro-results)
@@ -1145,6 +1149,31 @@ in its own directory and leaves the README alone. Continue it with its
 `--build-dir` and a `--start-at` step, without `--snapshot-physopt-from`. If
 routing closes timing, the fork writes `final.dcp` and a bitstream even with
 `--stop-after route`.
+
+<!-- FPGA_UTILIZATION_START -->
+
+### FPGA Resource Utilization
+
+**Alveo X3522PV** (UltraScale+ xcux35; final report)
+
+| Resource | Used | Available | Util% |
+|----------|-----:|----------:|------:|
+| CLB LUTs | 461,894 | 1,029,600 | 44.9% |
+|   LUT as Logic | 431,379 | 1,029,600 | 41.9% |
+|   LUT as Distributed RAM | 29,269 | - | - |
+|   LUT as Shift Register | 1,246 | - | - |
+| CLB Registers | 259,005 | 2,059,200 | 12.6% |
+| Block RAM Tile | 290 | 2,112 | 13.7% |
+| URAM | 66 | 352 | 18.8% |
+| DSPs | 120 | 1,320 | 9.1% |
+| CARRY8 | 6,918 | 128,700 | 5.4% |
+| F7 Muxes | 248 | 514,800 | 0.1% |
+| F8 Muxes | 57 | 257,400 | 0.0% |
+| Bonded IOB | 132 | 364 | 36.3% |
+| MMCM | 1 | 11 | 9.1% |
+| PLL | 3 | 22 | 13.6% |
+
+<!-- FPGA_UTILIZATION_END -->
 
 ## ILA captures
 

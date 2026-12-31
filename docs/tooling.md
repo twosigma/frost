@@ -1,17 +1,32 @@
 # Development tooling
 
 The `frost` Docker image pins CI's Python, build, lint, simulation,
-synthesis-check, and formal tools. From the repository root, build the image
-with `docker build -t frost .` if needed. Check your setup and run one
-Python test.
+synthesis-check, and formal tools.
+
+## Getting started
+
+The simulation runs on an x86-64 Linux host with Git, Docker, and Python 3.12
+or newer. Build the image and simulate the SoC running Hello World.
 
 ```bash
+git clone --recurse-submodules https://github.com/twosigma/frost.git
+cd frost
+docker build -t frost .
 ./scripts/frost.py doctor
-./scripts/frost.py run python3 -m pytest -q tests/test_frost_script.py::test_run_requires_a_command
+./scripts/frost.py cocotb hello_world
 ```
 
-`doctor` checks Docker, the image, submodules, file ownership, and the cache
-without modifying the checkout.
+The first image build compiles GCC, Verilator, Yosys, QEMU, Spike, and other
+tools from source and can take a while. `doctor` checks Docker, the image,
+submodules, file ownership, and the cache without modifying the checkout. It
+reports when a Dockerfile change calls for a rebuild. The simulation command
+builds the program and prints `Frost: Hello, world!` from the simulated UART.
+
+Run this Python-only check of the wrapper from the repository root.
+
+```bash
+./scripts/frost.py run python3 -m pytest -q tests/test_frost_script.py::test_run_requires_a_command
+```
 
 Rebuild the image whenever its inputs change. FPGA tools run on the host.
 The loader builds software payloads there.
@@ -25,8 +40,34 @@ The [Dockerfile](../Dockerfile) pins the image's tools and their download
 checksums, [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) pins the
 lint hooks, and [`pyproject.toml`](../pyproject.toml) and the
 [extension lockfile](../tools/vscode-frost/package-lock.json) pin language
-dependencies. The [README](../README.md#toolchain) summarizes the versions.
-Cocotb 2.1.0 runs with the image's Python 3.14.
+dependencies.
+
+| Category | Tool | Version |
+|----------|------|---------|
+| **Image** | Ubuntu | 26.04 |
+| **Runtime** | Python | 3.14.9 |
+| | Node.js / npm | 26.12.1 / 12.2.1 |
+| **Compiler** | Native GCC / G++ | 16.2.0 |
+| | Clang / clang-tidy / clang-format | 23.1.4 |
+| | RISC-V GCC for bare metal, OpenSBI and Linux (Bootlin musl) | 16.2.0 (2026.08-1 bleeding-edge) |
+| | pip / setuptools / wheel | 26.2.2 / 84.2.1 / 0.48.0 |
+| **Build** | CMake / Meson / Ninja | 4.4.4 / 1.12.1 / 1.13.2 |
+| | Buildroot / OpenSBI | 2026.08.1 / 1.9 |
+| | Debian Linux kernel | 7.3.4-1~bpo13+1 (`7.3.4+deb13-riscv64`, trixie-backports) |
+| **Testbench** | Cocotb / pytest / pytest-cov | 2.1.0 / 9.1.1 / 7.1.0 |
+| **Simulator** | Verilator / QEMU | 5.054 / 11.1.2 |
+| | Spike | `02b1dc182164bb73b19b050676dd89f0834f8b2e` |
+| | Sail RISC-V model / QuickCheckVEngine | 0.16 / `5e15965a819ca1be9f14d2e8e319e98fd89a557f` |
+| | riscv-vector-tests (built with Go) | `f76bff121dce91b6b23e1d37be77a5e44af914c3` (Go 1.24.4, build stage only) |
+| **Synthesis** | Yosys / sv2v | 0.70 / 0.0.13 |
+| **Formal** | SymbiYosys / Z3 / Boolector | 0.70 / 5.3.2 / 3.2.4 |
+| **Debug** | OpenOCD | 0.12.0 (Ubuntu package) |
+| **FPGA** | Vivado (native, separately installed and validated) | 2025.2 |
+| **ASIC** | OpenROAD-flow-scripts (its own image) | 26Q4 |
+| **Linting** | pre-commit / Ruff / mypy | 4.7.0 / 0.17.2 / 2.4.0 |
+| | Verible | 0.0-4296-g0f262651 |
+| **CLI** | Click | 8.5.0 |
+| **Extension** | TypeScript / vsce | 7.0.2 / 4.0.0 |
 
 The C/C++ format hook uses the image's clang-format binary.
 
@@ -51,7 +92,7 @@ The VS Code extension requires VS Code 1.106 or later.
 ## Workflows
 
 ```bash
-./scripts/frost.py cocotb hello_world
+./scripts/frost.py pytest
 ./scripts/frost.py pytest -m cocotb_unit -v
 ./scripts/frost.py formal --target trap_unit
 ./scripts/frost.py synthesis --target generic
@@ -185,8 +226,8 @@ the language lockfiles consistent. Some constraints that are easy to break:
 - The Debian kernel and its headers must match the driver modules' ABI.
 - OpenOCD is Ubuntu's package, and `OPENOCD_VERSION` is the upstream release
   it must report. The image build fails when a base-image change or an
-  archive update brings another release; update the ARG and the README row,
-  then run `debug_openocd_test`.
+  archive update brings another release. Update the ARG and the
+  [version table](#tool-versions), then run `debug_openocd_test`.
 - riscv-vector-tests builds in its own stage with the Go release in
   `GO_VERSION`, whose archive checksum is `GO_SHA256`; `go.sum` in the suite
   pins its Go modules, and `RISCV_VECTOR_TESTS_COMMIT` pins the suite and,

@@ -24,7 +24,7 @@ enabling configuration, software advertisement, test sources and acceptance
 route. The Ssnpm and Ssstateen entries describe the S-mode controls.
 Full RVA23S64 requires `henvcfg.PMM` for PMLEN 0 and 7 and `Sha`, including
 the four hypervisor state-enable CSRs. These are outside the non-H target.
-The [profile strings](../README.md#profile-strings) select RVA23U64 for
+The [profile strings](#profile-strings) select RVA23U64 for
 user mode and RVB23S64 with options for supervisor mode.
 
 The checker reads the CSR existence map to verify the supervisor state-enable
@@ -185,6 +185,68 @@ FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=3
 Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
 without the qualification pins. Fast checks verify that the registry keeps
 all three settings available to that job's draw.
+
+### Profile strings
+
+These `-march` strings select the standard profile and the listed extensions
+for vector builds at VLEN 256 or 512. Using these profile names without
+experimental switches takes GCC 16 or Clang 20 or later. An older compiler
+needs the extensions spelled out, starting from `rv64imafdcv`, and has to
+recognize each of them.
+
+The defaults include
+[`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](../fpga/README.md#vector-and-floating-point-switches),
+hardware [misaligned access](../fpga/README.md#misaligned-accesses) on the VCU118,
+and `FROST_VECTOR_DOT4=1` for packed dot products. These compiler strings leave
+out the dot products (`Zvdot4a8i` 0.7) and the
+[Integrated Matrix Extension](../hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
+(`Zvvm` 0.9.0), whose specifications are still drafts. Vector builds at VLEN
+128, 256 and 512 enable all six Zvvm extensions by default.
+
+For `FROST_VECTOR_ZVFH=0`, remove `_zvfh` from the user and GCC supervisor
+strings below. In the Clang supervisor string replace `_zvfh` with
+`_zvfhmin` to retain the two vector half-precision conversions. The user
+profile and GCC 16's `rvb23s64` already include `Zvfhmin`.
+
+Remove the corresponding suffix for each disabled BF16 switch. Vector
+builds with `FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` also require
+`FROST_VECTOR_ZVFBFWMA=0`.
+
+```text
+# User mode
+-march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx
+
+# Supervisor mode, Clang
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+
+# Supervisor mode, GCC
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+```
+
+The user compiler target is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`,
+`Zvkt`, `Zfhmin`, `Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`,
+`Zihintntl` and `Supm`. The suffixes add a VLEN of at least 256 bits
+(`Zvl256b`, which VLEN 256 and 512 meet), BF16 conversions and widening
+multiply-accumulate (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`), vector half-precision
+arithmetic (`Zvfh`), vector carry-less multiplication (`Zvbc`), the `Zvkng`
+and `Zvknc` cryptography suites, scalar half-precision arithmetic (`Zfh`),
+and scalar `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`.
+
+Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
+extension. FROST provides `senvcfg.PMM` (read-only zero in purecap RVY) and
+`sstateen0` through `sstateen3` (read-only zero without RVY; with RVY,
+`sstateen0.TIDC` is writable while `mstateen0.TIDC` is set).
+RVB23S64 leaves V, `Zvbb`, `Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional.
+The Clang string names five of these explicitly, with `Zfh` implying `Zfhmin`.
+It also selects AIA (`Smaia`, `Ssaia`) and state enables (`Smstateen`,
+`Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`, `Zvfhmin`, `Zvbb` and
+`Supm` beyond the profile. GCC rejects repeated extensions, so its string
+leaves `Zvbb` and `Supm` out.
+
+RVB23S64 also includes `Svpbmt`, which uses the uncached DDR alias on both the
+X3 and the VCU118 (above 4 GiB on the VCU118's 2 GiB map). All three strings
+require the vector unit. The X3 `--no-vector` build and scalar VCU118 build
+use scalar targets.
 
 ## Architecture
 

@@ -11,8 +11,10 @@ upstream reporting rules.
 The default bare-metal build runs from on-chip RAM (BRAM) with its workspace on
 the stack and without compressed instructions. The project image pins
 Bootlin GCC 16.2.0 (2026.08-1). The build uses `-O3` and the RV64 hard-float
-ABI. It uses branch profiles trained on the official profile data set
-(1,200 bytes, seeds 8/8/8) and these tuning flags:
+ABI. The tuning enables loop unrolling and changes inlining, register
+allocation and scheduling. The branch counts come from the separate official
+profile data set (1,200 bytes, seeds 8/8/8). The build uses these tuning and
+profile flags:
 
 ```text
 --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo
@@ -219,9 +221,9 @@ Where it runs. CoreMark's 2,000-byte work buffer is on the stack in every row:
 - **Bare metal, DDR with the MMU off:** machine mode, with code, data and stack in
   cached DDR4. The program uses physical addresses directly. When enabled, the
   memory management unit (MMU) translates virtual addresses to physical addresses.
-- **Bare metal, DDR with the MMU on:** the same in user mode with Sv39
-  translation. The benchmark's pages are 4 KiB, and virtual and physical
-  addresses are equal.
+- **Bare metal, DDR with the MMU on:** the port sets up Sv39 in machine mode
+  and runs CoreMark in user mode. The benchmark's pages are 4 KiB, and
+  virtual and physical addresses are equal.
 - **Debian Linux:** a program on one CPU under Debian 13 with Debian's riscv64
   kernel, statically linked with musl. Its code, data and stack are in cached
   DDR4, with the MMU on.
@@ -230,8 +232,9 @@ Bare metal uses FROST's port and counts CPU cycles. Linux uses CoreMark's own
 POSIX port and `clock_gettime`. The record lists the iteration count for
 each data set. The bare-metal DDR builds reserve a 1 MiB stack. The CPU-facing
 on-chip memory ports and the L1 and L2 caches run at the core clock (1:1).
-The DDR4 memory clock is 8.3 times the core clock. DDR scores depend on that
-ratio.
+The DDR4 memory clock is 8.3 times the core clock. Bare-metal DDR and Debian
+scores depend on that ratio. These results cannot predict your program's
+throughput.
 
 <details>
 <summary>The same results in CoreMark's reporting format</summary>
