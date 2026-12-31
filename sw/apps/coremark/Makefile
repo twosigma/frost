@@ -27,12 +27,13 @@ endif
 SRC_C := ../../lib/src/uart.c $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) core_portme.c
 INCLUDE_DIR = ./coremark
 
-# Use the RV64 hard-float ABI.
+# Use the integer toolchain's hard-float ABI. The capability toolchain
+# selects its own hard-float ABI through common.mk.
 MABI := lp64d
 
-# Compressed instructions are off by default: with the 64-bit fetch window,
-# their throughput is not stable across link orders. scripts/coremark_sweep.py
-# measures both settings.
+# The GCC build disables compressed instructions by default. Their throughput
+# varies across link orders with the 64-bit fetch window.
+# scripts/coremark_sweep.py measures both settings.
 COREMARK_COMPRESSED ?= 0
 ifeq ($(filter $(COREMARK_COMPRESSED),0 1),)
 $(error COREMARK_COMPRESSED must be 0 or 1)
@@ -56,7 +57,7 @@ COREMARK_CPU_TUNE := -mtune=generic-ooo
 COREMARK_BASE_TUNE := --param max-inline-insns-auto=200 -fira-algorithm=CB \
                       -fstrict-aliasing -fselective-scheduling
 
-# The default build uses branch profiles trained on the official profile data
+# The GCC build uses branch profiles trained on the official profile data
 # set (1200 bytes, seeds 8/8/8). Keeping the profile flags in APP_TUNE_FLAGS
 # puts them in the reported compiler flags. -fbranch-probabilities reads edge
 # counts without the extra transformations that -fprofile-use enables. The
@@ -67,7 +68,17 @@ COREMARK_BASE_TUNE := --param max-inline-insns-auto=200 -fira-algorithm=CB \
 # missing profile from silently changing the build. See iss/README.md.
 COREMARK_PGO_TUNE := -fbranch-probabilities -fprofile-correction \
                      -Wno-missing-profile
-# GCC enables strict aliasing at -O3. Restore it after the common flags.
+# The capability compiler uses LLVM. The tuning flags and profiles are
+# specific to GCC. Keep the same workload, seed sets and port options.
+ifeq ($(FROST_PURECAP),1)
+FROST_PURECAP_FP := 1
+COREMARK_PGO ?= 0
+ifneq ($(COREMARK_PGO),0)
+$(error The GCC profile requires the integer compiler)
+endif
+APP_TUNE_FLAGS ?=
+endif
+
 COREMARK_PLAIN ?= 0
 ifeq ($(COREMARK_PLAIN),1)
 COREMARK_PGO ?= 0
@@ -76,6 +87,7 @@ $(error COREMARK_PLAIN=1 requires COREMARK_PGO=0)
 endif
 override OPT_LEVEL := -O3
 override UNROLL_LOOPS :=
+# Restore strict aliasing after the common flags.
 override APP_TUNE_FLAGS := -fstrict-aliasing
 else ifneq ($(COREMARK_PLAIN),0)
 $(error COREMARK_PLAIN must be 0 or 1)
@@ -99,8 +111,8 @@ endif
 # Set enough iterations to exceed the ten-second minimum on the target board.
 ITERATIONS ?= 20000
 
-# CoreMark allocates its workspace on the stack. Both settings stay
-# overridable so a targeted reproducer run can place it elsewhere.
+# CoreMark allocates its workspace on the stack by default. The
+# capability list has separate storage in the port layer.
 COREMARK_MEM_METHOD ?= MEM_STACK
 
 COREMARK_EXTRA_CFLAGS ?=
@@ -110,7 +122,7 @@ COREMARK_EXTRA_LDFLAGS ?=
 # before the include.
 EXTRA_CFLAGS = '-DITERATIONS=$(ITERATIONS)' -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND \
                -DMEM_METHOD=$(COREMARK_MEM_METHOD) \
-               '-DMEM_LOCATION=$(COREMARK_MEM_LOCATION)' \
+               '-DMEM_LOCATION=$(COREMARK_MEM_LOCATION)$(COREMARK_LIST_LOCATION)' \
                $(COREMARK_SEED_FLAGS) $(COREMARK_EXTRA_CFLAGS)
 EXTRA_LDFLAGS = -lgcc $(COREMARK_EXTRA_LDFLAGS)
 
@@ -145,6 +157,13 @@ else ifneq ($(COREMARK_DDR_STACK),0)
 $(error COREMARK_DDR_STACK must be 0 or 1)
 endif
 
+ifeq ($(FROST_PURECAP),1)
+# The freestanding compiler has no inttypes.h. CoreMark reports floating
+# point time and never uses the PRIu32 integer format in this port.
+EXTRA_CFLAGS += -DHAS_C99=0
+EXTRA_LDFLAGS += -Wl,--wrap=core_list_init
+COREMARK_LIST_LOCATION := " + static list"
+endif
 COREMARK_MEM_LOCATION ?= "STACK"
 
 include ../../common/common.mk

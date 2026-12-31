@@ -8,7 +8,7 @@ upstream reporting rules.
 
 ## Build
 
-The default bare-metal build runs from on-chip RAM (BRAM) with its workspace on
+The default integer bare-metal build runs from on-chip RAM (BRAM) with its workspace on
 the stack and without compressed instructions. The project image pins
 Bootlin GCC 16.2.0 (2026.08-1). The build uses `-O3` and the RV64 hard-float
 ABI. The tuning enables loop unrolling and changes inlining, register
@@ -20,7 +20,7 @@ profile flags:
 --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo
 ```
 
-The architecture flags include Zbc and Zbkc for carry-less multiplication.
+The integer build includes Zbc and Zbkc for carry-less multiplication.
 CoreMark's UART report lists the common RISC-V flags, including the
 architecture and ABI, along with the tuning and debug flags. The build
 command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
@@ -31,10 +31,22 @@ just the source check.
 The build fails if GCC refuses a branch profile, including one from an
 incompatible compiler version. See the [profile training guide](iss/README.md).
 
+The bare-metal capability build (`FROST_PURECAP=1`) uses LLVM and its
+hard-float ABI. The default and plain variants omit GCC tuning flags and
+branch profiles. The port uses floating-point timing output, so both can
+disable the optional C99 integer formats that require `inttypes.h`.
+
+CoreMark reserves 16 bytes for each pair of list pointers. A pair of
+capabilities takes 32 bytes. A link wrapper gives the list its own aligned
+static storage and preserves the upstream node count, data-size argument
+and seeds. The memory label includes `+ static list`. The other algorithms
+keep their slices of the stack workspace. Use these runs for correctness
+checks. They have a different memory layout from the integer measurements.
+
 | Build variable | Purpose |
 | --- | --- |
-| `COREMARK_PGO=0` | Keep the default tuning and omit the branch profiles (default `1`) |
-| `COREMARK_PLAIN=1` | Use GCC's `-O3` without tuning, profiles or explicit loop unrolling. The final `-fstrict-aliasing` cancels the common flags' `-fno-strict-aliasing` |
+| `COREMARK_PGO=0` | Omit branch profiles. The default is `1` for GCC. The capability build requires `0` and selects it automatically |
+| `COREMARK_PLAIN=1` | In the integer build, use GCC's `-O3` without tuning, profiles or explicit loop unrolling. The final `-fstrict-aliasing` cancels the common flags' `-fno-strict-aliasing` |
 | `MEM_CONFIG=ddr` | Place code and static data in cached DDR. The default scalar stack stays in BRAM |
 | `COREMARK_DDR_STACK=1` | Place the stack and workspace in cached DDR too. Requires `MEM_CONFIG=ddr`. The program reports `DDR (stack)`. The reservation is `FROST_DDR_STACK_BYTES` (default 1 MiB) |
 | `COREMARK_SV39=1` | Run in user mode with Sv39 translation. Requires `MEM_CONFIG=ddr` and selects the DDR stack |

@@ -27,6 +27,19 @@
 #   trap_entry      the M-mode trap entry (single-step over an ecall must halt
 #                   exactly here)
 
+#ifdef __CHERI_PURE_CAPABILITY__
+#define DATA_ADDR lgy
+#define FRAME yaddi
+#define SAVE sy
+#define RESTORE ly
+#else
+#define DATA_ADDR la
+#define FRAME addi
+#define SAVE sd
+#define RESTORE ld
+#endif
+#define SLOT(n) (__SIZEOF_POINTER__ * (n))
+
     .section .text
     .balign 4
     .globl bp_target
@@ -69,7 +82,7 @@ park_forever:
     .globl u_loop_end
     .type u_loop, @function
 u_loop:
-    la      t0, counter
+    DATA_ADDR t0, counter
 1:
     ld      t1, 0(t0)
     addi    t1, t1, 1
@@ -86,7 +99,9 @@ u_ecall_site:
 u_loop_end:
     .size u_loop, .-u_loop
 
-# Trap entry: save the caller-saved registers, call trap_dispatch(mcause,
+# Keep a full pointer-sized slot per register. The U loop holds the
+# writable address of counter in t0 across each trap.
+# Save the caller-saved registers, call trap_dispatch(mcause,
 # mepc), install the returned mepc, restore, mret. Runs in M-mode on its own
 # stack frame (traps arrive from M or from the U loop, both with a valid sp:
 # the U loop keeps main's sp).
@@ -94,43 +109,43 @@ u_loop_end:
     .globl trap_entry
     .type trap_entry, @function
 trap_entry:
-    addi    sp, sp, -128
-    sd      ra, 0(sp)
-    sd      t0, 8(sp)
-    sd      t1, 16(sp)
-    sd      t2, 24(sp)
-    sd      a0, 32(sp)
-    sd      a1, 40(sp)
-    sd      a2, 48(sp)
-    sd      a3, 56(sp)
-    sd      a4, 64(sp)
-    sd      a5, 72(sp)
-    sd      a6, 80(sp)
-    sd      a7, 88(sp)
-    sd      t3, 96(sp)
-    sd      t4, 104(sp)
-    sd      t5, 112(sp)
-    sd      t6, 120(sp)
+    FRAME   sp, sp, -SLOT(16)
+    SAVE    ra, SLOT(0)(sp)
+    SAVE    t0, SLOT(1)(sp)
+    SAVE    t1, SLOT(2)(sp)
+    SAVE    t2, SLOT(3)(sp)
+    SAVE    a0, SLOT(4)(sp)
+    SAVE    a1, SLOT(5)(sp)
+    SAVE    a2, SLOT(6)(sp)
+    SAVE    a3, SLOT(7)(sp)
+    SAVE    a4, SLOT(8)(sp)
+    SAVE    a5, SLOT(9)(sp)
+    SAVE    a6, SLOT(10)(sp)
+    SAVE    a7, SLOT(11)(sp)
+    SAVE    t3, SLOT(12)(sp)
+    SAVE    t4, SLOT(13)(sp)
+    SAVE    t5, SLOT(14)(sp)
+    SAVE    t6, SLOT(15)(sp)
     csrr    a0, mcause
     csrr    a1, mepc
     call    trap_dispatch
     csrw    mepc, a0
-    ld      ra, 0(sp)
-    ld      t0, 8(sp)
-    ld      t1, 16(sp)
-    ld      t2, 24(sp)
-    ld      a0, 32(sp)
-    ld      a1, 40(sp)
-    ld      a2, 48(sp)
-    ld      a3, 56(sp)
-    ld      a4, 64(sp)
-    ld      a5, 72(sp)
-    ld      a6, 80(sp)
-    ld      a7, 88(sp)
-    ld      t3, 96(sp)
-    ld      t4, 104(sp)
-    ld      t5, 112(sp)
-    ld      t6, 120(sp)
-    addi    sp, sp, 128
+    RESTORE ra, SLOT(0)(sp)
+    RESTORE t0, SLOT(1)(sp)
+    RESTORE t1, SLOT(2)(sp)
+    RESTORE t2, SLOT(3)(sp)
+    RESTORE a0, SLOT(4)(sp)
+    RESTORE a1, SLOT(5)(sp)
+    RESTORE a2, SLOT(6)(sp)
+    RESTORE a3, SLOT(7)(sp)
+    RESTORE a4, SLOT(8)(sp)
+    RESTORE a5, SLOT(9)(sp)
+    RESTORE a6, SLOT(10)(sp)
+    RESTORE a7, SLOT(11)(sp)
+    RESTORE t3, SLOT(12)(sp)
+    RESTORE t4, SLOT(13)(sp)
+    RESTORE t5, SLOT(14)(sp)
+    RESTORE t6, SLOT(15)(sp)
+    FRAME   sp, sp, SLOT(16)
     mret
     .size trap_entry, .-trap_entry
