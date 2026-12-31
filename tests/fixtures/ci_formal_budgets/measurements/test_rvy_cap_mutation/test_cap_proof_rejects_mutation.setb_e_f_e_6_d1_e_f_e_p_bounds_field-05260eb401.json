@@ -1,6 +1,0 @@
-{
-  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[setb-e_f = e + 6'd1;-e_f = e;-p_bounds_field]": {
-    "seconds": 0.7,
-    "source": "local-rvy-formal"
-  }
-}

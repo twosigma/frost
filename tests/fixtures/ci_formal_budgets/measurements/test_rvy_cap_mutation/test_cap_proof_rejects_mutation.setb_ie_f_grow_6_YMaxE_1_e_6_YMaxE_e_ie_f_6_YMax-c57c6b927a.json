@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[setb-ie_f = grow ? (6'(YMaxE - 1) - e) : (6'(YMaxE) - e);-ie_f = 6'(YMaxE) - e;-p_bounds_field]": {
+    "seconds": 1.57,
+    "source": "local-rvy-checks"
+  }
+}
