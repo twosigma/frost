@@ -4968,7 +4968,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "dtlb_entry_verdict.sby",
         "Registered DTLB entry validity, permissions and whole-leaf PMA verdicts "
-        "against the data lookup for an arbitrary access on two DDR maps",
+        "against the data lookup on the default and 256 MiB maps, with whole "
+        "gigapage coverage on a 2 GiB map",
         tasks=("prove", "cover", "prove_256m", "cover_256m"),
     ),
     FormalTarget(

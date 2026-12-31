@@ -18,6 +18,9 @@ cover_256m: depth 8
 smtbmc boolector
 
 [script]
+# A 1 GiB DDR map ends its only gigapage in the tag table. Leave a
+# whole atomic gigapage below the table for c_export_superpage.
+cover: verilog_defines -DFROST_DDR_CAPACITY_LOG2_BYTES=31
 prove_256m: verilog_defines -DFROST_DDR_CAPACITY_LOG2_BYTES=28 -DDTLB_256M_NO_ALIAS_PROOF
 cover_256m: verilog_defines -DFROST_DDR_CAPACITY_LOG2_BYTES=28 -DDTLB_256M_NO_ALIAS_PROOF
 read -sv riscv_pkg.sv
