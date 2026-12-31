@@ -14,7 +14,7 @@ reach: depth 5
 smtbmc boolector
 
 [script]
-# Compare both sequential checks and the selected, registered partner
+# Compare the first PC, both sequential candidates and the registered partner
 # verdict with a direct PCC check. Check history selection against the
 # registered redirect logic. The IF-to-PD packet is unrestricted.
 ~hybrid: read_slang --top pd_stage --single-unit -DSYNTHESIS -DRVY_FETCH_CHECK_PROOF -DFROST_RVY=1 riscv_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv
@@ -23,13 +23,13 @@ hierarchy -top pd_stage
 script free_undefined.ys
 prep -top pd_stage -flatten
 select -assert-none t:$check r:FLAVOR=assume %i
-cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 6 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 6 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
-hybrid_prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
 hybrid_prove: select -assert-count 7 t:$check r:FLAVOR=cover %i
-prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
 prove: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
