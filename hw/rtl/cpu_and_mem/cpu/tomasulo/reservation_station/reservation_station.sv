@@ -5311,28 +5311,25 @@ module reservation_station #(
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n) begin
-          p_prefill_enable1 :
+          // Unnamed assertions give each generated row distinct cells in Yosys.
           assert (indexed_src1_enable[entry] == ((|indexed_src1_write_sel[entry]) ||
               (rs_valid[entry] && !rs_src1_ready[entry])));
-          p_prefill_enable2 :
           assert (indexed_src2_enable[entry] == ((|indexed_src2_write_sel[entry]) ||
               (rs_valid[entry] && !rs_src2_ready[entry])));
           if (indexed_src1_enable[entry] && !(|indexed_src1_write_sel[entry])) begin
-            p_waiting_src1_zero : assert (indexed_src1_write_data[entry] == '0);
+            assert (indexed_src1_write_data[entry] == '0);
           end
           if (indexed_src2_enable[entry] && !(|indexed_src2_write_sel[entry])) begin
-            p_waiting_src2_zero : assert (indexed_src2_write_data[entry] == '0);
+            assert (indexed_src2_write_data[entry] == '0);
           end
           // A waiting value cannot feed either issue port. A same-cycle
           // wakeup must supply its own value instead.
           if ((issue_fire && issue_idx == EntryIndexWidth'(entry)) ||
               (issue_fire_2 && issue_sel_2[entry])) begin
-            p_waiting_src1_bypassed :
             assert (rs_src1_ready[entry] || src1_cdb_bypass[entry] ||
                 src1_cdb_bypass_l1[entry] || (src1_repair_sel[entry] != '0) ||
                 (((issue_fire && issue_idx == EntryIndexWidth'(entry)) || B2B_PORT1) &&
                  (src1_b2b_0[entry] || src1_b2b_1[entry])));
-            p_waiting_src2_bypassed :
             assert (rs_src2_ready[entry] || src2_cdb_bypass[entry] ||
                 src2_cdb_bypass_l1[entry] || (src2_repair_sel[entry] != '0) ||
                 (((issue_fire && issue_idx == EntryIndexWidth'(entry)) || B2B_PORT1) &&
@@ -5361,7 +5358,7 @@ module reservation_station #(
 `ifndef SYNTHESIS
         always_ff @(posedge i_clk) begin
           if (reset_seen_q && i_rst_n) begin
-            p_prefill_mask : assert (second == alloc_sel_2[entry]);
+            assert (second == alloc_sel_2[entry]);
           end
         end
 `endif

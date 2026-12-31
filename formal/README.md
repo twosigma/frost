@@ -3247,13 +3247,13 @@ covers, or frame depths:
 - [`rs_fold_delivery_bmc`](investigations/rs_fold_delivery.sby) checks
   204 model assertions over frames 0–9 (7 `p_fold_*` deferred slot-two
   delivery assertions plus both-slot delivery checks and the direct
-  pre-issue tag identity check at `reservation_station.sv:2973–2981`),
-  preserving the 9 source assumptions at `reservation_station.sv:6192–6209`
-  (reset, partial-flush dispatch suppression, capacity limits, and slot-1
-  intent; 10 ABC constraints including the generated clock constraint).
+  pre-issue tag identity check under `RS_PRETAG_LOCAL_PROOF`).
+  The 9 source assumptions in the station's fold harness cover reset,
+  partial-flush dispatch suppression, capacity limits and slot-1 intent.
+  The generated clock constraint brings the ABC count to 10.
   Because frame 0 resets the rows and slot 1 takes the lowest free row,
-  the two row-15 slot-1 fallback checks (`repair_slot1_target_q[15]` at
-  `reservation_station.sv:6222–6223` and `6229–6230`) can first become
+  the two slot-1 fallback checks on `indexed_delivery_1` and
+  `indexed_delivery_2` for `repair_slot1_target_q[15]` can first become
   enabled at frame 10, outside the 10-frame bound. A separate depth-12
   `smtbmc boolector` witness run under the same 9 assumptions reached both
   row-15 enables with matching fallback values at step 10.
