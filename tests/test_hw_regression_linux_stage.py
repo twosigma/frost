@@ -31,6 +31,7 @@ recorded its invocation and emitted any partial output.
 """
 
 import dataclasses
+import errno
 import fcntl
 import gzip
 import importlib.util
@@ -692,22 +693,23 @@ def test_kernel_panic_fails_the_stage() -> None:
     assert not linux.judge(transcript)[0]
 
 
-@pytest.mark.parametrize(
-    "line,marker",
-    [
-        ("[   41.2] Oops - illegal instruction [#1]\r\r\n", "Oops"),
-        (
-            "[   41.2] BUG: scheduling while atomic: frost_nettest/97/0x00000101\r\r\n",
-            "BUG:",
-        ),
-        (
-            "[   12.345678] kernel BUG at lib/dynamic_queue_limits.c:99!\r\r\n"
-            "[   12.345700] Kernel BUG [#1]\r\r\n",
-            "Kernel BUG",
-        ),
-    ],
-    ids=["oops", "bug", "kernel-bug"],
-)
+KERNEL_REPORTS = [
+    pytest.param("[   41.2] Oops - illegal instruction [#1]\r\r\n", "Oops", id="oops"),
+    pytest.param(
+        "[   41.2] BUG: scheduling while atomic: frost_nettest/97/0x00000101\r\r\n",
+        "BUG:",
+        id="bug",
+    ),
+    pytest.param(
+        "[   12.345678] kernel BUG at lib/dynamic_queue_limits.c:99!\r\r\n"
+        "[   12.345700] Kernel BUG [#1]\r\r\n",
+        "Kernel BUG",
+        id="kernel-bug",
+    ),
+]
+
+
+@pytest.mark.parametrize("line,marker", KERNEL_REPORTS)
 def test_kernel_oops_or_bug_fails_an_otherwise_passing_stage(
     line: str, marker: str
 ) -> None:
@@ -7993,3 +7995,387 @@ def test_rvy_regression_sets_clock_env_only_for_vcu118(
     monkeypatch.setattr(hw.sys, "argv", argv)
     assert hw.main() == 0
     assert observed == [expected_env]
+
+
+# A kernel failure that is still unread when a Linux time limit ends.
+
+LIMIT_S = 10.0
+UART_BYTE_S = 10 / 115200  # one 8N1 byte on the console
+PANIC = b"[  900.000000] Kernel panic - not syncing: Fatal exception\r\n"
+NOISE = b"[  900.000000] random: crng init done\r\n"
+CUT = PANIC.index(b"panic") + 2  # inside the marker
+READY = b"READY\r\n"
+STALL = b"[  800.000000] the runner is held here\r\n"
+
+
+class _Console:
+    """A console and its loader on a fake clock, read by the runners' own code.
+
+    The read that returns ``stall`` holds the runner until just past the limit,
+    as a blocked terminal would, so later bytes are still unread. ``error`` is
+    raised by a read after all bytes that arrived before it were read.
+    """
+
+    UART = 47
+    LOADER = 48
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        arrivals: tuple[tuple[float, bytes], ...] | list[tuple[float, bytes]] = (),
+        *,
+        prior: bytes = b"",
+        marker: bool = True,
+        exit_at: float = 0.0,
+        exit_code: int = 0,
+        stall: bytes = b"",
+        error: OSError | None = None,
+    ) -> None:
+        self.now = 0.0
+        self.arrivals = list(arrivals)
+        self.uart = bytearray(prior)
+        sentinel = f"{hw.LOAD_COMPLETE_SENTINEL}\n" if marker else ""
+        self.loader = bytearray(f"{sentinel}loader output\n".encode())
+        self.stall = stall
+        self.error = error
+        self.uart_read = 0
+        console = self
+
+        class Loader:
+            returncode: int | None = None
+
+            def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+                self.stdout = SimpleNamespace(fileno=lambda: console.LOADER)
+
+            def poll(self) -> int | None:
+                if self.returncode is None and console.now >= exit_at:
+                    self.returncode = exit_code
+                return self.returncode
+
+            def terminate(self) -> None:
+                self.returncode = -signal.SIGTERM
+
+            def wait(self, timeout: float | None = None) -> int | None:
+                return self.returncode
+
+        fakes = {
+            "time": SimpleNamespace(monotonic=lambda: self.now),
+            "select": SimpleNamespace(select=self.select),
+            "subprocess": SimpleNamespace(
+                Popen=Loader,
+                PIPE=subprocess.PIPE,
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+            ),
+            "os": SimpleNamespace(
+                read=self.read, set_blocking=lambda *_args: None, environ=os.environ
+            ),
+            "drain": lambda _fd: None,
+        }
+        for runner in (hw, sweep_coremark_pro):
+            for name, fake in fakes.items():
+                monkeypatch.setattr(runner, name, fake)
+        monkeypatch.setattr(hw, "send_uart_probe", lambda *_args: None)
+
+    def _deliver(self) -> None:
+        while self.arrivals and self.arrivals[0][0] <= self.now:
+            self.uart += self.arrivals.pop(0)[1]
+
+    def select(
+        self, readers: list[int], _write: list[int], _error: list[int], timeout: float
+    ) -> tuple[list[int], list[int], list[int]]:
+        self._deliver()
+        broken = self.error is not None and self.uart_read > 0
+        ready = [
+            fd
+            for fd in readers
+            if (self.loader if fd == self.LOADER else self.uart or broken)
+        ]
+        if ready:
+            return ready, [], []
+        end = self.now + timeout
+        if self.UART in readers and self.arrivals and self.arrivals[0][0] <= end:
+            self.now = self.arrivals[0][0]
+            self._deliver()
+            return [self.UART], [], []
+        self.now = end
+        return [], [], []
+
+    def read(self, fd: int, size: int) -> bytes:
+        source = self.loader if fd == self.LOADER else self.uart
+        if fd == self.UART and not source:
+            if self.error is not None and self.uart_read:
+                raise self.error
+            raise BlockingIOError
+        data = bytes(source[:size])
+        del source[:size]
+        if fd == self.UART:
+            self.uart_read += len(data)
+            if self.stall and self.stall in data:
+                self.now = max(self.now, LIMIT_S + 0.05)
+        return data
+
+    def stage(self, stage: Any, timeout: float = LIMIT_S) -> dict[str, Any]:
+        return dict(
+            hw.run_uart_stage(REPO_ROOT, self.UART, "x3", stage, timeout, [], "")
+        )
+
+
+def _ready_stage() -> Any:
+    """Return a Linux stage that passes once the console says READY."""
+    return hw.UartStage(
+        hw.LINUX_STAGE,
+        success_done=lambda buf: "READY\r\n" in buf,
+        failure_done=lambda _buf: False,
+        judge=lambda _buf: (True, "ready"),
+    )
+
+
+@pytest.mark.parametrize(
+    "read_in_time,unread,status",
+    [
+        pytest.param(
+            b"", [(LIMIT_S - UART_BYTE_S, PANIC)], "FAIL", id="one-byte-before"
+        ),
+        pytest.param(b"", [(LIMIT_S, PANIC)], "FAIL", id="at-the-limit"),
+        pytest.param(
+            PANIC[:CUT],
+            [(LIMIT_S - UART_BYTE_S, PANIC[CUT:])],
+            "FAIL",
+            id="split-between-reads",
+        ),
+        pytest.param(
+            b"",
+            [
+                (LIMIT_S - UART_BYTE_S, PANIC[:CUT]),
+                (LIMIT_S + 0.1, PANIC[CUT:]),
+            ],
+            "FAIL",
+            id="split-across-the-limit",
+        ),
+        pytest.param(
+            b"", [(LIMIT_S - UART_BYTE_S, PANIC.rstrip())], "FAIL", id="no-line-end"
+        ),
+        pytest.param(b"", [(LIMIT_S - UART_BYTE_S, NOISE)], "TIMEOUT", id="never"),
+    ],
+)
+def test_a_time_limit_searches_the_unread_console(
+    monkeypatch: pytest.MonkeyPatch,
+    read_in_time: bytes,
+    unread: list[tuple[float, bytes]],
+    status: str,
+) -> None:
+    """A kernel failure unread when the stage limit ends is FAIL, not TIMEOUT."""
+    booted = (BOOT_TO_LOGIN + PROMPT).encode() + STALL + read_in_time
+    console = _Console(monkeypatch, [(1.0, booted), *unread], stall=STALL)
+    result = console.stage(stage())
+    assert result["status"] == status, result["note"]
+    assert result["elapsed"] == console.now
+
+
+def test_a_passing_capture_reads_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass just before the limit ends on time and leaves later output unread."""
+    console = _Console(monkeypatch, [(9.91, READY), (9.95, PANIC)])
+    result = console.stage(_ready_stage())
+    assert result["status"] == "PASS" and result["elapsed"] <= LIMIT_S
+    assert console.uart_read == len(READY)
+
+
+def test_old_output_behind_the_load_marker_is_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More than 64 KiB from the last program does not fail the new one."""
+    console = _Console(monkeypatch, [(1.0, READY)], prior=b"x\n" * 32768 + PANIC)
+    assert console.stage(_ready_stage())["status"] == "PASS"
+    assert not hw._linux_console_scanner.matched
+
+
+@pytest.mark.parametrize(
+    "exit_at,exit_code,status",
+    [(0.0, 4, "LOAD_FAIL"), (float("inf"), 0, "TIMEOUT")],
+    ids=["loader-exit", "loader-running"],
+)
+def test_output_without_a_load_marker_is_never_new(
+    monkeypatch: pytest.MonkeyPatch, exit_at: float, exit_code: int, status: str
+) -> None:
+    """Without the load marker an old panic, read or unread, is never scanned."""
+    console = _Console(
+        monkeypatch,
+        [(LIMIT_S + 0.15, PANIC)],
+        prior=PANIC,
+        marker=False,
+        exit_at=exit_at,
+        exit_code=exit_code,
+    )
+    assert console.stage(_ready_stage())["status"] == status
+    assert not hw._linux_console_scanner.matched
+
+
+@pytest.mark.parametrize("runner", ["sweep", "bare"])
+def test_a_trap_queued_behind_pass_is_still_read(
+    monkeypatch: pytest.MonkeyPatch, runner: str
+) -> None:
+    """A trap right behind <<PASS>> fails the run, also past 64 KiB of output."""
+    if runner == "bare":
+        hz, _ = hw.board_clock_freq("x3", {})
+        report = coremark_report(ticks=10 * hz, clock_hz=hz, iterations=20000)
+        banner, tail = report.split("\n", 1)
+        events = [(0.2, f"{banner}\n".encode()), (10.2, tail.encode())]
+    else:
+        events = [(0.2, b"<<PASS>>\r\n")]
+    ready_at, final = events[-1]
+    assert final.endswith(b"\n") and b"<<PASS>>" in final
+    noise = (b"x\n" * 32768)[: 65536 - len(final)]
+    events[-1] = (ready_at, noise + final + b"<<TRAP>>\n")
+    console = _Console(monkeypatch, events)
+    if runner == "bare":
+        result = console.stage(hw.build_stage("coremark", "x3"), timeout=30.0)
+    else:
+        app = next(iter(sweep_coremark_pro.COREMARK_PRO_PROGRAM_BY_APP))
+        result = sweep_coremark_pro.run_one(
+            REPO_ROOT, console.UART, "x3", app, "-v0", 30.0, [], ""
+        )
+    assert result["status"] == "FAIL"
+    assert b"<<TRAP>>" not in console.uart
+
+
+@pytest.mark.parametrize(
+    "exit_at,exit_code,loader_note",
+    [
+        pytest.param(
+            10.05, 0, "loader did not finish within 10s", id="exit-0-after-limit"
+        ),
+        pytest.param(
+            float("inf"), 0, "loader did not finish within 10s", id="still-running"
+        ),
+        pytest.param(5.0, 3, "load_software.py exited 3", id="exit-3"),
+    ],
+)
+def test_a_failed_loader_keeps_its_output_beside_a_kernel_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exit_at: float,
+    exit_code: int,
+    loader_note: str,
+) -> None:
+    """The kernel failure is the verdict, and the loader's outcome is still shown."""
+    with monkeypatch.context() as patch:
+        console = _Console(patch, [(4.0, PANIC)], exit_at=exit_at, exit_code=exit_code)
+        result = console.stage(_ready_stage())
+    assert result["status"] == "FAIL"
+    assert result["note"] == f"Linux failure marker on console; {loader_note}"
+
+    _stub_board(monkeypatch)
+    monkeypatch.setattr(hw, "linux_root_preflight", lambda *args, **kwargs: ["stub"])
+    for name, value in hw.linux_loader_env(ROOT).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(hw, "run_uart_stage", lambda *args, **kwargs: result)
+    monkeypatch.setattr(
+        hw.sys, "argv", ["hw_regression.py", "--board", "x3", "linux_boot"]
+    )
+    capsys.readouterr()
+    assert hw.main() == 1
+    assert "loader tail:\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "arrivals,prior,found,consumed",
+    [
+        pytest.param(
+            [(0.01, b"z\n" * 32768)], b"z\n" * 2000, False, 1 << 16, id="64-kib"
+        ),
+        pytest.param([(0.05, b"z\n"), (0.3, PANIC)], b"", False, 2, id="quiet-gap"),
+        pytest.param([], PANIC.ljust(8192), True, 4096, id="first-failure"),
+    ],
+)
+def test_the_last_console_read_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+    arrivals: list[tuple[float, bytes]],
+    prior: bytes,
+    found: bool,
+    consumed: int,
+) -> None:
+    """The last read stops at 64 KiB, at a quiet gap and at a kernel failure."""
+    console = _Console(monkeypatch, arrivals, prior=prior)
+    hw._linux_console_scanner.reset()
+    assert hw.scan_unread_console(console.UART) is found
+    assert console.uart_read == consumed
+
+
+def test_output_that_never_pauses_cannot_hold_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last read of the console ends after two seconds."""
+    console = _Console(monkeypatch, [(0.1 * i, b"z\n") for i in range(1, 1000)])
+    hw._linux_console_scanner.reset()
+    assert not hw.scan_unread_console(console.UART)
+    assert console.now == pytest.approx(hw.LINUX_LAST_READ_S)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.EIO, "fixture I/O"), TimeoutError(errno.ETIMEDOUT, "fixture")],
+    ids=["eio", "etimedout"],
+)
+@pytest.mark.parametrize(
+    "first,status",
+    [(PANIC.ljust(4096), "FAIL"), (NOISE, "TIMEOUT")],
+    ids=["panic", "noise"],
+)
+def test_a_console_read_error_keeps_what_was_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: OSError,
+    first: bytes,
+    status: str,
+) -> None:
+    """A read error after the limit loses nothing and leaves a clear message."""
+    console = _Console(monkeypatch, [(10.15, first)], error=error)
+    assert console.stage(_ready_stage())["status"] == status
+    assert console.uart_read == len(first)
+    printed = capsys.readouterr().out
+    assert ("Linux console read failed" in printed) == (status == "TIMEOUT")
+
+
+@pytest.mark.parametrize(
+    "line,marker",
+    KERNEL_REPORTS
+    + [
+        pytest.param(
+            "[    1.0] Kernel panic - not syncing\r\r\n", "Kernel panic", id="panic"
+        ),
+        pytest.param(
+            "[  780.000000] Oops: delayed post-failure trace\r\n", "Oops", id="trace"
+        ),
+        pytest.param("<<TRAP>>\r\n", "<<TRAP>>", id="trap"),
+    ],
+)
+def test_a_kernel_report_counts_behind_an_unfinished_echo(
+    line: str, marker: str
+) -> None:
+    """A report without a time stamp can follow typed text on the same line."""
+    assert hw.LinuxFailureScanner().feed(line)
+    bare = line[line.index(marker) :]
+    linux = stage()
+    for echo in ("sync", "sync\x1b[0m", "_", "7"):
+        assert hw.LinuxFailureScanner().feed(echo + bare)
+        split = hw.LinuxFailureScanner()
+        assert not split.feed(echo + bare[:2])
+        assert split.feed(bare[2:])
+        transcript = FULL_TRANSCRIPT.replace(NET_START, NET_START + echo + bare)
+        assert linux.failure_done(transcript)
+        assert not linux.judge(transcript)[0]
+
+
+def test_a_debug_line_is_no_kernel_failure() -> None:
+    """``DEBUG:`` is no ``BUG:``, in the stage's judge and in the scanner."""
+    line = "DEBUG: shell is idle\r\r\n"
+    linux = stage()
+    transcript = FULL_TRANSCRIPT.replace(NET_START, NET_START + line)
+    assert not linux.failure_done(transcript)
+    assert linux.judge(transcript)[0]
+    scanner = hw.LinuxFailureScanner()
+    assert not scanner.feed(line)
+    assert not scanner.feed("[    3.0] DE")
+    assert not scanner.feed("BUG: split between reads\r\n")
+    assert scanner.feed("DEBUG: idle, then BUG: soft lockup\r\n")
