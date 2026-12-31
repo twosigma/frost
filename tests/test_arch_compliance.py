@@ -1339,14 +1339,14 @@ def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
     # real-program bench. This exercises the checker without any submodules.
     words = [priv_state.DWORDS, 0]
     offsets = {}
-    for extension, body, fields in priv_state.records():
+    for extension, body, fields in priv_state.records(rvy=False):
         for field, value in fields.items():
             offsets[extension, body, field] = len(words)
             words.extend((value & 0xFFFF_FFFF, value >> 32))
-    assert priv_state.check_signature(words) == counts
+    assert priv_state.check_signature(words, rvy=False) == counts
     for incomplete in ([], words[:-2], [0, *words[1:]], [*words, 0, 0]):
         with pytest.raises(AssertionError):
-            priv_state.check_signature(incomplete)
+            priv_state.check_signature(incomplete, rvy=False)
 
     for name, body, field, wrong in (
         ("Smstateen", "S off senvcfg", "scause", 9),
@@ -1371,7 +1371,63 @@ def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
         corrupted = words.copy()
         corrupted[index : index + 2] = [wrong & 0xFFFF_FFFF, wrong >> 32]
         with pytest.raises(AssertionError, match=re.escape(f"{name} {body} {field}")):
-            priv_state.check_signature(corrupted)
+            priv_state.check_signature(corrupted, rvy=False)
+
+    # RVY adds writable TIDC bit 3 to mstateen0 and sstateen0 while preserving
+    # gated-zero reads once mstateen0.TIDC is cleared.
+    rvy_words = [priv_state.DWORDS, 0]
+    rvy_offsets = {}
+    for extension, body, fields in priv_state.records(rvy=True):
+        for field, value in fields.items():
+            rvy_offsets[extension, body, field] = len(rvy_words)
+            rvy_words.extend((value & 0xFFFF_FFFF, value >> 32))
+    assert priv_state.check_signature(rvy_words, rvy=True) == counts
+    assert priv_state.TIDC == 0x8
+    assert priv_state.check_signature(rvy_words if priv_state.RVY else words) == counts
+    assert rvy_words != words
+    with pytest.raises(AssertionError, match="Smstateen S all senvcfg mstateen0"):
+        priv_state.check_signature(words, rvy=True)
+    for name, body, field, wrong in (
+        ("Smstateen", "S all senvcfg", "mstateen0", priv_state.MSTATEEN0_BASE),
+        ("Ssstateen", "all S sstateen0", "sstateen", 0),
+        ("Ssstateen", "U sstateen0", "sstateen", 0),
+        ("Ssstateen", "revoked S sstateen0", "sstateen", priv_state.TIDC),
+    ):
+        index = rvy_offsets[name, body, field]
+        corrupted = rvy_words.copy()
+        corrupted[index : index + 2] = [wrong & 0xFFFF_FFFF, wrong >> 32]
+        with pytest.raises(AssertionError, match=re.escape(f"{name} {body} {field}")):
+            priv_state.check_signature(corrupted, rvy=True)
+
+    # Verify config.RVY and priv_state's default check_signature path recognize
+    # chained +define+, -D and --D spellings and respect last-definition-wins.
+    import config as verif_config
+    import importlib
+
+    saved_extra = os.environ.get("FROST_VERILATOR_EXTRA_ARGS")
+    try:
+        for extra_args, expected_rvy in (
+            ("", False),
+            ("+define+X=1+FROST_RVY=1+FROST_RVY_HYBRID=1", True),
+            ("--DFROST_RVY=1 --DFROST_RVY_HYBRID=1", True),
+            ("-DFROST_RVY=1", True),
+            ("+define+FROST_RVY=1+FROST_RVY=0", False),
+            ("-DFROST_RVY=1 --DFROST_RVY=0", False),
+        ):
+            monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+            importlib.reload(verif_config)
+            importlib.reload(priv_state)
+            assert verif_config.RVY is expected_rvy
+            assert priv_state.RVY is expected_rvy
+            expected_words = rvy_words if expected_rvy else words
+            assert priv_state.check_signature(expected_words) == counts
+    finally:
+        if saved_extra is None:
+            monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+        else:
+            monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", saved_extra)
+        importlib.reload(verif_config)
+        importlib.reload(priv_state)
 
 
 def test_vm_signature_selection(monkeypatch: pytest.MonkeyPatch) -> None:
