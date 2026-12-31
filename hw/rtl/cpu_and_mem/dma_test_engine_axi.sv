@@ -191,7 +191,7 @@ module dma_test_engine_axi #(
   );
 
   // ---- the request in flight ---------------------------------------------------------------
-  logic busy_q, write_q, burst_q, aw_valid_q, w_valid_q, ar_valid_q;
+  logic busy_q, write_q, r_wait_q, burst_q, aw_valid_q, w_valid_q, ar_valid_q;
   logic [ADDR_WIDTH-OffsetBits-1:0] line_q;
   logic [LINE_BYTES*8-1:0] wdata_q;
   logic [LINE_BYTES-1:0] wstrb_q;
@@ -248,6 +248,7 @@ module dma_test_engine_axi #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       busy_q       <= 1'b0;
+      r_wait_q     <= 1'b0;
       aw_valid_q   <= 1'b0;
       w_valid_q    <= 1'b0;
       ar_valid_q   <= 1'b0;
@@ -257,6 +258,7 @@ module dma_test_engine_axi #(
       if (req_fire) begin
         busy_q     <= 1'b1;
         write_q    <= req_write;
+        r_wait_q   <= !req_write;
         burst_q    <= burst;
         line_q     <= req_addr[ADDR_WIDTH-1:OffsetBits];
         wdata_q    <= req_wdata;
@@ -281,10 +283,9 @@ module dma_test_engine_axi #(
         resp_error_q <= i_dma_axi_bresp[1];
       end
       if (r_fire) begin
-        if (burst_q) resp_rdata_q[64*r_dword+:64] <= i_dma_axi_rdata[64*r_dword+:64];
-        else resp_rdata_q <= i_dma_axi_rdata;
         if (i_dma_axi_rlast) begin
           busy_q       <= 1'b0;
+          r_wait_q     <= 1'b0;
           resp_valid_q <= 1'b1;
           resp_id_q    <= id_q;
           resp_error_q <= r_error_q || i_dma_axi_rresp[1];
@@ -293,6 +294,16 @@ module dma_test_engine_axi #(
           r_error_q <= r_error_q || i_dma_axi_rresp[1];
         end
       end
+    end
+  end
+
+  // Sample read data whenever a read is active (r_wait_q == busy_q && !write_q).
+  // Pending dwords overwrite only the current beat slot until r_fire advances
+  // beat_q or clears r_wait_q, keeping i_dma_axi_rvalid off the 256-bit enable.
+  always_ff @(posedge i_clk) begin
+    if (r_wait_q) begin
+      if (burst_q) resp_rdata_q[64*r_dword+:64] <= i_dma_axi_rdata[64*r_dword+:64];
+      else resp_rdata_q <= i_dma_axi_rdata;
     end
   end
 
