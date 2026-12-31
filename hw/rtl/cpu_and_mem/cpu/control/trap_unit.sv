@@ -434,7 +434,9 @@ module trap_unit #(
     else d_take_armed_q <= d_int_eligible && !o_trap_taken;
   end
   logic d_request, d_take_ready_raw, d_int_take_ready;
-  assign d_request = d_int_pending && d_source_live_raw && d_take_armed_q;
+  // Keep the debug match available before the common return inhibit.
+  wire d_armed = d_int_pending && (d_halt_source_live || d_go_source_live) && d_take_armed_q;
+  assign d_request = d_armed && !mret_interrupt_inhibit;
   assign d_take_ready_raw = d_request && !i_amo_at_head && !i_device_read_at_head;
   assign d_int_take_ready = d_take_ready_raw && !trap_taken_prev;
   // dcsr.ebreak{m,s,u} for the current privilege: an ebreak here enters
@@ -640,10 +642,10 @@ module trap_unit #(
   // The AMO shield can arrive late from the coherent atomic guard.
   // Check the registered picks independently of that shield.
   (* keep = "true" *) logic m_window_raw, s_window_raw;
-  assign m_window_raw = m_int_pending && m_int_globally_enabled &&
-      !mret_interrupt_inhibit && m_take_armed_q;
-  assign s_window_raw = s_int_pending && s_int_globally_enabled &&
-      !mret_interrupt_inhibit && s_take_armed_q;
+  wire m_armed = m_int_pending && m_take_armed_q;
+  assign m_window_raw = m_armed && m_int_globally_enabled && !mret_interrupt_inhibit;
+  wire s_armed = s_int_pending && s_take_armed_q;
+  assign s_window_raw = s_armed && s_int_globally_enabled && !mret_interrupt_inhibit;
   logic m_request, s_request;
   assign m_request = m_window_raw && m_pick_live;
   assign s_request = s_window_raw && s_pick_live && !m_preempts_s;
@@ -673,13 +675,23 @@ module trap_unit #(
   //
   // A live shield vetoes every class together. Decide which sources
   // block the exception or return before applying that common veto.
-  logic m_blocks, s_blocks;
+  logic m_blocks, m_match, s_match;
   (* keep = "true" *) logic blocks_entry;
   logic entry_window, allow_exception;
-  assign m_blocks = m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
-  assign s_blocks = s_window_raw &&
-      |(s_sources & (s_sources_q | (s_int_sel[6:3] & {4{!m_preempts_s}})));
-  assign blocks_entry = d_request || (!i_csr_irq_update && (m_blocks || s_blocks));
+  // An accepted return start or take inhibits all three classes on
+  // the next cycle. Apply this common veto after the live matches so
+  // those six registered flags need not drive the per-source masks.
+  // A CSR update blocks only the two architectural classes.
+  (* keep = "true" *) logic [6:0] m_block_mask;
+  (* keep = "true" *) logic [3:0] s_block_mask;
+  assign m_block_mask = {7{m_armed}} & (m_sources_q | m_int_sel);
+  assign s_block_mask = {4{s_armed}} &
+      (s_sources_q | (s_int_sel[6:3] & {4{!m_preempts_s}}));
+  assign m_match = m_int_globally_enabled && |(m_sources & m_block_mask);
+  assign s_match = s_int_globally_enabled && |(s_sources & s_block_mask);
+  assign m_blocks = !mret_interrupt_inhibit && m_match;
+  assign blocks_entry = !mret_interrupt_inhibit &&
+      (d_armed || (!i_csr_irq_update && (m_match || s_match)));
   assign entry_window = !i_amo_at_head && !i_device_read_at_head && !trap_taken_prev;
   assign allow_exception = !entry_window || !blocks_entry;
 
@@ -798,7 +810,9 @@ module trap_unit #(
   // interrupt either wins or holds for a retry, so both block a return
   // without waiting for priority resolution.
   (* keep = "true" *) logic xret_allowed;
-  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending && allow_exception;
+  (* keep = "true" *) logic xret_window;
+  assign xret_window = base_take_gate && !trap_taken_prev && !exception_pending;
+  assign xret_allowed = xret_window && allow_exception;
   logic take_mret, take_sret, take_dret;
   assign take_mret = i_mret_start && xret_allowed;
   assign take_sret = i_sret_start && xret_allowed;
@@ -878,8 +892,10 @@ module trap_unit #(
   // The redirect uses the return address only if neither a trap nor
   // the re-entry inhibit wins. Retain all bits for the fetch checks.
   assign return_target = i_mret_start ? i_mepc : i_sret_start ? i_sepc : i_dpc;
-  assign use_return_target = !trap_requested && !trap_taken_prev &&
+  (* keep = "true" *) logic return_requested;
+  assign return_requested = !exception_pending && !trap_taken_prev &&
       (i_mret_start || i_sret_start || i_dret_start);
+  assign use_return_target = return_requested && !interrupt_ready;
   assign o_trap_target = use_return_target ? return_target : o_trap_entry_target;
 
   // Prepare the masked exception value independently of the interrupt
