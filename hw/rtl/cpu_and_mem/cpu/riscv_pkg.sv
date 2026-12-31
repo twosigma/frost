@@ -4245,21 +4245,23 @@ package riscv_pkg;
   localparam int unsigned YAccLenW = 12;
 
   function automatic yacc_t yaccess_decode(input yval_t authority);
+    yacc_t acc;
     ydrv_t d;
     ycand_t k;
     ybounds_t b;
     d = ydrv(authority);
     k = ybounds_cand(authority.addr, authority.meta, d);
     b = ybounds_sel(k, d.malformed);
-    yaccess_decode.top = b.top;
-    yaccess_decode.base = b.base;
-    yaccess_decode.cand = k;
-    yaccess_decode.ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
-    yaccess_decode.r = authority.meta[YMetaApLo+2];
-    yaccess_decode.w = authority.meta[YMetaApLo+1];
+    acc.top = b.top;
+    acc.base = b.base;
+    acc.cand = k;
+    acc.ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
+    acc.r = authority.meta[YMetaApLo+2];
+    acc.w = authority.meta[YMetaApLo+1];
     // b.base == 0 && b.top[XLEN], with the selection after the tests.
-    yaccess_decode.infinite = !d.malformed &&
+    acc.infinite = !d.malformed &&
         (k.a_hi ? ((k.base1 == '0) && k.top1[XLEN]) : ((k.base0 == '0) && k.top0[XLEN]));
+    yaccess_decode = acc;
   endfunction
 
   // yaccess_range_ok says whether the decoded authority allows a data access
@@ -4383,10 +4385,12 @@ package riscv_pkg;
     logic infinite;
   } yspan_t;
   function automatic yspan_t yspan_decode(input yacc_t c, input logic is_write);
-    yspan_decode.top = c.top;
-    yspan_decode.base = c.base;
-    yspan_decode.ok = c.ok && (is_write ? c.w : c.r);
-    yspan_decode.infinite = c.infinite;
+    yspan_t span;
+    span.top = c.top;
+    span.base = c.base;
+    span.ok = c.ok && (is_write ? c.w : c.r);
+    span.infinite = c.infinite;
+    yspan_decode = span;
   endfunction
   function automatic logic yspan_ok(input yspan_t s, input logic [XLEN-1:0] first,
                                     input logic [XLEN-1:0] last, input logic translation_active);
@@ -4875,14 +4879,21 @@ package riscv_pkg;
   } ypcc_chk_t;
 
   function automatic ypcc_chk_t ypcc_chk(input logic [XLEN-1:0] addr, input ypcc_t p);
-    ybounds_t b;
+    ypcc_chk_t chk;
+    ybounds_t  b;
     b = ybounds(addr, p.meta, p.drv);
-    ypcc_chk.top = b.top;
-    ypcc_chk.base = b.base;
-    ypcc_chk.ok = p.ctag && !p.meta[YMetaCT] && p.meta[YMetaX] && !p.drv.malformed;
-    ypcc_chk.infinite = (b.base == '0) && b.top[XLEN];
-    ypcc_chk.wrap_ok = (b.base == '0) && (b.top >= (XLEN + 1)'(2));
+    chk.top = b.top;
+    chk.base = b.base;
+    chk.ok = p.ctag && !p.meta[YMetaCT] && p.meta[YMetaX] && !p.drv.malformed;
+    chk.infinite = (b.base == '0) && b.top[XLEN];
+    chk.wrap_ok = (b.base == '0) && (b.top >= (XLEN + 1)'(2));
+    ypcc_chk = chk;
   endfunction
+
+  // ypcc_chk('0, YPccRoot), the reset value of rvy_pcc's check operands. It is
+  // written out because the native Yosys reader cannot evaluate the function
+  // as a constant. rvy_pcc's p_chk_matches_pcc compares the two after reset.
+  localparam ypcc_chk_t YPccRootChk = {1'b1, XLEN'(0), XLEN'(0), 1'b1, 1'b1, 1'b1};
 
   // The PCC check of the instruction at pc (cheri_fetch_addr_check in the
   // Sail): {first parcel fails, second parcel fails}. The first parcel needs
