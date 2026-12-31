@@ -57,6 +57,7 @@ module vec_int_lane (
   vec_pkg::sew_e s0_sew;
   logic [63:0] s0_a, s0_b;
   logic [7:0] s0_mask;
+  logic s0_shift_left, s0_shift_sra, s0_shift_rot;
   always_ff @(posedge i_clk) begin
     if (i_rst) s0_valid <= 1'b0;
     else s0_valid <= i_valid;
@@ -65,6 +66,9 @@ module vec_int_lane (
     s0_a <= i_a;
     s0_b <= i_b;
     s0_mask <= i_mask;
+    s0_shift_left <= (i_op == vec_pkg::VI_SLL) || (i_op == vec_pkg::VI_ROL);
+    s0_shift_sra <= (i_op == vec_pkg::VI_SRA);
+    s0_shift_rot <= (i_op != vec_pkg::VI_SLL) && (i_op != vec_pkg::VI_SRL);
   end
 
   // Byte i starts an element.
@@ -135,7 +139,7 @@ module vec_int_lane (
   logic left;
   logic [63:0] right_stage[7];
   logic [63:0] shift_sel;
-  assign left = (s0_op == vec_pkg::VI_SLL) || (s0_op == vec_pkg::VI_ROL);
+  assign left = s0_shift_left;
   for (genvar i = 0; i < 64; i++) begin : g_direction
     assign right_stage[0][i] = left ? s0_a[63-i] : s0_a[i];
     assign shift_sel[i] = left ? right_stage[6][63-i] : right_stage[6][i];
@@ -156,8 +160,7 @@ module vec_int_lane (
           assign rhs[f]  = 1'b0;
         end else begin : g_shift
           wire r = right_stage[k][Base+(P+D)%W];
-          wire fill_r = (s0_op == vec_pkg::VI_SRA) ? s0_a[Base+W-1] :
-                        (s0_op != vec_pkg::VI_SLL) && (s0_op != vec_pkg::VI_SRL) && r;
+          wire fill_r = s0_shift_sra ? s0_a[Base+W-1] : s0_shift_rot && r;
           assign step[f] = left ? s0_b[64-W-Base+k] : s0_b[Base+k];
           assign rhs[f]  = P + D >= W ? fill_r : r;
         end
