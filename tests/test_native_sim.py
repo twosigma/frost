@@ -1364,9 +1364,12 @@ module cpu_ooo (input logic i_clk);
         ($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6)) ? 0 : 64'h100;
     dbg_rob_commit_2_reg_pc <= ($test$plusargs("RESTART_SECOND") &&
         frost.post_rst_step == 12) ? 0 : 64'h104;
-    csr_priv <= ($test$plusargs("SUPERVISOR_ZERO") &&
-        (($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6) ||
-         ($test$plusargs("RESTART_SECOND") && frost.post_rst_step == 12))) ? 2'd1 : 2'd3;
+    if (($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6) ||
+        ($test$plusargs("RESTART_SECOND") && frost.post_rst_step == 12)) begin
+      if ($test$plusargs("USER_ZERO")) csr_priv <= 2'd0;
+      else if ($test$plusargs("SUPERVISOR_ZERO")) csr_priv <= 2'd1;
+      else csr_priv <= 2'd3;
+    end else csr_priv <= 2'd3;
   end
   logic [1:0] instruction_retired_count = 2'd2;
   logic [1:0] commit_branch_retired_count = 2'd1;
@@ -2204,6 +2207,7 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     for probe in ("+RESTART_FIRST", "+RESTART_SECOND"):
         reject_save("program_restart", stream, probe)
         run("marker", 0, stream, probe, "+SUPERVISOR_ZERO")
+        run("marker", 0, stream, probe, "+USER_ZERO")
     run("marker", 0, stream, "+RESTART_FIRST", "+SYSTEM_RESET")
     entry_ckpt = str(work_dir / "entry.ckpt")
     for cut in ("25", "28"):

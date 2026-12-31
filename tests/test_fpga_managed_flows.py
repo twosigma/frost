@@ -3068,12 +3068,16 @@ def test_coremark_pro_cjpeg_skip_build_expects_ddr(
 
 
 @pytest.mark.parametrize("has_ddr", [True, False])
+@pytest.mark.parametrize("extra", [[], ["--skip-build"]], ids=["build", "prebuilt"])
 def test_coremark_pro_cjpeg_rejects_bram_before_build_or_target(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], has_ddr: bool
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    has_ddr: bool,
+    extra: list[str],
 ) -> None:
-    """An explicit BRAM request or a board without DDR fails before build or load."""
+    """Reject unavailable DDR before opening or building the cjpeg image."""
     monkeypatch.setattr(
-        sys, "argv", ["load_software.py", "x3", "coremark_pro_cjpeg", "-v1"]
+        sys, "argv", ["load_software.py", "x3", "coremark_pro_cjpeg", "-v1", *extra]
     )
     monkeypatch.setitem(loader.BOARD_CONFIG["x3"], "has_ddr", has_ddr)
     if has_ddr:
@@ -3087,6 +3091,9 @@ def test_coremark_pro_cjpeg_rejects_bram_before_build_or_target(
         )
     monkeypatch.setattr(
         loader, "compile_app_for_board", lambda *a, **k: pytest.fail("build ran")
+    )
+    monkeypatch.setattr(
+        loader, "validate_prebuilt_app", lambda *a, **k: pytest.fail("validation ran")
     )
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
