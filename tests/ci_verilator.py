@@ -1258,7 +1258,7 @@ def profile_job_costs(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
 
 
 def tier1_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
-    """Select the Tier-1 scalar DDR program rows for a secondary profile.
+    """Select the Tier-1 DDR program rows for a configuration profile.
 
     Drops dedicated vector-named DDR rows unconditionally, strips coverage and
     calibration metadata, excludes rows with any vector test when
@@ -1354,7 +1354,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--extended", action="store_true", help="select opt-in shards")
     mode.add_argument(
-        "--tier1", action="store_true", help="select Tier-1 scalar DDR shards"
+        "--tier1", action="store_true", help="select Tier-1 DDR shards for the profile"
     )
     mode.add_argument(
         "--tier3", action="store_true", help="select Tier-3 weekly sweep shards"
