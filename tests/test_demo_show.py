@@ -76,12 +76,50 @@ def _filelist_inputs(filelist: Path, visited: set[Path]) -> Iterator[Path]:
             yield resolve(token)
 
 
-def _root_includes(makefile: Path) -> set[Path]:
-    """Return the files named by a makefile's `include $(ROOT)/...` lines."""
-    text = makefile.read_text(encoding="utf-8")
-    return {
-        REPO_ROOT / name for name in re.findall(r"(?m)^include \$\(ROOT\)/(\S+)", text)
-    }
+def _makefile_inputs(
+    directory: Path, goal: str, *assignments: str, exported_root: Path | None = None
+) -> set[Path]:
+    """Read Make's active inputs for a build without running its recipes."""
+    env = {"PATH": os.environ.get("PATH", os.defpath)}
+    if exported_root is not None:
+        env["ROOT"] = str(exported_root)
+    marker = "FROST_DEMO_MAKEFILES="
+    # Keep MAKECMDGOALS as seen by include guards and select a probe recipe.
+    query = (
+        ".PHONY: frost-demo-makefiles\n"
+        "frost-demo-makefiles:\n"
+        f"\t@$(info {marker}$(MAKEFILE_LIST)) :\n"
+    )
+    command = [
+        "make",
+        "--no-print-directory",
+        "-n",
+        "-f",
+        "Makefile",
+        "--eval",
+        query,
+        f"MAKECMDGOALS={goal}",
+        *assignments,
+        "frost-demo-makefiles",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    invocation = f"{directory} {goal or 'default goal'} {' '.join(assignments)}"
+    assert result.returncode == 0, f"{invocation}\n{result.stdout}\n{result.stderr}"
+    lists = [
+        line.removeprefix(marker).split()
+        for line in result.stdout.splitlines()
+        if line.startswith(marker)
+    ]
+    assert len(lists) == 1 and "Makefile" in lists[0], (invocation, result.stdout)
+    return {(directory / path).resolve() for path in lists[0]}
 
 
 def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
@@ -103,8 +141,8 @@ def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
     return copies
 
 
-def test_demo_docker_stages_external_inputs() -> None:
-    """Check staging for filelist, native Makefile and imported module inputs."""
+def test_demo_docker_stages_external_inputs(tmp_path: Path) -> None:
+    """Check staging for the demo's filelist, Makefile and Python inputs."""
     dockerfile = REPO_ROOT / "demo/Dockerfile"
     copies = _demo_build_copies(dockerfile)
     rules = []
@@ -124,14 +162,41 @@ def test_demo_docker_stages_external_inputs() -> None:
         for path in checkout.closure(["sw/apps/compile_app.py"], imports_only=True)
     }
     assert REPO_ROOT / "fpga/common/zvvm.py" in modules
-    includes = _root_includes(REPO_ROOT / "hw/sim/native/Makefile")
-    assert REPO_ROOT / "hw/sim/rvy_options.mk" in includes
+    native = REPO_ROOT / "hw/sim/native"
+    includes: set[Path] = set()
+    for threads in (1, 4, 8):
+        includes |= _makefile_inputs(
+            native,
+            "build",
+            f"THREADS={threads}",
+            "ASSERTIONS=1",
+            "SAVABLE=0",
+            "PORTABLE=1",
+            "STATIC_RUNTIME=1",
+            f"SIM_BUILD={tmp_path / 'sim_build'}",
+        )
+    for app in ("hello_world", "coremark"):
+        directory = REPO_ROOT / "sw/apps" / app
+        for tier in ("bram", "ddr"):
+            # stage-app forwards ROOT and its Make assignments to compile_app.py.
+            assignments = (f"APP={app}", f"MEM_CONFIG={tier}")
+            includes |= _makefile_inputs(native, "stage-app", *assignments)
+            for goal in ("clean", ""):
+                includes |= _makefile_inputs(
+                    directory, goal, *assignments, exported_root=REPO_ROOT
+                )
+    includes |= _makefile_inputs(RAYTRACE_DIR, "clean")
+    for size in ("full", "small"):
+        includes |= _makefile_inputs(
+            RAYTRACE_DIR, "", f"RAYTRACE_SIZE={size}", "MEM_CONFIG=bram"
+        )
     filelist_inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))
     inputs = filelist_inputs | includes | modules
     for source in sorted(inputs):
+        assert source.is_relative_to(REPO_ROOT), (
+            f"Build input outside checkout: {source}"
+        )
         relative = source.relative_to(REPO_ROOT)
-        if relative.is_relative_to("hw/rtl"):
-            continue
         assert source.exists(), f"Missing build input {relative}"
         source_and_parents = {source, *source.parents}
         # Docker applies the last matching rule for the file or an ancestor.
