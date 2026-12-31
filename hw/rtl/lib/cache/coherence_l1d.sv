@@ -5138,31 +5138,31 @@ module coherence_l1d #(
         LocalMerge: if (!(atomic_sc_q && !local_sc_match)) phase_base = Update;
         LocalFail: if (o_sc_result_valid && i_sc_result_ready) phase_base = LocalRelease;
         LocalRelease: phase_base = Idle;
-        Freeze: if (wb_freeze_ready[freeze_slot_q])
-          phase_base = eviction_update && update_ready ? UpdateWait : Update;
-        Update:
-        if (update_ready) begin
-          if (operation_q != ProbeOp) phase_base = UpdateWait;
-          else if (probe_absorbed_q) phase_base = ProbeAbsorb;
-          else if (probe_reply_eligible) phase_base = Idle;
-          else phase_base = ProbeReply;
-        end
-        UpdateWait:
-        if (update_complete) begin
-          if (next_lookup) phase_base = LookupWait;
-          else case (operation_q == MaintOp ? MaintOp : retiring.op)
-            StoreOp: phase_base = Idle;
-            AtomicWriteOp: phase_base = atomic_local_q ? LocalRelease : Idle;
-            default: phase_base = Idle;
-          endcase
-        end
+        Freeze, Update, UpdateWait: phase_base = Idle;
         ProbeAbsorb: ;
         ProbeReply: if (probe_reply_eligible) phase_base = Idle;
         default: phase_base = Idle;
       endcase
     end
   end
-  // When inactive only phase_base contributes, holding the current phase.
+  // Array readiness can depend on all eight read slots via a fused eviction.
+  // Form each write phase in parallel with phase_base. Only the active
+  // phase contributes. Maintenance has no retiring store or local atomic.
+  (* keep = "true" *) wire [3:0] phase_freeze, phase_update, phase_retire;
+  wire [3:0] after_update = operation_q != ProbeOp ? UpdateWait :
+      probe_absorbed_q ? ProbeAbsorb : probe_reply_eligible ? Idle : ProbeReply;
+  wire [3:0] after_retire = next_lookup ? LookupWait :
+      operation_q != MaintOp && retiring.op == AtomicWriteOp && atomic_local_q ?
+      LocalRelease : Idle;
+  assign phase_freeze = active && phase_q == Freeze ?
+      (!wb_freeze_ready[freeze_slot_q] ? Freeze :
+       eviction_update && update_ready ? UpdateWait : Update) : Idle;
+  assign phase_update = active && phase_q == Update ?
+      (update_ready ? after_update : Update) : Idle;
+  assign phase_retire = active && phase_q == UpdateWait ?
+      (update_complete ? after_retire : UpdateWait) : Idle;
+  wire [3:0] phase_write = phase_freeze | phase_update | phase_retire;
+  // A retiring store continues through phase_continue below.
   wire [3:0] phase_credit = (phase_store_miss || phase_read_miss || phase_acquire_hold ||
       (phase_fast_prefetch && !store_push)) ? Acquire : Idle;
   // Keep the grant veto outside the phase muxes. Decode the same retiring
@@ -5171,7 +5171,7 @@ module coherence_l1d #(
       operation_q == PrefetchOp && !array_hit && prefetch_ep_free && prefetch_accept;
   wire phase_continue = active && phase_q == UpdateWait && update_complete && !next_lookup &&
       operation_q != MaintOp && retiring.op == StoreOp && store_continue;
-  wire [3:0] phase_choice = phase_base | idle_phase_rest | phase_credit |
+  wire [3:0] phase_choice = phase_base | phase_write | idle_phase_rest | phase_credit |
       (phase_prefetch_miss ? Acquire : Idle) | (phase_continue ? Lookup : Idle);
   wire [3:0] phase_next;
   for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_phase_select

@@ -106,11 +106,11 @@ line32: select -assert-count 878 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 741 t:$anyseq
-multi: select -assert-count 757 t:$anyseq
-stream: select -assert-count 813 t:$anyseq
-four: select -assert-count 1147 t:$anyseq
-line32: select -assert-count 813 t:$anyseq
+single: select -assert-count 717 t:$anyseq
+multi: select -assert-count 732 t:$anyseq
+stream: select -assert-count 788 t:$anyseq
+four: select -assert-count 1122 t:$anyseq
+line32: select -assert-count 788 t:$anyseq
 autoname t:$anyseq
 # Compare the internal page-filter and read-flag terms after pairing free cells.
 select -assert-min 1 w:$*coherence_l1d_page_filter.sv*
@@ -133,21 +133,21 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 882 t:$anyseq
+single: select -assert-count 858 t:$anyseq
 single: select -assert-count 81 t:$anyseq n:*_gold %i
-single: select -assert-count 189 t:$anyseq n:*_gate %i
-multi: select -assert-count 865 t:$anyseq
+single: select -assert-count 165 t:$anyseq n:*_gate %i
+multi: select -assert-count 840 t:$anyseq
 multi: select -assert-count 60 t:$anyseq n:*_gold %i
-multi: select -assert-count 169 t:$anyseq n:*_gate %i
-stream: select -assert-count 879 t:$anyseq
-four: select -assert-count 1215 t:$anyseq
+multi: select -assert-count 144 t:$anyseq n:*_gate %i
+stream: select -assert-count 854 t:$anyseq
+four: select -assert-count 1190 t:$anyseq
 stream: select -assert-count 59 t:$anyseq n:*_gold %i
 four: select -assert-count 61 t:$anyseq n:*_gold %i
-stream: select -assert-count 168 t:$anyseq n:*_gate %i
-four: select -assert-count 170 t:$anyseq n:*_gate %i
-line32: select -assert-count 880 t:$anyseq
+stream: select -assert-count 143 t:$anyseq n:*_gate %i
+four: select -assert-count 145 t:$anyseq n:*_gate %i
+line32: select -assert-count 855 t:$anyseq
 line32: select -assert-count 60 t:$anyseq n:*_gold %i
-line32: select -assert-count 169 t:$anyseq n:*_gate %i
+line32: select -assert-count 144 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 l1d_twin_single: select -assert-min 238 @blk
