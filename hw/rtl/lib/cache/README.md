@@ -1191,8 +1191,10 @@ register serves in rotation. Each engine registers its result handshake
 (`result_taken_q`) and leaves `Result` on the next cycle, offering nothing
 meanwhile, so the handshake loads one flop per engine rather than the
 engine's phase or the image registers. A free engine samples the write data
-on each edge. The dispatch edge captures the same packet as the control
-fields, and the engine holds the bytes while busy.
+on each edge. A local copy of the Free state enables just these bytes. The
+copy clears on dispatch and sets on reset, a retry or result retirement.
+The dispatch edge captures the same packet as the control fields, and the
+engine holds the bytes while busy.
 An idle grant register loads on every
 cycle (a ready buffer's grant, else the presented result) and is selected
 when a buffer is ready or an engine offers.

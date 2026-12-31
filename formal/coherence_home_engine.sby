@@ -34,16 +34,16 @@ script free_undefined.ys
 prep -top coherence_home_engine -flatten
 memory_map
 opt
-~rvy: select -assert-count 34 t:$check r:FLAVOR=assert %i
+~rvy: select -assert-count 35 t:$check r:FLAVOR=assert %i
 ~rvy: select -assert-count 9 t:$check r:FLAVOR=cover %i
 # RVY: the capability tag checks add properties.
-coh_home_engine_rvy_prove: select -assert-count 38 t:$check r:FLAVOR=assert %i
+coh_home_engine_rvy_prove: select -assert-count 39 t:$check r:FLAVOR=assert %i
 coh_home_engine_rvy_prove: select -assert-count 11 t:$check r:FLAVOR=cover %i
-coh_home_engine64_rvy_prove: select -assert-count 38 t:$check r:FLAVOR=assert %i
+coh_home_engine64_rvy_prove: select -assert-count 39 t:$check r:FLAVOR=assert %i
 coh_home_engine64_rvy_prove: select -assert-count 11 t:$check r:FLAVOR=cover %i
-coh_home_engine_rvy_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+coh_home_engine_rvy_cover: select -assert-count 39 t:$check r:FLAVOR=assert %i
 coh_home_engine_rvy_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
-coh_home_engine_rvy_mutant_cover: select -assert-count 34 t:$check r:FLAVOR=assert %i
+coh_home_engine_rvy_mutant_cover: select -assert-count 35 t:$check r:FLAVOR=assert %i
 coh_home_engine_rvy_mutant_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]

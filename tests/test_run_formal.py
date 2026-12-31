@@ -18773,7 +18773,7 @@ TWIN_COMPARISONS = {
         top="coherence_home_engine",
         gold_inputs=HOME_ENGINE_TWIN_GOLD,
         gate_inputs=HOME_ENGINE_TWIN_GATE,
-        registers=17,
+        registers=18,
         clock="i_clk",
         gold_only_free=106,
         gate_only_free=106,
@@ -18792,7 +18792,7 @@ TWIN_COMPARISONS = {
             *HOME_ENGINE_TWIN_GATE,
             "chparam -set LINE_BYTES 64 coherence_home_engine",
         ),
-        registers=17,
+        registers=18,
         clock="i_clk",
         gold_only_free=207,
         gate_only_free=207,
@@ -18811,7 +18811,7 @@ TWIN_COMPARISONS = {
             *HOME_ENGINE_TWIN_GATE,
             "chparam -set ADDR_WIDTH 40 coherence_home_engine",
         ),
-        registers=17,
+        registers=18,
         clock="i_clk",
         gold_only_free=106,
         gate_only_free=106,
@@ -18824,7 +18824,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
-        registers=323,
+        registers=325,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -18839,7 +18839,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
-        registers=516,
+        registers=519,
         clock="i_clk",
         gold_only_free=1626,
         gate_only_free=1626,
@@ -18862,7 +18862,7 @@ TWIN_COMPARISONS = {
             HOME_TWIN_SMALL_PARAMS,
             "chparam -set ADDR_WIDTH 40 coherence_home",
         ),
-        registers=323,
+        registers=325,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -23568,7 +23568,7 @@ def test_coherence_sc_wa_contract() -> None:
         assert "../hw/rtl/lib/cache/coherence_home.sv" in prove_cfg["[files]"]
         assert "../hw/rtl/lib/cache/coherence_home_array.sv" in prove_cfg["[files]"]
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in prove_script
-        expected_asserts = 183 if stages == 0 else 192
+        expected_asserts = 184 if stages == 0 else 193
         assert (
             f"select -assert-count {expected_asserts} t:$check r:FLAVOR=assert %i"
             in prove_script
