@@ -125,9 +125,11 @@ lists items without running item setup.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
-to the container. An empty `FROST_RVY_LLVM` is forwarded. To select a custom
-[RVY compiler](#rvy-compiler) inside the container, set its path at or under
-`/workspace`. The wrapper uses the image's setting for other host paths.
+to the container. An empty `FROST_RVY_LLVM` is forwarded and overrides the
+image's setting, disabling the RVY compiler for that command. To select a
+custom [RVY compiler](#rvy-compiler) inside the container, set its path at
+or under `/workspace`. For any other host path, the wrapper prints a note and
+keeps the image's `/opt/rvy-llvm`.
 `FROST_CI_PROFILE` selects a registered architectural build
 profile from `tests/ci_config.py` (defaulting unset/blank to the active Tier-0
 profile; see
@@ -218,7 +220,7 @@ in DDR. Its boot stub and stack use on-chip memory. See the
 
 ## RVY compiler
 
-The normal image builds the
+The `frost` Docker image builds the
 [CHERI Alliance LLVM fork maintained by Capabilities Limited](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project)
 from commit `0fe2e9c43233` of `rvy-0910-upstream`. The installation at
 `/opt/rvy-llvm` contains Clang, LLD, LLVM binary tools and compiler-rt builtins
@@ -237,9 +239,9 @@ The [RVY directed programs](../sw/apps/rvy_directed) use the installed compiler
 and select their program ABI by profile. Use the hardware configuration for
 the selected profile.
 
-`FROST_PURECAP=1` uses the BRAM memory configuration, which runs the program
-from on-chip memory. The compiler generates scalar code for capability
-pointers.
+`FROST_PURECAP=1` requires the default `MEM_CONFIG=bram` configuration, which
+runs the program from on-chip memory. The compiler generates scalar code for
+capability pointers.
 
 ### Building it outside the image
 
@@ -328,8 +330,8 @@ the language lockfiles consistent. Some constraints that are easy to break:
   the commit in `RVY_LLVM_VERSION`. The install contains the tools named in
   `LLVM_DISTRIBUTION_COMPONENTS`. The stage verifies the pinned Clang revision
   and the tool entry points. After an update, run
-  `./scripts/frost.py run python3 -m pytest -q tests/test_fpga_rvy_build.py`,
-  which compiles the purecap programs, and the RVY directed programs.
+  `./scripts/frost.py run python3 -m pytest -q tests/test_fpga_rvy_build.py`
+  (which compiles the 25 purecap programs) and run the RVY directed programs.
 - QuickCheckVEngine builds in its own stage with Ubuntu's GHC, which must
   report `GHC_VERSION`; `QCVENGINE_HACKAGE_INDEX_STATE` fixes its Haskell
   dependencies. A Sail release can change the configuration schema or its

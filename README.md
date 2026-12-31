@@ -157,12 +157,13 @@ the CHERI Alliance's model
 compare capability instructions yet.
 
 The [FPGA builds](fpga/README.md#rvy-design) include RVY. A simulation still
-needs two Verilog defines for it. This command runs a small program whose RVY
-instructions are written as raw encodings, so the image's GCC can build it:
+needs two Verilog defines for it. This command compiles Hello World with
+capability pointers and simulates it:
 
 ```bash
+FROST_PURECAP=1 \
 FROST_VERILATOR_EXTRA_ARGS='+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1' \
-  ./scripts/frost.py cocotb rvy_inva_jump
+  ./scripts/frost.py cocotb hello_world
 ```
 
 The
