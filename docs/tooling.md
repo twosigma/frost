@@ -5,8 +5,9 @@ synthesis-check, and formal tools.
 
 ## Getting started
 
-The simulation runs on an x86-64 Linux host with Git, Docker, and Python 3.12
-or newer. Build the image and simulate the SoC running Hello World.
+Use an x86-64 Linux host with Git, Docker with BuildKit, and Python 3.12 or
+newer available as `python3`. `docker info` checks access to the Docker daemon.
+Build the image and simulate the SoC running Hello World.
 
 ```bash
 git clone --recurse-submodules https://github.com/twosigma/frost.git

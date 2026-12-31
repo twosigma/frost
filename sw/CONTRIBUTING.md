@@ -34,12 +34,14 @@ no `make size` target. Only the initial BRAM program (`hello_world`; VCU118 boot
 `bootrom`) needs `GENERATE_IMEM_INIT=1`, which writes the split instruction-BRAM init
 files that Vivado reads.
 
-`build_all_apps.py` looks for a Makefile in each non-hidden directory
-directly under `sw/apps`. To run the app elsewhere, register it:
+`build_all_apps.py` looks for a Makefile in each non-hidden directory directly
+under `sw/apps`. Run a bare-metal app that prints `<<PASS>>` on success with
+`./scripts/frost.py native <app>`. For the cocotb runner and the FPGA loader,
+register the app in the following places.
 
 | To run it in | Register it in |
 |--------------|----------------|
-| Simulation | A `CocotbRunConfig` entry in `TEST_REGISTRY`, `tests/test_run_cocotb.py` |
+| Cocotb | A `CocotbRunConfig` entry in `TEST_REGISTRY`, `tests/test_run_cocotb.py` |
 | The FPGA loader | `VALID_APPS` in `fpga/load_software/load_software.py` and `valid_apps` in `fpga/load_software/load_software.tcl` |
 
 The [FPGA regression selection](../fpga/README.md#hardware-regression)
