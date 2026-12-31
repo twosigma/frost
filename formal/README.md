@@ -12,6 +12,17 @@ in `FORMAL_TARGETS`. An explicit `--target` also selects an entry's
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 
+Locally and in CI, `tests/formal_process.py` sets `YOSYS_MAX_THREADS=1` in
+the child environment, overriding any value in the calling shell. This
+covers every Yosys process of the SymbiYosys runs that it starts,
+including model preparation and witness replay. Only the `read_slang`
+front end still uses its own threads, while it reads the sources. Threaded
+`opt_clean` in Yosys 0.70 can remove live memory write ports (Yosys issue
+6418). Separate proof workers can still run in parallel.
+`tests/test_rvy_cap_mutation.py` and `tests/test_rvy_vec_head_mutation.py`
+start `sby` themselves, in CI too, and do not set the limit. For these and
+any other direct `sby` run, set `YOSYS_MAX_THREADS=1` in the environment.
+
 When a model build fails, the runner prints the Yosys step and its
 return code or the termination notice from SymbiYosys. If the step
 created a log, the runner shows up to 20 lines from its last 16 KiB,
@@ -594,11 +605,12 @@ induction the issue rules of `vec_unit` that keep port sharing and read-ahead
 apart. `vec_dot_fp_pair` checks numerical results, flushes, traps and restarts
 in simulation.
 
-`vec_pair_walk` runs Yosys on one thread. With several threads, `opt_clean` of
+`vec_pair_walk` and `vec_pair_bf16` also set the one-thread limit in
+their Yosys scripts. With several threads, `opt_clean` of
 Yosys 0.70 can remove write ports of a memory that is in use, because one
 thread rebuilds a hash table while others look up memories in it (upstream
 Yosys issue 6418). The proof would then check a design with a memory that is
-never written. This design, with 106 written or initialised memories, lost
+never written. `vec_pair_walk`, with 106 written or initialised memories, lost
 write ports that way, and so did a small test design with 51. No rule for which
 designs can be hit has been established here.
 
@@ -678,10 +690,11 @@ The hosted limits in `tests/run_vec_fp_v512.py` allow at least 2.42 times
 the measured container CPU seconds, in whole minutes. Each limit applies to both
 the runner and SBY. With two workers, a 12 GB memory cap and 600 seconds
 for setup, the job plan rounds up to 1,919 seconds. The job allows 78
-minutes. The driver stages a temporary proof tree for each replay.
+minutes. The driver stages a temporary proof tree for each replay and
+uses the same one-thread Yosys limit as the other proof runs.
 
 ```sh
-./scripts/frost.py run env YOSYS_MAX_THREADS=1 python3 tests/run_vec_fp_v512.py vec_fp_due unpaired_prove
+./scripts/frost.py run python3 tests/run_vec_fp_v512.py vec_fp_due unpaired_prove
 ```
 
 Use the same names as at 256 for `vec_fp_cut`, `vec_fp_due`,
@@ -3195,7 +3208,7 @@ Run them from `formal/`, the base for their `[files]` paths.
 For example, from the repository root, run
 
 ```sh
-./scripts/frost.py run bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
+./scripts/frost.py run env YOSYS_MAX_THREADS=1 bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
 ```
 
 Both `core_restore_wfi` tasks use 64 frames with the same CPU model and
@@ -5621,7 +5634,8 @@ A cover establishes only that its witness can occur.
    are `opt` and `opt_expr` with `-keepdc`, argument-free
    `memory_collect`, `memory_map -keepdc`,
    `setundef -anyseq`, the default `techmap`, `prep -top`,
-   `setenv YOSYS_MAX_THREADS 1`, and the listed
+   `setenv YOSYS_MAX_THREADS 1` (the runner already sets this before
+   launching SymbiYosys), and the listed
    commands that read sources, scope, select, edit properties or manage
    designs. Plain `opt`, `opt` with `-fast`, `-full` or `-purge`,
    `opt -keepdc -mux_bool -fine`,
