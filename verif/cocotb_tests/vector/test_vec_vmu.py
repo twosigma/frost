@@ -1845,19 +1845,33 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
     addresses = [lower, pages[1] << 12 if sector == 127 else lower + 32]
     for store in (0, 1):
         for first in (0, 1):
-            # Cancel during gather, with the upper request stalled as
-            # the lower error returns, or after both requests issue.
-            for errors, cancel in (
-                (0, None),
-                (1, None),
-                (2, None),
-                (3, None),
-                (0, 4),
-                (1, 17),
-                (2, 18),
+            # Cancel before either transfer, between requests, or on
+            # each side of consecutive replies. Include a stalled upper
+            # request with a lower error on the cancellation edge.
+            for errors, cancel, second in (
+                (0, None, 30),
+                (1, None, 30),
+                (2, None, 30),
+                (3, None, 30),
+                (0, 4, 30),
+                (1, 17, 30),
+                (2, 18, 30),
+                (0, None, 18),
+                (1, None, 18),
+                (2, None, 18),
+                (3, None, 18),
+                (0, 10, 18),
+                (0, 11, 18),
+                (0, 12, 18),
+                (0, 16, 18),
+                (0, 17, 18),
+                (0, 18, 18),
+                (0, 19, 18),
             ):
-                if cancel == 17 and first:
-                    continue  # Only the lower request will be accepted.
+                stall_upper = cancel == 17 and second == 30
+                lower_only = stall_upper or cancel == 11
+                if lower_only and first:
+                    continue
                 put(
                     dut,
                     clk=0,
@@ -1894,18 +1908,23 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                 put(dut, cmd_valid=0)
                 ids: list[int] = []
                 written = 0
-                replies = (17,) if cancel == 17 else (17, 30)
+                if cancel in (4, 10):
+                    replies: tuple[int, ...] = ()
+                elif lower_only:
+                    replies = (17,)
+                else:
+                    replies = (17, second)
                 for cycle in range(60):
                     put(
                         dut,
                         lc_req_ready=int(
-                            cycle >= 10 and (cancel != 17 or not ids or cycle >= 17)
+                            cycle >= 10 and (not stall_upper or not ids or cycle >= 17)
                         ),
                         cancel_run=int(cycle == cancel),
                         lc_resp_valid=0,
                         lc_resp_error=0,
                     )
-                    if cycle in replies and cancel != 4:
+                    if cycle in replies:
                         assert len(ids) == len(replies)
                         half = first if cycle == 17 else 1 - first
                         put(
@@ -1919,14 +1938,14 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                     assert not int(dut.o_fatal.value) and not int(
                         dut.o_vmt_done_valid.value
                     )
-                    if cancel == 17:
+                    if stall_upper:
                         if cycle == 16:
                             assert int(dut.o_lc_req_valid.value)
                             assert int(dut.o_lc_req_addr.value) == addresses[1]
                         if cycle >= 17:
                             assert not int(dut.o_lc_req_valid.value)
                     if int(dut.o_lc_req_valid.value) and int(dut.i_lc_req_ready.value):
-                        assert cancel != 4 and len(ids) < 2
+                        assert len(ids) < len(replies)
                         assert int(dut.o_lc_req_addr.value) == addresses[len(ids)]
                         assert int(dut.o_lc_req_write.value) == store
                         if store:
@@ -1939,7 +1958,10 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                         ids.append(int(dut.o_lc_req_id.value))
                     if int(dut.o_xw_en.value):
                         assert (
-                            cycle > 30 and not store and not errors and cancel is None
+                            cycle > second
+                            and not store
+                            and not errors
+                            and cancel is None
                         )
                         assert int(dut.o_xw_addr.value) == 8
                         be = int(dut.o_xw_be.value)
@@ -1950,7 +1972,8 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                             0x2211 if be == 0x30 else 0x4433
                         )
                     if int(dut.o_done.value):
-                        assert cancel == 4 or cycle > replies[-1]
+                        assert len(ids) == len(replies)
+                        assert not replies or cycle > replies[-1]
                         assert int(dut.o_run_error.value) == (
                             bool(errors) and cancel is None
                         )

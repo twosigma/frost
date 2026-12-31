@@ -272,6 +272,45 @@ async def full_client_and_stalled_reuse(dut: Any) -> None:
 
 
 @cocotb.test()
+async def consecutive_packets_across_reset(dut: Any) -> None:
+    """Fill all credits, reset with the last packet in flight, then use every ID."""
+    b = await setup(dut)
+    b.read_delay = 80
+    for ident in range(8):
+        await b.line_request(BASE + 64 * ident, ident)
+        if ident == 0:
+            assert b.get("o_line_d_valid")
+    assert len(b.live) == 8 and not b.get("o_line_req_ready")
+    assert b.history[-1].accepted == b.history[0].accepted + 7
+
+    # The old memory service and requester both discard outstanding work.
+    b = await setup(dut)
+    assert not b.get("o_line_d_valid")
+    addresses = [BASE + 0x5000 + 64 * i for i in range(8)]
+    for i, address in enumerate(addresses):
+        payload = int.from_bytes(bytes(range(32 * i, 32 * i + 32)), "little")
+        await b.line_request(address, 7 - i, payload, 0xFFFF_FFFF ^ (1 << i))
+        if i == 0:
+            assert b.get("o_line_d_valid")
+    assert b.history[-1].accepted == b.history[0].accepted + 7
+    # The last packet still has to reach its four banks. Change every
+    # request field with valid low while the saved transfer writes.
+    await b.set(
+        i_line_req_valid=0,
+        i_line_req_id=7,
+        i_line_req_addr=BASE + 0x7000,
+        i_line_req_write=0,
+        i_line_req_data=0,
+        i_line_req_mask=0,
+    )
+    await b.tick()
+    assert {(await b.line_response())[0] for _ in addresses} == set(range(8))
+    for i, address in enumerate(addresses):
+        b.check_sector(address, await b.line_read(address, i))
+    assert not b.live and not b.replies
+
+
+@cocotb.test()
 async def line_request_beside_dma(dut: Any) -> None:
     """Run a DMA write while a line read is in flight, on adjacent sectors."""
     cluster = await setup(dut)

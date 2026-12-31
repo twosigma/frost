@@ -280,6 +280,15 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+The line client can return one sector every clock. The VMU accepts each
+reply without backpressure and records the sector, ID and stride selection
+together. Errors, cancellation and slot ownership take effect on that
+edge. A successful load writes its slot's data one clock later. An idle
+writeback can use the registered sector directly, and a read of the slot
+on the delayed write edge also sees that sector. This preserves the first
+writeback cycle and the priority of an older buffered load. Reset discards
+the live slots and pending write without exposing stale data.
+
 A retired contiguous load of exactly 16 or 32 bytes may start at the
 allocation stage (L). Its first element must be zero, its address must be
 16-byte aligned and the bytes must fit in one sector. These conditions

@@ -69,7 +69,8 @@ general: select -assert-count 11 t:$check r:FLAVOR=cover %i
 coh_line_client_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 ~small: select -assert-count 331 t:$check r:FLAVOR=assert %i
 coh_dma_ingress_soc_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-# The two-credit proof also checks four physical write enables per slot.
+# The two-credit hart proof checks all four physical enables per slot
+# against the acceptance and slot selection on the preceding edge.
 coh_line_client_prove: select -assert-count 129 t:$check r:FLAVOR=assert %i
 
 [files]
