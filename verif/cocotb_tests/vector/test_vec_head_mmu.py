@@ -5376,3 +5376,79 @@ async def test_retained_attributes_and_trim(dut: Any) -> None:
     assert trim["walks"] == [0x401]
     assert trim["vl_trim"] == 2 and trim["exc"] is None
     assert not any(_reuse_entries(dut))
+
+
+@cocotb.test()
+async def test_zvvm_tile_masked_column_faults(dut: Any) -> None:
+    """Keep inactive columns off the bus and preserve load bytes under ta,ma."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    # An e16 C tile with lambda=2 has two columns per register.
+    # Each row starts three halfwords before an inaccessible page.
+    side = vlen // 32
+    lmul = side // 2
+    vtype = 0xC8 | (lmul.bit_length() - 1)  # e16, ta, ma
+    pages = {}
+    for row in range(side):
+        pages[0x400 + 2 * row] = {"ppn": 0x10 + row}
+        pages[0x401 + 2 * row] = {"fault_kind": 2}
+    columns = sum(7 << (row * side) for row in range(side))
+    regs = {
+        8: int.from_bytes(bytes(range(vlen // 8)), "little"),
+        9: int.from_bytes(bytes(range(128, 128 + vlen // 8)), "little"),
+    }
+
+    # Enable the bad column first in a tail row, then in the first body row.
+    # In the short case, bit zero is also set but precedes vstart.
+    full = side * side
+    cases = (
+        (full, 0, columns, False),
+        (side, 1, columns | (8 << side), False),
+        (full, 0, columns | 8, True),
+    )
+    for store in (False, True):
+        for vl, start, mask, expose in cases:
+            label = f"{store=} {vl=} {start=} {expose=}"
+            res = await _tile_case(
+                dut,
+                insn=tile_word(store, False, 2, 0, 11, 10, 8),
+                base=0x400FFA,
+                rs2_val=4096,  # LD in halfwords
+                vl=vl,
+                vtype=vtype,
+                vstart=start,
+                mask=mask,
+                store_vregs=regs if store else None,
+                translate=1,
+                page_map=pages,
+            )
+            fault = (15 if store else 13, 0x401000, 1, 3) if expose else None
+            assert res["exc"] == fault, (label, res["exc"])
+            assert res["retired"] == (not expose) and not res["cached_descs"], label
+
+            # Check the full ordered list, including the successful prefix
+            # of the faulting instruction. No additional VRF bytes may change.
+            rows = 1 if expose else vl // side
+            active = [(r, c) for r in range(rows) for c in range(3)][start:]
+            beats, writes = res["unc_beats"], res["vrf_writes"]
+            assert len(beats) == len(active), (label, beats)
+            assert len(writes) == (0 if store else len(active)), (label, writes)
+            for i, (r, c) in enumerate(active):
+                addr = 0x10FFA + 4096 * r + 2 * c
+                reg, offset = 8 + c // 2, 4 * r + 2 * (c % 2)
+                beat = beats[i]
+                transfer = (beat["addr"], beat["size"], beat["write"])
+                assert transfer == (addr, 1, store), (label, i, beat)
+                lane = addr % 8
+                if store:
+                    assert beat["wstrb"] == 3 << lane, (label, i, beat)
+                    got = beat["wdata"] >> (8 * lane)
+                    want = regs[reg] >> (8 * offset)
+                else:
+                    wr = writes[i]
+                    assert (wr["addr"], wr["be"]) == (reg, 3 << offset), (label, i, wr)
+                    got = wr["data"] >> (8 * offset)
+                    want = _tile_read_word(addr) >> (8 * lane)
+                assert got & 0xFFFF == want & 0xFFFF, (label, i, got, want)
