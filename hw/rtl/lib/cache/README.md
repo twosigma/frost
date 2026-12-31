@@ -1130,7 +1130,8 @@ DMA, whose four-bit ingress ID occupies q.id. `coherence_dma_ingress` has
 `SLOTS` admission credits, eight in the cluster, and holds each opaque ID
 until its slot frees. Each slot decodes readiness and the free slot index
 ahead of request valid. Four banks write the packet on the same acceptance
-edge. The ingress presents requests in acceptance order without waiting for
+edge. In the FPGA implementation, a separate two-input LUT drives each
+bank. The ingress presents requests in acceptance order without waiting for
 earlier grants or releases. Each slot independently owns its request, grant, completion,
 release and external response. G matches a slot by q alone: every live slot's q holds the
 ingress's source, class and epoch 0 with a distinct ID. U also matches the

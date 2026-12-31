@@ -41,7 +41,9 @@ smtbmc boolector
 [script]
 read -sv coherence_pkg.sv
 read -formal -sv -D COHERENCE_ARBITER_COMPOSED coherence_d_arbiter.sv
-~coh_dma_ingress_soc_cover: read -formal -sv -D COHERENCE_DMA_INGRESS_CONTRACT coherence_dma_ingress.sv
+general: read -formal -sv -D COHERENCE_DMA_INGRESS_CONTRACT coherence_dma_ingress.sv
+coh_line_client_prove: read_verilog -formal +/xilinx/cells_sim.v
+coh_line_client_prove: read -formal -sv -D COHERENCE_DMA_INGRESS_CONTRACT -D FROST_XILINX_PRIMS coherence_dma_ingress.sv
 coh_dma_ingress_soc_cover: read -formal -sv -D COHERENCE_DMA_INGRESS_CONTRACT -D COHERENCE_DMA_SOC_COVER coherence_dma_ingress.sv
 soc: chparam -set SLOTS 8 coherence_dma_ingress
 # The simultaneous response, request, demand and release cover needs three
@@ -67,7 +69,8 @@ general: select -assert-count 11 t:$check r:FLAVOR=cover %i
 coh_line_client_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 ~small: select -assert-count 331 t:$check r:FLAVOR=assert %i
 coh_dma_ingress_soc_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-coh_line_client_prove: select -assert-count 121 t:$check r:FLAVOR=assert %i
+# The two-credit proof also checks four physical write enables per slot.
+coh_line_client_prove: select -assert-count 129 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_pkg.sv
