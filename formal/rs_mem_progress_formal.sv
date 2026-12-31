@@ -57,29 +57,29 @@ module rs_mem_progress_formal #(
     input logic [0:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_issue_cdb_2_tag_bank,
     input logic i_repair_valid_1,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_1,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_1,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_1,
     input logic i_repair_valid_2,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_2,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_2,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_2,
     input logic i_repair_valid_3,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_3,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_3,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_3,
     input logic i_repair_valid_4,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_4,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_4,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_4,
     input logic i_repair_valid_5,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_5,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_5,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_5,
     input logic i_repair_valid_6,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_6,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_6,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_6,
     input logic i_fu_ready,
     input logic i_divider_busy,
     input logic i_fwd_wake_valid,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_fwd_wake_tag,
     input logic [riscv_pkg::FLEN-1:0] i_fwd_value,
-    input logic [riscv_pkg::FLEN-1:0] i_b2b_value,
-    input logic [riscv_pkg::FLEN-1:0] i_b2b_value_2,
+    input logic [riscv_pkg::ValW-1:0] i_b2b_value,
+    input logic [riscv_pkg::ValW-1:0] i_b2b_value_2,
     input logic [1:0] i_b2b_lane_valid,
     input logic [1:0] i_b2b_lane_admitted,
     input logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_b2b_lane_tag,
@@ -112,6 +112,10 @@ module rs_mem_progress_formal #(
   logic full, full_for_2;
   logic has_fp_store;
   riscv_pkg::rs_issue_t issue;
+  // The progress monitor observes the issue packet. Terminate the
+  // station's two additional issue outputs at the wildcard connection.
+  logic [5:0] o_issue_shift_amount;
+  logic o_mem_bounds_pending;
 
   // Keep these parameters with tomasulo_wrapper.u_mem_rs.
   reservation_station #(

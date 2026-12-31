@@ -27,6 +27,7 @@ module sq_forwarding_unit_shipped (
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_c,
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    input logic i_sq_check_cap,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
     input logic i_commit_valid,
@@ -39,6 +40,7 @@ module sq_forwarding_unit_shipped (
     input logic [riscv_pkg::SqDepth-1:0] sq_data_valid,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_mmio,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_sc,
+    input logic [riscv_pkg::SqDepth-1:0] sq_is_cap,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_zero,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_cmo,
     input logic [riscv_pkg::SqDepth-1:0] sq_committed,
@@ -46,7 +48,7 @@ module sq_forwarding_unit_shipped (
     input logic [(riscv_pkg::SqDepth*riscv_pkg::XLEN)-1:0] sq_address_flat,
     input logic [(riscv_pkg::SqDepth*2)-1:0] sq_size_flat,
     output logic [$clog2(riscv_pkg::SqDepth)-1:0] o_sq_data_fwd_idx,
-    input logic [riscv_pkg::FLEN-1:0] i_sq_data_fwd_data,
+    input logic [riscv_pkg::ValW-1:0] i_sq_data_fwd_data,
     output logic o_sq_all_older_addrs_known,
     output riscv_pkg::sq_forward_result_t o_sq_forward
 );
@@ -65,6 +67,7 @@ module sq_forwarding_unit_formal_sel (
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_c,
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    input logic i_sq_check_cap,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
     input logic i_commit_valid,
@@ -77,6 +80,7 @@ module sq_forwarding_unit_formal_sel (
     input logic [riscv_pkg::SqDepth-1:0] sq_data_valid,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_mmio,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_sc,
+    input logic [riscv_pkg::SqDepth-1:0] sq_is_cap,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_zero,
     input logic [riscv_pkg::SqDepth-1:0] sq_is_cmo,
     input logic [riscv_pkg::SqDepth-1:0] sq_committed,
@@ -84,7 +88,7 @@ module sq_forwarding_unit_formal_sel (
     input logic [(riscv_pkg::SqDepth*riscv_pkg::XLEN)-1:0] sq_address_flat,
     input logic [(riscv_pkg::SqDepth*2)-1:0] sq_size_flat,
     output logic [$clog2(riscv_pkg::SqDepth)-1:0] o_sq_data_fwd_idx,
-    input logic [riscv_pkg::FLEN-1:0] i_sq_data_fwd_data,
+    input logic [riscv_pkg::ValW-1:0] i_sq_data_fwd_data,
     output logic o_sq_all_older_addrs_known,
     output riscv_pkg::sq_forward_result_t o_sq_forward
 );
@@ -108,6 +112,7 @@ module sq_forwarding_unit_tree_equiv #(
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_c,
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    input logic i_sq_check_cap,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
     input logic i_commit_valid,
@@ -120,26 +125,31 @@ module sq_forwarding_unit_tree_equiv #(
     input logic [DEPTH-1:0] sq_data_valid,
     input logic [DEPTH-1:0] sq_is_mmio,
     input logic [DEPTH-1:0] sq_is_sc,
+    input logic [DEPTH-1:0] sq_is_cap,
     input logic [DEPTH-1:0] sq_is_zero,
     input logic [DEPTH-1:0] sq_is_cmo,
     input logic [DEPTH-1:0] sq_committed,
     input logic [(DEPTH*riscv_pkg::ReorderBufferTagWidth)-1:0] sq_rob_tag_flat,
     input logic [(DEPTH*riscv_pkg::XLEN)-1:0] sq_address_flat,
     input logic [(DEPTH*2)-1:0] sq_size_flat,
-    input logic [(DEPTH*riscv_pkg::FLEN)-1:0] sq_data_fwd_flat
+    input logic [riscv_pkg::ValW-1:0] i_tree_data,
+    input logic [riscv_pkg::ValW-1:0] i_other_data
 );
 
   logic                          [  $clog2(DEPTH)-1:0] tree_fwd_idx;
-  logic                          [riscv_pkg::FLEN-1:0] tree_fwd_data;
+  logic                          [riscv_pkg::ValW-1:0] tree_fwd_data;
   logic                                                tree_older_known;
   riscv_pkg::sq_forward_result_t                       tree_fwd;
   logic                          [  $clog2(DEPTH)-1:0] lin_fwd_idx;
-  logic                          [riscv_pkg::FLEN-1:0] lin_fwd_data;
+  logic                          [riscv_pkg::ValW-1:0] lin_fwd_data;
   logic                                                lin_older_known;
   riscv_pkg::sq_forward_result_t                       lin_fwd;
 
-  assign tree_fwd_data = sq_data_fwd_flat[tree_fwd_idx*riscv_pkg::FLEN+:riscv_pkg::FLEN];
-  assign lin_fwd_data  = sq_data_fwd_flat[lin_fwd_idx*riscv_pkg::FLEN+:riscv_pkg::FLEN];
+  // Two reads of an arbitrary array need just two free words per cycle.
+  // Equal indices see the same word. For distinct indices every pair of
+  // words is possible, so a wrong selection can still change any data bit.
+  assign tree_fwd_data = i_tree_data;
+  assign lin_fwd_data  = lin_fwd_idx == tree_fwd_idx ? i_tree_data : i_other_data;
 
   sq_forwarding_unit_shipped u_shipped (
       .i_clk                     (i_clk),
@@ -151,6 +161,7 @@ module sq_forwarding_unit_tree_equiv #(
       .i_sq_check_addr_c         (i_sq_check_addr_c),
       .i_sq_check_addr_d         (i_sq_check_addr_d),
       .i_sq_check_size           (i_sq_check_size),
+      .i_sq_check_cap            (i_sq_check_cap),
       .i_sq_check_rob_tag        (i_sq_check_rob_tag),
       .i_rob_head_tag            (i_rob_head_tag),
       .i_commit_valid            (i_commit_valid),
@@ -163,6 +174,7 @@ module sq_forwarding_unit_tree_equiv #(
       .sq_data_valid             (sq_data_valid),
       .sq_is_mmio                (sq_is_mmio),
       .sq_is_sc                  (sq_is_sc),
+      .sq_is_cap                 (sq_is_cap),
       .sq_is_zero                (sq_is_zero),
       .sq_is_cmo                 (sq_is_cmo),
       .sq_committed              (sq_committed),
@@ -185,6 +197,7 @@ module sq_forwarding_unit_tree_equiv #(
       .i_sq_check_addr_c         (i_sq_check_addr_c),
       .i_sq_check_addr_d         (i_sq_check_addr_d),
       .i_sq_check_size           (i_sq_check_size),
+      .i_sq_check_cap            (i_sq_check_cap),
       .i_sq_check_rob_tag        (i_sq_check_rob_tag),
       .i_rob_head_tag            (i_rob_head_tag),
       .i_commit_valid            (i_commit_valid),
@@ -197,6 +210,7 @@ module sq_forwarding_unit_tree_equiv #(
       .sq_data_valid             (sq_data_valid),
       .sq_is_mmio                (sq_is_mmio),
       .sq_is_sc                  (sq_is_sc),
+      .sq_is_cap                 (sq_is_cap),
       .sq_is_zero                (sq_is_zero),
       .sq_is_cmo                 (sq_is_cmo),
       .sq_committed              (sq_committed),
