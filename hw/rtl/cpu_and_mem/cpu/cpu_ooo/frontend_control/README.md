@@ -103,8 +103,11 @@ value (`o_from_id_to_ex_next`). `btb_correct_non_jalr` comes from the head
 bundle instead: ID's target compare sets it late in the cycle, and dispatch only
 stores it in the branch's RS entry. `cpu_ooo` keeps further copies of the shadow's
 source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
-and the register files' commit-bypass compares. Alongside them a single
-bit marks an identity ADDI and a dependent integer LD. `cpu_ooo` checks
+and the register files' commit-bypass compares. The memory station also
+gets a copy of the first operation from the same shadow input on every edge.
+Dispatch gives fetch faults and illegal instructions the same priority on
+both paths. Alongside these fields a single bit marks an identity ADDI
+and a dependent integer LD. `cpu_ooo` checks
 the expanded encodings, nonzero registers and base dependency in parallel
 with ID, excluding faults in either slot (including the PCC checks), illegal
 parcels and bubbles. It registers the

@@ -889,6 +889,7 @@ module cpu_ooo #(
   riscv_pkg::rs_dispatch_t                      int_rs_dispatch;
   riscv_pkg::rs_dispatch_t                      mul_rs_dispatch;
   riscv_pkg::rs_dispatch_t                      mem_rs_dispatch;
+  riscv_pkg::rs_dispatch_t                      mem_rs_dispatch_raw;
   riscv_pkg::rs_dispatch_t                      fp_rs_dispatch;
   riscv_pkg::rs_dispatch_t                      split_rs_dispatch_dbg;
 
@@ -1660,6 +1661,8 @@ module cpu_ooo #(
   // use-before-declaration warnings for the done state and pulse.
   logic step_armed_q;
   logic step_done_q;
+  // One copy per dispatch station in the same order as its recovery hold.
+  (* dont_touch = "true" *) logic [3:0] station_step_done_q;
   logic step_done_set;
   // Same-edge step_armed_q copy for the ROB commit-width gate, for fanout.
   (* keep = "true", equivalent_register_removal = "no" *)logic step_armed_rob_q;
@@ -2266,6 +2269,26 @@ module cpu_ooo #(
       assign dispatch_vec_lmul_illegal = queue_vlc;
       assign dispatch_slot2_is_vector = queue_s2_vec;
       assign decoded_queue_valid = queue_valid;
+
+      // Sample the operation with the queue head, even on hold and flush.
+      // Apply dispatch's fetch-fault and illegal overrides to this local copy.
+      (* dont_touch = "true" *) riscv_pkg::instr_op_e mem_op_q;
+      always_ff @(posedge i_clk) mem_op_q <= queue_ctrl_next.instruction_operation;
+      always_comb begin
+        mem_rs_dispatch = mem_rs_dispatch_raw;
+        mem_rs_dispatch.op = queue_ctrl.is_fetch_fault ?
+          (queue_ctrl.is_fetch_fault_page ? riscv_pkg::FETCH_PAGE_FAULT : riscv_pkg::FETCH_FAULT) :
+            queue_ctrl.is_illegal_instruction ? riscv_pkg::ILLEGAL : mem_op_q;
+      end
+`ifndef SYNTHESIS
+      always_ff @(posedge i_clk) begin
+        if (reset_seen_q && !rst_self) begin
+          p_mem_op_matches : assert (mem_op_q == queue_ctrl.instruction_operation);
+          p_mem_dispatch_matches : assert (mem_rs_dispatch.op == mem_rs_dispatch_raw.op);
+        end
+      end
+`endif
+
       if (VECTOR) begin : gen_slot1_rs_select
         // Sample the station selects on the same edge as the head shadow so
         // paired admission does not decode the station again at checkpoint save.
@@ -2491,6 +2514,7 @@ module cpu_ooo #(
 `endif
 `endif
     end else begin : gen_no_decoded_queue
+      assign mem_rs_dispatch = mem_rs_dispatch_raw;
       assign decoded_queue_full = 1'b0;
       assign decoded_queue_indirect_pending = 1'b0;
       assign decoded_queue_valid = 1'b0;
@@ -3511,7 +3535,7 @@ module cpu_ooo #(
       .i_flush_after_head_commit(commit_recovery_flush_after_head),
       .i_backend_recovery_hold(backend_recovery_hold || (step_done_q) || ma_hold_q),
       .i_station_backend_recovery_hold(
-          station_backend_recovery_hold | {4{step_done_q || ma_hold_q}}),
+          station_backend_recovery_hold | station_step_done_q | {4{ma_hold_q}}),
       .i_slow_write_inflight(slow_write_inflight),
       // An uncached AMO has no coherent guard. While a take owns the
       // boundary, stop new LQ reads before such an AMO can start its RMW.
@@ -3827,21 +3851,27 @@ module cpu_ooo #(
       step_armed_q     <= 1'b0;
       step_armed_rob_q <= 1'b0;
       step_done_q      <= 1'b0;
+      station_step_done_q <= '0;
     end else if (trap_taken && trap_to_d) begin
       step_armed_q     <= 1'b0;
       step_armed_rob_q <= 1'b0;
       step_done_q      <= 1'b0;
+      station_step_done_q <= '0;
     end else begin
       if (dret_taken && csr_dcsr_step) begin
         step_armed_q     <= 1'b1;
         step_armed_rob_q <= 1'b1;
       end
-      if (step_done_set) step_done_q <= 1'b1;
+      if (step_done_set) begin
+        step_done_q <= 1'b1;
+        station_step_done_q <= '1;
+      end
     end
   end
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self) begin
+      p_station_step_matches : assert (station_step_done_q == {4{step_done_q}});
       assert (step_armed_rob_q == step_armed_q)
       else $error("step_armed_rob_q diverged from step_armed_q");
     end
@@ -4051,7 +4081,7 @@ module cpu_ooo #(
       .o_rs_dispatch(),
       .o_int_rs_dispatch(int_rs_dispatch),
       .o_mul_rs_dispatch(mul_rs_dispatch),
-      .o_mem_rs_dispatch(mem_rs_dispatch),
+      .o_mem_rs_dispatch(mem_rs_dispatch_raw),
       .o_fp_rs_dispatch(fp_rs_dispatch),
 
       // Slot-2 RS dispatch (2-wide dispatch). At most one packet has .valid=1

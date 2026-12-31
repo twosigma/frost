@@ -2871,8 +2871,10 @@ also counts, so a partial flush does not excuse a surviving older entry.
 A completed single step with the registered retirement hold set also owns
 all remaining entries on behalf of the pending debug-entry squash. RS admission
 and issue stop in this state, but younger ROB allocations can still arrive.
-The completed-step request persists until Debug Mode entry flushes them, or
-reset clears them if a fatal stop prevents entry. Debug Mode, halt requests,
+Each station has a separate copy of the completed-step bit for admission.
+The copies set with the retirement hold and clear when Debug Mode entry
+flushes the remaining entries. If a fatal stop prevents entry, reset
+clears the hold and its copies. Debug Mode, halt requests,
 fatal stops and armed steps by themselves do not excuse missing owners.
 Ordinary stores waiting for retirement, committed stores and commit-only
 vector metadata cannot own a ROB completion. Address-less load and SC slots
