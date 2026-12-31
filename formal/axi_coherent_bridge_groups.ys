@@ -5,34 +5,34 @@ select -set remaining t:$assert
 # Partition 0, including h_w_open_count[6].
 select -set group0 \
   c:h_i_index \
-  c:$assert$axi_coherent_bridge.sv:1740$17461 \
-  c:$assert$axi_coherent_bridge.sv:1613$14916 \
-  c:$assert$axi_coherent_bridge.sv:1593$14438 \
-  c:$assert$axi_coherent_bridge.sv:1735$17468 \
-  c:$assert$axi_coherent_bridge.sv:1597$14396 \
-  c:$assert$axi_coherent_bridge.sv:1737$17470 \
+  c:$assert$axi_coherent_bridge.sv:1750$17438 \
+  c:$assert$axi_coherent_bridge.sv:1623$14893 \
+  c:$assert$axi_coherent_bridge.sv:1603$14415 \
+  c:$assert$axi_coherent_bridge.sv:1745$17445 \
+  c:$assert$axi_coherent_bridge.sv:1607$14373 \
+  c:$assert$axi_coherent_bridge.sv:1747$17447 \
   c:h_r_idle \
-  c:$assert$axi_coherent_bridge.sv:1603$14557 \
+  c:$assert$axi_coherent_bridge.sv:1613$14534 \
   c:h_r_req_in_region \
-  c:$assert$axi_coherent_bridge.sv:1714$16808 \
-  c:$assert$axi_coherent_bridge.sv:1719$16607 \
-  c:$assert$axi_coherent_bridge.sv:1726$16797 \
-  c:$assert$axi_coherent_bridge.sv:1726$16854 \
-  c:$assert$axi_coherent_bridge.sv:1726$16904 \
-  c:$assert$axi_coherent_bridge.sv:1726$17058 \
-  c:$assert$axi_coherent_bridge.sv:1726$17165 \
-  c:$assert$axi_coherent_bridge.sv:1726$17215 \
-  c:$assert$axi_coherent_bridge.sv:1726$17262 \
-  c:$assert$axi_coherent_bridge.sv:1726$17419 \
-  c:$assert$axi_coherent_bridge.sv:1731$16802 \
+  c:$assert$axi_coherent_bridge.sv:1724$16785 \
+  c:$assert$axi_coherent_bridge.sv:1729$16584 \
+  c:$assert$axi_coherent_bridge.sv:1736$16774 \
+  c:$assert$axi_coherent_bridge.sv:1736$16831 \
+  c:$assert$axi_coherent_bridge.sv:1736$16881 \
+  c:$assert$axi_coherent_bridge.sv:1736$17035 \
+  c:$assert$axi_coherent_bridge.sv:1736$17142 \
+  c:$assert$axi_coherent_bridge.sv:1736$17192 \
+  c:$assert$axi_coherent_bridge.sv:1736$17239 \
+  c:$assert$axi_coherent_bridge.sv:1736$17396 \
+  c:$assert$axi_coherent_bridge.sv:1741$16779 \
   c:h_w_beat_closed \
-  c:$assert$axi_coherent_bridge.sv:1453$13466 \
-  c:$assert$axi_coherent_bridge.sv:1468$13755 \
-  c:$assert$axi_coherent_bridge.sv:1444$13027 \
-  c:$assert$axi_coherent_bridge.sv:1541$14071 \
-  c:$assert$axi_coherent_bridge.sv:1538$14105 \
-  c:$assert$axi_coherent_bridge.sv:1455$13472 \
-  c:$assert$axi_coherent_bridge.sv:1457$13451 \
+  c:$assert$axi_coherent_bridge.sv:1463$13443 \
+  c:$assert$axi_coherent_bridge.sv:1478$13732 \
+  c:$assert$axi_coherent_bridge.sv:1454$13004 \
+  c:$assert$axi_coherent_bridge.sv:1551$14048 \
+  c:$assert$axi_coherent_bridge.sv:1548$14082 \
+  c:$assert$axi_coherent_bridge.sv:1465$13449 \
+  c:$assert$axi_coherent_bridge.sv:1467$13428 \
   c:p_line_id_free \
   c:p_write_line
 select -assert-count 31 @group0
@@ -43,36 +43,36 @@ select -set remaining @remaining @group0 %d
 select -set group1 \
   c:h_i_beat \
   c:h_queues \
-  c:$assert$axi_coherent_bridge.sv:1740$17501 \
-  c:$assert$axi_coherent_bridge.sv:1613$14891 \
-  c:$assert$axi_coherent_bridge.sv:1593$14414 \
-  c:$assert$axi_coherent_bridge.sv:1735$17508 \
-  c:$assert$axi_coherent_bridge.sv:1597$14432 \
-  c:$assert$axi_coherent_bridge.sv:1737$17550 \
+  c:$assert$axi_coherent_bridge.sv:1750$17478 \
+  c:$assert$axi_coherent_bridge.sv:1623$14868 \
+  c:$assert$axi_coherent_bridge.sv:1603$14391 \
+  c:$assert$axi_coherent_bridge.sv:1745$17485 \
+  c:$assert$axi_coherent_bridge.sv:1607$14409 \
+  c:$assert$axi_coherent_bridge.sv:1747$17527 \
   c:h_r_in_segment \
   c:h_r_input \
-  c:$assert$axi_coherent_bridge.sv:1603$14777 \
-  c:$assert$axi_coherent_bridge.sv:1714$17236 \
-  c:$assert$axi_coherent_bridge.sv:1719$17356 \
-  c:$assert$axi_coherent_bridge.sv:1726$16630 \
-  c:$assert$axi_coherent_bridge.sv:1726$16844 \
-  c:$assert$axi_coherent_bridge.sv:1726$16894 \
-  c:$assert$axi_coherent_bridge.sv:1726$16961 \
-  c:$assert$axi_coherent_bridge.sv:1726$17068 \
-  c:$assert$axi_coherent_bridge.sv:1726$17195 \
-  c:$assert$axi_coherent_bridge.sv:1726$17225 \
-  c:$assert$axi_coherent_bridge.sv:1726$17399 \
-  c:$assert$axi_coherent_bridge.sv:1731$17016 \
+  c:$assert$axi_coherent_bridge.sv:1613$14754 \
+  c:$assert$axi_coherent_bridge.sv:1724$17213 \
+  c:$assert$axi_coherent_bridge.sv:1729$17333 \
+  c:$assert$axi_coherent_bridge.sv:1736$16607 \
+  c:$assert$axi_coherent_bridge.sv:1736$16821 \
+  c:$assert$axi_coherent_bridge.sv:1736$16871 \
+  c:$assert$axi_coherent_bridge.sv:1736$16938 \
+  c:$assert$axi_coherent_bridge.sv:1736$17045 \
+  c:$assert$axi_coherent_bridge.sv:1736$17172 \
+  c:$assert$axi_coherent_bridge.sv:1736$17202 \
+  c:$assert$axi_coherent_bridge.sv:1736$17376 \
+  c:$assert$axi_coherent_bridge.sv:1741$16993 \
   c:h_w_beat \
-  c:$assert$axi_coherent_bridge.sv:1453$13271 \
+  c:$assert$axi_coherent_bridge.sv:1463$13248 \
   c:h_w_due_line \
-  c:$assert$axi_coherent_bridge.sv:1468$13878 \
-  c:$assert$axi_coherent_bridge.sv:1444$13045 \
-  c:$assert$axi_coherent_bridge.sv:1541$14081 \
-  c:$assert$axi_coherent_bridge.sv:1538$14095 \
+  c:$assert$axi_coherent_bridge.sv:1478$13855 \
+  c:$assert$axi_coherent_bridge.sv:1454$13022 \
+  c:$assert$axi_coherent_bridge.sv:1551$14058 \
+  c:$assert$axi_coherent_bridge.sv:1548$14072 \
   c:h_w_no_open_segment \
-  c:$assert$axi_coherent_bridge.sv:1455$13082 \
-  c:$assert$axi_coherent_bridge.sv:1457$13191 \
+  c:$assert$axi_coherent_bridge.sv:1465$13059 \
+  c:$assert$axi_coherent_bridge.sv:1467$13168 \
   c:p_b_after_lines
 select -assert-count 33 @group1
 select -assert-none @group1 @remaining %d
@@ -82,34 +82,34 @@ select -set remaining @remaining @group1 %d
 select -set group2 \
   c:h_i_entry \
   c:h_r_beat \
-  c:$assert$axi_coherent_bridge.sv:1740$17481 \
+  c:$assert$axi_coherent_bridge.sv:1750$17458 \
   c:h_r_count \
-  c:$assert$axi_coherent_bridge.sv:1613$14966 \
-  c:$assert$axi_coherent_bridge.sv:1593$14390 \
-  c:$assert$axi_coherent_bridge.sv:1735$17568 \
-  c:$assert$axi_coherent_bridge.sv:1597$14384 \
-  c:$assert$axi_coherent_bridge.sv:1737$17490 \
-  c:$assert$axi_coherent_bridge.sv:1603$14612 \
+  c:$assert$axi_coherent_bridge.sv:1623$14943 \
+  c:$assert$axi_coherent_bridge.sv:1603$14367 \
+  c:$assert$axi_coherent_bridge.sv:1745$17545 \
+  c:$assert$axi_coherent_bridge.sv:1607$14361 \
+  c:$assert$axi_coherent_bridge.sv:1747$17467 \
+  c:$assert$axi_coherent_bridge.sv:1613$14589 \
   c:h_r_req_line \
-  c:$assert$axi_coherent_bridge.sv:1714$17129 \
-  c:$assert$axi_coherent_bridge.sv:1719$17035 \
-  c:$assert$axi_coherent_bridge.sv:1726$16777 \
-  c:$assert$axi_coherent_bridge.sv:1726$16787 \
-  c:$assert$axi_coherent_bridge.sv:1726$16834 \
-  c:$assert$axi_coherent_bridge.sv:1726$17001 \
-  c:$assert$axi_coherent_bridge.sv:1726$17078 \
-  c:$assert$axi_coherent_bridge.sv:1726$17175 \
-  c:$assert$axi_coherent_bridge.sv:1726$17312 \
-  c:$assert$axi_coherent_bridge.sv:1726$17379 \
-  c:$assert$axi_coherent_bridge.sv:1731$16695 \
+  c:$assert$axi_coherent_bridge.sv:1724$17106 \
+  c:$assert$axi_coherent_bridge.sv:1729$17012 \
+  c:$assert$axi_coherent_bridge.sv:1736$16754 \
+  c:$assert$axi_coherent_bridge.sv:1736$16764 \
+  c:$assert$axi_coherent_bridge.sv:1736$16811 \
+  c:$assert$axi_coherent_bridge.sv:1736$16978 \
+  c:$assert$axi_coherent_bridge.sv:1736$17055 \
+  c:$assert$axi_coherent_bridge.sv:1736$17152 \
+  c:$assert$axi_coherent_bridge.sv:1736$17289 \
+  c:$assert$axi_coherent_bridge.sv:1736$17356 \
+  c:$assert$axi_coherent_bridge.sv:1741$16672 \
   c:h_w_count \
-  c:$assert$axi_coherent_bridge.sv:1453$13531 \
-  c:$assert$axi_coherent_bridge.sv:1468$13591 \
-  c:$assert$axi_coherent_bridge.sv:1444$13015 \
-  c:$assert$axi_coherent_bridge.sv:1541$14141 \
-  c:$assert$axi_coherent_bridge.sv:1538$14135 \
-  c:$assert$axi_coherent_bridge.sv:1455$13407 \
-  c:$assert$axi_coherent_bridge.sv:1457$13386 \
+  c:$assert$axi_coherent_bridge.sv:1463$13508 \
+  c:$assert$axi_coherent_bridge.sv:1478$13568 \
+  c:$assert$axi_coherent_bridge.sv:1454$12992 \
+  c:$assert$axi_coherent_bridge.sv:1551$14118 \
+  c:$assert$axi_coherent_bridge.sv:1548$14112 \
+  c:$assert$axi_coherent_bridge.sv:1465$13384 \
+  c:$assert$axi_coherent_bridge.sv:1467$13363 \
   c:p_one_segment_waits \
   c:p_r_order
 select -assert-count 32 @group2
@@ -119,33 +119,33 @@ select -set remaining @remaining @group2 %d
 # Partition 3, including h_w_open_count[4].
 select -set group3 \
   c:h_r_behind_walker \
-  c:$assert$axi_coherent_bridge.sv:1740$17541 \
-  c:$assert$axi_coherent_bridge.sv:1613$15041 \
-  c:$assert$axi_coherent_bridge.sv:1593$14354 \
-  c:$assert$axi_coherent_bridge.sv:1735$17448 \
-  c:$assert$axi_coherent_bridge.sv:1597$14372 \
-  c:$assert$axi_coherent_bridge.sv:1737$17530 \
+  c:$assert$axi_coherent_bridge.sv:1750$17518 \
+  c:$assert$axi_coherent_bridge.sv:1623$15018 \
+  c:$assert$axi_coherent_bridge.sv:1603$14331 \
+  c:$assert$axi_coherent_bridge.sv:1745$17425 \
+  c:$assert$axi_coherent_bridge.sv:1607$14349 \
+  c:$assert$axi_coherent_bridge.sv:1747$17507 \
   c:h_r_path \
-  c:$assert$axi_coherent_bridge.sv:1603$14722 \
-  c:$assert$axi_coherent_bridge.sv:1714$16701 \
+  c:$assert$axi_coherent_bridge.sv:1613$14699 \
+  c:$assert$axi_coherent_bridge.sv:1724$16678 \
   c:h_seg_head \
-  c:$assert$axi_coherent_bridge.sv:1719$16928 \
-  c:$assert$axi_coherent_bridge.sv:1726$16620 \
-  c:$assert$axi_coherent_bridge.sv:1726$16680 \
-  c:$assert$axi_coherent_bridge.sv:1726$16737 \
-  c:$assert$axi_coherent_bridge.sv:1726$16767 \
-  c:$assert$axi_coherent_bridge.sv:1726$16941 \
-  c:$assert$axi_coherent_bridge.sv:1726$16981 \
-  c:$assert$axi_coherent_bridge.sv:1726$17155 \
-  c:$assert$axi_coherent_bridge.sv:1726$17302 \
-  c:$assert$axi_coherent_bridge.sv:1731$17123 \
-  c:$assert$axi_coherent_bridge.sv:1453$13076 \
-  c:$assert$axi_coherent_bridge.sv:1468$13673 \
-  c:$assert$axi_coherent_bridge.sv:1444$13021 \
-  c:$assert$axi_coherent_bridge.sv:1541$14131 \
-  c:$assert$axi_coherent_bridge.sv:1538$14115 \
-  c:$assert$axi_coherent_bridge.sv:1455$13342 \
-  c:$assert$axi_coherent_bridge.sv:1457$13581 \
+  c:$assert$axi_coherent_bridge.sv:1729$16905 \
+  c:$assert$axi_coherent_bridge.sv:1736$16597 \
+  c:$assert$axi_coherent_bridge.sv:1736$16657 \
+  c:$assert$axi_coherent_bridge.sv:1736$16714 \
+  c:$assert$axi_coherent_bridge.sv:1736$16744 \
+  c:$assert$axi_coherent_bridge.sv:1736$16918 \
+  c:$assert$axi_coherent_bridge.sv:1736$16958 \
+  c:$assert$axi_coherent_bridge.sv:1736$17132 \
+  c:$assert$axi_coherent_bridge.sv:1736$17279 \
+  c:$assert$axi_coherent_bridge.sv:1741$17100 \
+  c:$assert$axi_coherent_bridge.sv:1463$13053 \
+  c:$assert$axi_coherent_bridge.sv:1478$13650 \
+  c:$assert$axi_coherent_bridge.sv:1454$12998 \
+  c:$assert$axi_coherent_bridge.sv:1551$14108 \
+  c:$assert$axi_coherent_bridge.sv:1548$14092 \
+  c:$assert$axi_coherent_bridge.sv:1465$13319 \
+  c:$assert$axi_coherent_bridge.sv:1467$13558 \
   c:p_line_aligned \
   c:p_quiet_after_reset \
   c:p_r_line_code \
@@ -157,32 +157,32 @@ select -set remaining @remaining @group3 %d
 
 # Partition 4, including h_w_open_count[1].
 select -set group4 \
-  c:$assert$axi_coherent_bridge.sv:1740$17601 \
-  c:$assert$axi_coherent_bridge.sv:1613$14941 \
-  c:$assert$axi_coherent_bridge.sv:1593$14426 \
-  c:$assert$axi_coherent_bridge.sv:1735$17548 \
-  c:$assert$axi_coherent_bridge.sv:1597$14360 \
-  c:$assert$axi_coherent_bridge.sv:1737$17590 \
-  c:$assert$axi_coherent_bridge.sv:1603$14832 \
-  c:$assert$axi_coherent_bridge.sv:1714$17022 \
-  c:$assert$axi_coherent_bridge.sv:1719$17142 \
-  c:$assert$axi_coherent_bridge.sv:1726$16864 \
-  c:$assert$axi_coherent_bridge.sv:1726$16884 \
-  c:$assert$axi_coherent_bridge.sv:1726$17048 \
-  c:$assert$axi_coherent_bridge.sv:1726$17108 \
-  c:$assert$axi_coherent_bridge.sv:1726$17118 \
-  c:$assert$axi_coherent_bridge.sv:1726$17205 \
-  c:$assert$axi_coherent_bridge.sv:1726$17282 \
-  c:$assert$axi_coherent_bridge.sv:1726$17322 \
-  c:$assert$axi_coherent_bridge.sv:1731$16909 \
-  c:$assert$axi_coherent_bridge.sv:1453$13206 \
-  c:$assert$axi_coherent_bridge.sv:1468$13796 \
-  c:$assert$axi_coherent_bridge.sv:1444$13033 \
-  c:$assert$axi_coherent_bridge.sv:1541$14101 \
-  c:$assert$axi_coherent_bridge.sv:1538$14065 \
+  c:$assert$axi_coherent_bridge.sv:1750$17578 \
+  c:$assert$axi_coherent_bridge.sv:1623$14918 \
+  c:$assert$axi_coherent_bridge.sv:1603$14403 \
+  c:$assert$axi_coherent_bridge.sv:1745$17525 \
+  c:$assert$axi_coherent_bridge.sv:1607$14337 \
+  c:$assert$axi_coherent_bridge.sv:1747$17567 \
+  c:$assert$axi_coherent_bridge.sv:1613$14809 \
+  c:$assert$axi_coherent_bridge.sv:1724$16999 \
+  c:$assert$axi_coherent_bridge.sv:1729$17119 \
+  c:$assert$axi_coherent_bridge.sv:1736$16841 \
+  c:$assert$axi_coherent_bridge.sv:1736$16861 \
+  c:$assert$axi_coherent_bridge.sv:1736$17025 \
+  c:$assert$axi_coherent_bridge.sv:1736$17085 \
+  c:$assert$axi_coherent_bridge.sv:1736$17095 \
+  c:$assert$axi_coherent_bridge.sv:1736$17182 \
+  c:$assert$axi_coherent_bridge.sv:1736$17259 \
+  c:$assert$axi_coherent_bridge.sv:1736$17299 \
+  c:$assert$axi_coherent_bridge.sv:1741$16886 \
+  c:$assert$axi_coherent_bridge.sv:1463$13183 \
+  c:$assert$axi_coherent_bridge.sv:1478$13773 \
+  c:$assert$axi_coherent_bridge.sv:1454$13010 \
+  c:$assert$axi_coherent_bridge.sv:1551$14078 \
+  c:$assert$axi_coherent_bridge.sv:1548$14042 \
   c:h_w_idle \
-  c:$assert$axi_coherent_bridge.sv:1455$13147 \
-  c:$assert$axi_coherent_bridge.sv:1457$13126 \
+  c:$assert$axi_coherent_bridge.sv:1465$13124 \
+  c:$assert$axi_coherent_bridge.sv:1467$13103 \
   c:p_b_code \
   c:p_r_error_code \
   c:p_r_held \
@@ -195,34 +195,34 @@ select -set remaining @remaining @group4 %d
 # Partition 5, including h_w_open_count[3].
 select -set group5 \
   c:h_r_beat_closed \
-  c:$assert$axi_coherent_bridge.sv:1740$17581 \
-  c:$assert$axi_coherent_bridge.sv:1613$14991 \
-  c:$assert$axi_coherent_bridge.sv:1593$14366 \
-  c:$assert$axi_coherent_bridge.sv:1735$17588 \
-  c:$assert$axi_coherent_bridge.sv:1597$14420 \
-  c:$assert$axi_coherent_bridge.sv:1737$17510 \
+  c:$assert$axi_coherent_bridge.sv:1750$17558 \
+  c:$assert$axi_coherent_bridge.sv:1623$14968 \
+  c:$assert$axi_coherent_bridge.sv:1603$14343 \
+  c:$assert$axi_coherent_bridge.sv:1745$17565 \
+  c:$assert$axi_coherent_bridge.sv:1607$14397 \
+  c:$assert$axi_coherent_bridge.sv:1747$17487 \
   c:h_r_in_segment_err \
-  c:$assert$axi_coherent_bridge.sv:1603$14502 \
-  c:$assert$axi_coherent_bridge.sv:1714$16915 \
-  c:$assert$axi_coherent_bridge.sv:1719$17249 \
-  c:$assert$axi_coherent_bridge.sv:1726$16690 \
-  c:$assert$axi_coherent_bridge.sv:1726$16727 \
-  c:$assert$axi_coherent_bridge.sv:1726$16874 \
-  c:$assert$axi_coherent_bridge.sv:1726$17011 \
-  c:$assert$axi_coherent_bridge.sv:1726$17332 \
-  c:$assert$axi_coherent_bridge.sv:1726$17369 \
-  c:$assert$axi_coherent_bridge.sv:1726$17389 \
-  c:$assert$axi_coherent_bridge.sv:1726$17429 \
-  c:$assert$axi_coherent_bridge.sv:1731$17230 \
-  c:$assert$axi_coherent_bridge.sv:1453$13141 \
-  c:$assert$axi_coherent_bridge.sv:1468$13837 \
-  c:$assert$axi_coherent_bridge.sv:1444$13039 \
-  c:$assert$axi_coherent_bridge.sv:1541$14121 \
-  c:$assert$axi_coherent_bridge.sv:1538$14125 \
+  c:$assert$axi_coherent_bridge.sv:1613$14479 \
+  c:$assert$axi_coherent_bridge.sv:1724$16892 \
+  c:$assert$axi_coherent_bridge.sv:1729$17226 \
+  c:$assert$axi_coherent_bridge.sv:1736$16667 \
+  c:$assert$axi_coherent_bridge.sv:1736$16704 \
+  c:$assert$axi_coherent_bridge.sv:1736$16851 \
+  c:$assert$axi_coherent_bridge.sv:1736$16988 \
+  c:$assert$axi_coherent_bridge.sv:1736$17309 \
+  c:$assert$axi_coherent_bridge.sv:1736$17346 \
+  c:$assert$axi_coherent_bridge.sv:1736$17366 \
+  c:$assert$axi_coherent_bridge.sv:1736$17406 \
+  c:$assert$axi_coherent_bridge.sv:1741$17207 \
+  c:$assert$axi_coherent_bridge.sv:1463$13118 \
+  c:$assert$axi_coherent_bridge.sv:1478$13814 \
+  c:$assert$axi_coherent_bridge.sv:1454$13016 \
+  c:$assert$axi_coherent_bridge.sv:1551$14098 \
+  c:$assert$axi_coherent_bridge.sv:1548$14102 \
   c:h_w_index \
   c:h_w_input \
-  c:$assert$axi_coherent_bridge.sv:1455$13277 \
-  c:$assert$axi_coherent_bridge.sv:1457$13321 \
+  c:$assert$axi_coherent_bridge.sv:1465$13254 \
+  c:$assert$axi_coherent_bridge.sv:1467$13298 \
   c:p_b_after_w \
   c:p_line_in_region \
   c:p_r_memory_code
@@ -232,35 +232,35 @@ select -set remaining @remaining @group5 %d
 
 # Partition 6, including h_w_open_count[2].
 select -set group6 \
-  c:$assert$axi_coherent_bridge.sv:1740$17561 \
-  c:$assert$axi_coherent_bridge.sv:1613$15066 \
-  c:$assert$axi_coherent_bridge.sv:1593$14402 \
-  c:$assert$axi_coherent_bridge.sv:1735$17528 \
-  c:$assert$axi_coherent_bridge.sv:1597$14408 \
-  c:$assert$axi_coherent_bridge.sv:1737$17450 \
-  c:$assert$axi_coherent_bridge.sv:1603$14887 \
-  c:$assert$axi_coherent_bridge.sv:1714$16594 \
-  c:$assert$axi_coherent_bridge.sv:1719$16821 \
-  c:$assert$axi_coherent_bridge.sv:1726$16640 \
-  c:$assert$axi_coherent_bridge.sv:1726$16670 \
-  c:$assert$axi_coherent_bridge.sv:1726$16951 \
-  c:$assert$axi_coherent_bridge.sv:1726$16991 \
-  c:$assert$axi_coherent_bridge.sv:1726$17098 \
-  c:$assert$axi_coherent_bridge.sv:1726$17185 \
-  c:$assert$axi_coherent_bridge.sv:1726$17272 \
-  c:$assert$axi_coherent_bridge.sv:1726$17439 \
-  c:$assert$axi_coherent_bridge.sv:1731$17444 \
-  c:$assert$axi_coherent_bridge.sv:1453$13336 \
+  c:$assert$axi_coherent_bridge.sv:1750$17538 \
+  c:$assert$axi_coherent_bridge.sv:1623$15043 \
+  c:$assert$axi_coherent_bridge.sv:1603$14379 \
+  c:$assert$axi_coherent_bridge.sv:1745$17505 \
+  c:$assert$axi_coherent_bridge.sv:1607$14385 \
+  c:$assert$axi_coherent_bridge.sv:1747$17427 \
+  c:$assert$axi_coherent_bridge.sv:1613$14864 \
+  c:$assert$axi_coherent_bridge.sv:1724$16571 \
+  c:$assert$axi_coherent_bridge.sv:1729$16798 \
+  c:$assert$axi_coherent_bridge.sv:1736$16617 \
+  c:$assert$axi_coherent_bridge.sv:1736$16647 \
+  c:$assert$axi_coherent_bridge.sv:1736$16928 \
+  c:$assert$axi_coherent_bridge.sv:1736$16968 \
+  c:$assert$axi_coherent_bridge.sv:1736$17075 \
+  c:$assert$axi_coherent_bridge.sv:1736$17162 \
+  c:$assert$axi_coherent_bridge.sv:1736$17249 \
+  c:$assert$axi_coherent_bridge.sv:1736$17416 \
+  c:$assert$axi_coherent_bridge.sv:1741$17421 \
+  c:$assert$axi_coherent_bridge.sv:1463$13313 \
   c:h_w_due \
   c:h_w_due_in_region \
   c:h_w_engine \
-  c:$assert$axi_coherent_bridge.sv:1468$13714 \
-  c:$assert$axi_coherent_bridge.sv:1444$13051 \
-  c:$assert$axi_coherent_bridge.sv:1541$14111 \
-  c:$assert$axi_coherent_bridge.sv:1538$14085 \
-  c:$assert$axi_coherent_bridge.sv:1455$13212 \
+  c:$assert$axi_coherent_bridge.sv:1478$13691 \
+  c:$assert$axi_coherent_bridge.sv:1454$13028 \
+  c:$assert$axi_coherent_bridge.sv:1551$14088 \
+  c:$assert$axi_coherent_bridge.sv:1548$14062 \
+  c:$assert$axi_coherent_bridge.sv:1465$13189 \
   c:h_w_pend \
-  c:$assert$axi_coherent_bridge.sv:1457$13516 \
+  c:$assert$axi_coherent_bridge.sv:1467$13493 \
   c:h_walker_at_r \
   c:h_walker_next \
   c:p_b_order
@@ -271,32 +271,32 @@ select -set remaining @remaining @group6 %d
 # Partition 7, including h_w_open_count[7].
 select -set group7 \
   c:h_r_at_walker \
-  c:$assert$axi_coherent_bridge.sv:1740$17521 \
-  c:$assert$axi_coherent_bridge.sv:1613$15016 \
-  c:$assert$axi_coherent_bridge.sv:1593$14378 \
-  c:$assert$axi_coherent_bridge.sv:1735$17488 \
-  c:$assert$axi_coherent_bridge.sv:1597$14444 \
-  c:$assert$axi_coherent_bridge.sv:1737$17570 \
-  c:$assert$axi_coherent_bridge.sv:1603$14667 \
-  c:$assert$axi_coherent_bridge.sv:1714$17343 \
-  c:$assert$axi_coherent_bridge.sv:1719$16714 \
-  c:$assert$axi_coherent_bridge.sv:1726$16650 \
-  c:$assert$axi_coherent_bridge.sv:1726$16660 \
-  c:$assert$axi_coherent_bridge.sv:1726$16747 \
-  c:$assert$axi_coherent_bridge.sv:1726$16757 \
-  c:$assert$axi_coherent_bridge.sv:1726$16971 \
-  c:$assert$axi_coherent_bridge.sv:1726$17088 \
-  c:$assert$axi_coherent_bridge.sv:1726$17292 \
-  c:$assert$axi_coherent_bridge.sv:1726$17409 \
-  c:$assert$axi_coherent_bridge.sv:1731$17337 \
-  c:$assert$axi_coherent_bridge.sv:1453$13401 \
-  c:$assert$axi_coherent_bridge.sv:1468$13632 \
-  c:$assert$axi_coherent_bridge.sv:1444$13057 \
-  c:$assert$axi_coherent_bridge.sv:1541$14091 \
-  c:$assert$axi_coherent_bridge.sv:1538$14075 \
-  c:$assert$axi_coherent_bridge.sv:1455$13537 \
+  c:$assert$axi_coherent_bridge.sv:1750$17498 \
+  c:$assert$axi_coherent_bridge.sv:1623$14993 \
+  c:$assert$axi_coherent_bridge.sv:1603$14355 \
+  c:$assert$axi_coherent_bridge.sv:1745$17465 \
+  c:$assert$axi_coherent_bridge.sv:1607$14421 \
+  c:$assert$axi_coherent_bridge.sv:1747$17547 \
+  c:$assert$axi_coherent_bridge.sv:1613$14644 \
+  c:$assert$axi_coherent_bridge.sv:1724$17320 \
+  c:$assert$axi_coherent_bridge.sv:1729$16691 \
+  c:$assert$axi_coherent_bridge.sv:1736$16627 \
+  c:$assert$axi_coherent_bridge.sv:1736$16637 \
+  c:$assert$axi_coherent_bridge.sv:1736$16724 \
+  c:$assert$axi_coherent_bridge.sv:1736$16734 \
+  c:$assert$axi_coherent_bridge.sv:1736$16948 \
+  c:$assert$axi_coherent_bridge.sv:1736$17065 \
+  c:$assert$axi_coherent_bridge.sv:1736$17269 \
+  c:$assert$axi_coherent_bridge.sv:1736$17386 \
+  c:$assert$axi_coherent_bridge.sv:1741$17314 \
+  c:$assert$axi_coherent_bridge.sv:1463$13378 \
+  c:$assert$axi_coherent_bridge.sv:1478$13609 \
+  c:$assert$axi_coherent_bridge.sv:1454$13034 \
+  c:$assert$axi_coherent_bridge.sv:1551$14068 \
+  c:$assert$axi_coherent_bridge.sv:1548$14052 \
+  c:$assert$axi_coherent_bridge.sv:1465$13514 \
   c:h_w_pend_bound \
-  c:$assert$axi_coherent_bridge.sv:1457$13256 \
+  c:$assert$axi_coherent_bridge.sv:1467$13233 \
   c:h_walker_mid \
   c:p_line_held \
   c:p_r_data
