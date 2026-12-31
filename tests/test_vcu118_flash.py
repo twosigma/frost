@@ -928,14 +928,21 @@ def test_boot_chain_parameters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         clocks.append(flash.build_clock(stamp))
 
     params = flash.boot_parameters(*clocks)
-    for key in ("vcu118_boot_chain", "vcu118_boot_checks"):
+    bootrom_keys = sorted(
+        key for key, cfg in TEST_REGISTRY.items() if cfg.app_name == "bootrom"
+    )
+    assert {"flash_boot_fsbl", "vcu118_boot_chain", "vcu118_boot_checks"} <= set(
+        bootrom_keys
+    )
+    for key in bootrom_keys:
         args = TEST_REGISTRY[key].verilator_extra_args
         (bits,) = [
             int(arg.split("=")[1])
             for arg in args
             if arg.startswith("-DFROST_DDR_CAPACITY_LOG2_BYTES=")
         ]
-        assert params.size == 1 << bits
+        assert params.size == 1 << bits, key
+        assert "-DFROST_WIDE_DDR_TEST" in args, key
     for key in ("vcu118_boot_sram", "vcu118_boot_sram_async"):
         assert (
             f"-GCLK_FREQ_HZ={flash.SCALAR}" in TEST_REGISTRY[key].verilator_extra_args
