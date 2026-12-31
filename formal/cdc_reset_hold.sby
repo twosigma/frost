@@ -1,0 +1,42 @@
+[tasks]
+prove
+cover
+
+[options]
+multiclock on
+prove: mode prove
+prove: aigsmt boolector
+prove: depth 4
+prove: timeout 360
+cover: mode cover
+cover: depth 128
+cover: timeout 120
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+prove: read_slang --top cdc_reset_hold_formal --single-unit -GCOVER_MODE=0 cdc_reset_sync.sv cdc_reset_pair.sv cdc_reset_hold.sv cdc_reset_hold_formal.sv
+cover: read_slang --top cdc_reset_hold_formal --single-unit -GCOVER_MODE=1 cdc_reset_sync.sv cdc_reset_pair.sv cdc_reset_hold.sv cdc_reset_hold_formal.sv
+hierarchy -check -top cdc_reset_hold_formal
+script free_undefined.ys
+prep -top cdc_reset_hold_formal -flatten
+dffunmap w:gclk %co
+formalff -clk2ff w:gclk %co
+prove: chformal -cover -remove
+cover: chformal -assert -remove
+opt -keepdc
+setundef -anyseq
+opt_clean -purge
+check -assert
+select -assert-none t:$check r:FLAVOR=assume %i
+prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cdc/cdc_reset_sync.sv
+../hw/rtl/lib/cdc/cdc_reset_pair.sv
+../hw/rtl/lib/cdc/cdc_reset_hold.sv
+cdc_reset_hold_formal.sv
+free_undefined.ys

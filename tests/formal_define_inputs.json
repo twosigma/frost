@@ -254,6 +254,8 @@
   "cdb_live_value_restore:valw_prove": ["design 0 before read 1: verilog_defines -DFROST_RVY=1", "design 0 read 1: read -sv riscv_pkg.sv cdb_arbiter.sv", "design 0 read 2: read -formal -sv cdb_live_value_restore_formal.sv"],
   "cdc_mailbox:bmc": [],
   "cdc_mailbox:cover": [],
+  "cdc_reset_hold:cover": [],
+  "cdc_reset_hold:prove": [],
   "cl_multiplier:cover": [],
   "cl_multiplier:cover2": [],
   "cl_multiplier:prove": [],
