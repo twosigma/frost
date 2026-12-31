@@ -258,9 +258,11 @@ buffer's drain stream. See the
 [cache library](../../../../lib/cache/README.md#full-line-stores).
 The sector match runs per entry in parallel with the cursor scan and, for an
 aligned power-of-two cached region, compares only the sector offset bits within
-the cached region. The room-qualified allocation targets and sent marks split
-each entry's claim before the cursor choices select one entry per launch
-outcome, dispatch valids apply next, and the write launch selects last.
+the cached region. The post-launch scan selects the first valid unsent entry
+other than the cursor. If the scan is empty, the head can contribute only when
+allocation clears its sent bit. Without a launch the queue can also keep its
+current cursor. The head and allocation tests run alongside the sector
+comparison. Dispatch valids apply next, and the write launch selects last.
 
 A plain cached write is acknowledged when the write buffer takes it, or
 when a direct write reaches one of the L1D's eight ordered sector records.

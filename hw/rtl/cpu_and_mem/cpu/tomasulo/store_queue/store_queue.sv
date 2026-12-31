@@ -1094,6 +1094,34 @@ module store_queue #(
 
   assign drain_idx_d = drain_complete_fire_next ? drain_post_fire_idx_d : drain_base_idx_d;
 
+  // The post-fire scan as a mask, for a selection by entry. It marks the entry
+  // that the index names, and no entry when the scan finds nothing.
+  localparam int unsigned DrainGroups = (DEPTH + 3) / 4;
+  logic [DrainGroups-1:0] drain_above_group, drain_any_group;
+  logic [DEPTH-1:0] drain_post_fire_above_oh, drain_post_fire_any_oh, drain_post_fire_oh;
+  always_comb begin
+    drain_above_group = '0;
+    drain_any_group   = '0;
+    for (int unsigned i = 0; i < DEPTH; i++) begin
+      drain_above_group[i/4] |= drain_mask_post_fire_above_head[i];
+      if (i / 4 + 1 < DrainGroups) drain_any_group[i/4] |= drain_mask_post_fire[i];
+    end
+    for (int unsigned i = 0; i < DEPTH; i++) begin
+      drain_post_fire_above_oh[i] = drain_mask_post_fire_above_head[i];
+      drain_post_fire_any_oh[i]   = drain_mask_post_fire[i];
+      for (int unsigned lower = (i / 4) * 4; lower < i; lower++) begin
+        drain_post_fire_above_oh[i] &= !drain_mask_post_fire_above_head[lower];
+        drain_post_fire_any_oh[i] &= !drain_mask_post_fire[lower];
+      end
+      for (int unsigned group = 0; group < i / 4; group++) begin
+        drain_post_fire_above_oh[i] &= !drain_above_group[group];
+        drain_post_fire_any_oh[i] &= !drain_any_group[group];
+      end
+      drain_post_fire_oh[i] = (|drain_above_group) ? drain_post_fire_above_oh[i] :
+          drain_post_fire_any_oh[i];
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       drain_idx_q <= '0;
@@ -1828,10 +1856,12 @@ module store_queue #(
   // so the cursor takes the post-fire choice. Without a launch the cursor
   // takes the post-fire choice past a Zicbom entry (cmo_drain_fire) and the
   // base choice otherwise; the base choice is the cursor entry itself or the
-  // same entry as the post-fire choice. Each entry's claim is formed from
-  // registered state and the room-qualified allocation targets; the cursor
-  // choices then select one entry for each launch outcome, the allocation's
-  // dispatch valids apply next, and the launch selects last.
+  // same entry as the post-fire choice.
+  // The post-launch scan selects the first valid unsent entry other than the
+  // cursor. If the scan is empty, the head can contribute only when allocation
+  // clears its sent bit. Without a launch the queue can also keep its current
+  // cursor. The allocation's dispatch valids apply next, and the launch
+  // selects last.
   logic [NextSameSectorBits-1:0] last_write_sector_q;
   logic last_write_plain_q, next_same_d;
   wire [NextSameSectorBits-1:0] last_write_sector_d = mem_write_fire_next ?
@@ -1841,21 +1871,20 @@ module store_queue #(
   // Per entry: a valid committed cached plain store with its address, not a
   // Zicbom entry (class); the next write after a cached plain launch from the
   // cursor, in the launching entry's sector (fire); the next write without a
-  // launch, in the last write's sector (hold). Each claim is formed in
-  // parallel with the cursor scan and kept before splitting by the entry's
-  // sent mark: unsent, or sent and taken by this cycle's first allocation
-  // (sent1) or by a pair's second allocation (sent2).
+  // launch, in the last write's sector (hold). An unsent claim is an entry's
+  // own; a sent one counts when this cycle's first allocation (sent1) or a
+  // pair's second allocation (sent2) takes the entry. The head and allocation
+  // tests run alongside the sector comparison.
   logic [DEPTH-1:0] next_same_class;
   (* keep = "true" *) logic [DEPTH-1:0] next_same_fire_entry, next_same_hold_entry;
-  (* keep = "true" *) logic [DEPTH-1:0] next_same_fire_unsent_e, next_same_fire_sent1_e;
-  (* keep = "true" *) logic [DEPTH-1:0] next_same_fire_sent2_e, next_same_hold_unsent_e;
+  (* keep = "true" *) logic [DEPTH-1:0] next_same_head_sent1, next_same_head_sent2;
+  (* keep = "true" *) logic [DEPTH-1:0] next_same_hold_unsent_e;
   (* keep = "true" *) logic [DEPTH-1:0] next_same_hold_sent1_e, next_same_hold_sent2_e;
   logic next_same_hold_cursor;
   // The cursor choices then select one bit of each.
   (* keep = "true" *) logic next_same_fire_unsent, next_same_fire_sent1, next_same_fire_sent2;
   (* keep = "true" *) logic next_same_hold_unsent, next_same_hold_sent1, next_same_hold_sent2;
   (* keep = "true" *) logic next_same_if_fire, next_same_if_hold;
-  logic next_same_launch;
   wire [NextSameSectorBits-1:0] drain_cur_sector =
       sq_address[drain_idx_q][NextSameSectorBits+4:5];
   always_comb
@@ -1867,9 +1896,8 @@ module store_queue #(
           sq_address[i][NextSameSectorBits+4:5] == drain_cur_sector;
       next_same_hold_entry[i] = last_write_plain_q && next_same_class[i] &&
           sq_address[i][NextSameSectorBits+4:5] == last_write_sector_q;
-      next_same_fire_unsent_e[i] = next_same_fire_entry[i] && !sq_sent[i];
-      next_same_fire_sent1_e[i] = next_same_fire_entry[i] && sq_sent[i] && first_room_oh[i];
-      next_same_fire_sent2_e[i] = next_same_fire_entry[i] && sq_sent[i] && second_room_oh[i];
+      next_same_head_sent1[i] = head_idx == IdxWidth'(i) && sq_sent[i] && first_room_oh[i];
+      next_same_head_sent2[i] = head_idx == IdxWidth'(i) && sq_sent[i] && second_room_oh[i];
       next_same_hold_unsent_e[i] = next_same_hold_entry[i] && !sq_sent[i];
       next_same_hold_sent1_e[i] = next_same_hold_entry[i] && sq_sent[i] && first_room_oh[i];
       next_same_hold_sent2_e[i] = next_same_hold_entry[i] && sq_sent[i] && second_room_oh[i];
@@ -1877,45 +1905,43 @@ module store_queue #(
   // A launch: the post-fire entry. No launch: the cursor entry, or the
   // post-fire entry.
   assign next_same_hold_cursor = drain_base_idx_d == drain_idx_q && !cmo_drain_fire;
-  assign next_same_fire_unsent = next_same_fire_unsent_e[drain_post_fire_idx_d];
-  assign next_same_fire_sent1 = next_same_fire_sent1_e[drain_post_fire_idx_d];
-  assign next_same_fire_sent2 = next_same_fire_sent2_e[drain_post_fire_idx_d];
+  assign next_same_fire_unsent = |(drain_post_fire_oh & next_same_fire_entry);
+  assign next_same_fire_sent1 = |(next_same_head_sent1 & next_same_fire_entry);
+  assign next_same_fire_sent2 = |(next_same_head_sent2 & next_same_fire_entry);
   assign next_same_hold_unsent = next_same_hold_cursor ? next_same_hold_unsent_e[drain_idx_q] :
-      next_same_hold_unsent_e[drain_post_fire_idx_d];
+      (|(drain_post_fire_oh & next_same_hold_unsent_e));
   assign next_same_hold_sent1 = next_same_hold_cursor ? next_same_hold_sent1_e[drain_idx_q] :
-      next_same_hold_sent1_e[drain_post_fire_idx_d];
+      (!drain_post_fire_first_any_found && next_same_hold_sent1_e[head_idx]);
   assign next_same_hold_sent2 = next_same_hold_cursor ? next_same_hold_sent2_e[drain_idx_q] :
-      next_same_hold_sent2_e[drain_post_fire_idx_d];
-  assign next_same_if_fire = next_same_fire_unsent ||
-      (next_same_fire_sent1 && (i_alloc.valid || i_alloc_2.valid)) ||
-      (next_same_fire_sent2 && i_alloc.valid && i_alloc_2.valid);
+      (!drain_post_fire_first_any_found && next_same_hold_sent2_e[head_idx]);
+  assign next_same_if_fire = next_same_fire_unsent || (!drain_post_fire_first_any_found &&
+      ((next_same_fire_sent1 && (i_alloc.valid || i_alloc_2.valid)) ||
+       (next_same_fire_sent2 && i_alloc.valid && i_alloc_2.valid)));
   assign next_same_if_hold = next_same_hold_unsent ||
       (next_same_hold_sent1 && (i_alloc.valid || i_alloc_2.valid)) ||
       (next_same_hold_sent2 && i_alloc.valid && i_alloc_2.valid);
 `ifdef FROST_XILINX_PRIMS
-  // A copy of the launch selection drives only the claim's final selection,
-  // apart from the launch's wide fanout.
-  (* dont_touch = "true" *) LUT5 #(
-      .INIT(32'hfefaeeaa)
-  ) u_next_same_launch_select (
-      .I0(launch_without_store_ready),
-      .I1(precise_launch_qualified),
-      .I2(cached_launch_qualified),
-      .I3(precommit_shared_ready),
-      .I4(i_coherent_store_ready),
-      .O (next_same_launch)
-  );
-  (* dont_touch = "true" *) LUT3 #(
-      .INIT(8'hca)
+  // The launch selects last, apart from its wide fanout. The launches outside
+  // the cached class meet first, and so do the reasons why a cached one needs no
+  // credit from the store port. The cached launch and the credit then enter the
+  // claim's final selection directly.
+  (* keep = "true" *) logic next_same_other_launch, next_same_credit_exempt;
+  assign next_same_other_launch = committed_uncached_launch ||
+      (precommit_shared_ready && precise_launch_qualified);
+  assign next_same_credit_exempt = !mem_write_addr_cached_for_plain_next || coherent_selected_sc;
+  (* dont_touch = "true" *) LUT6 #(
+      .INIT(64'hcccacccacccacaca)
   ) u_next_same_select (
       .I0(next_same_if_hold),
       .I1(next_same_if_fire),
-      .I2(next_same_launch),
+      .I2(next_same_other_launch),
+      .I3(cached_launch_qualified),
+      .I4(next_same_credit_exempt),
+      .I5(i_coherent_store_ready),
       .O (next_same_d)
   );
 `else
-  assign next_same_launch = mem_write_fire_next;
-  assign next_same_d = next_same_launch ? next_same_if_fire : next_same_if_hold;
+  assign next_same_d = mem_write_fire_next ? next_same_if_fire : next_same_if_hold;
 `endif
 `ifndef SYNTHESIS
 `define SQ_NEXT_SAME_REFERENCE
