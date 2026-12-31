@@ -107,7 +107,9 @@ mirror: depth 4
 phase: depth 4
 classes: depth 4
 queue: depth 4
-proof: depth 3
+s1_proof: depth 2
+s2_proof: depth 3
+s3_proof: depth 3
 theorem: depth 2
 covers: mode cover
 covers: vcd_sim on
@@ -185,7 +187,9 @@ writeback: smtbmc --nopresat boolector -- --noincr
 phase: smtbmc --nopresat boolector -- --noincr
 classes: smtbmc --nopresat boolector -- --noincr
 queue: smtbmc --nopresat boolector -- --noincr
-proof: smtbmc boolector -- --noincr -t 0:3:3
+s1_proof: smtbmc --nopresat boolector -- --noincr
+s2_proof: smtbmc boolector -- --noincr -t 0:3:3
+s3_proof: smtbmc boolector -- --noincr -t 0:3:3
 theorem: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
 retain: smtbmc boolector
@@ -499,7 +503,9 @@ setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge
 # Exact counts retain every joint assertion after optimization.
-s1_proof: select -assert-count 92 t:$check r:FLAVOR=assert %i
+s1_proof: select -assert-count 94 t:$check r:FLAVOR=assert %i
+s1_proof: select -assert-count 1 c:gen_sc_selected.p_sc_selected_opcode t:$check %i r:FLAVOR=assert %i
+s1_proof: select -assert-count 1 c:gen_read_handoff.p_route_read_slot_sector t:$check %i r:FLAVOR=assert %i
 s2_proof: select -assert-count 100 t:$check r:FLAVOR=assert %i
 s3_proof: select -assert-count 108 t:$check r:FLAVOR=assert %i
 # At one stage, prep can keep different names for equivalent constant-true

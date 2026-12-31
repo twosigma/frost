@@ -438,3 +438,31 @@ for (genvar fill = 0; fill < 2; fill++) begin : gen_route_fill_ack
   always_ff @(posedge i_clk) if (!rst) p_route_ack_error : assert (!packet.error);
 end
 `include "coherence_l1d_link_helpers.svh"
+
+// Only the joint stage needs these two induction hypotheses.
+`ifdef GRANT_LINE_RECORDS_PROOF
+`ifndef GRANT_LINE_OWNED_PROOF
+// The home selects a ready result buffer or accepts a result directly
+// into both registers. In either case the buffer holds the grant opcode
+// until transfer, including during a fatal stop.
+if (LINK_STAGES == 1) begin : gen_sc_selected
+  coh_g_t buffered;
+  assign buffered = foundation.home.completions.buffer_q[
+      foundation.home.completions.grant_buffer_q];
+  always_ff @(posedge i_clk)
+    if (!rst && foundation.home.completions.grant_selected_q)
+      p_sc_selected_opcode : assert (foundation.home.completions.grant_q.opcode == buffered.opcode);
+end
+
+// A retiring write can start the prepared read without passing through
+// Lookup. Its store conflict check uses the slot while the array takes
+// the saved address. The slot must still hold that sector.
+if (LINK_STAGES == 1) begin : gen_read_handoff
+  always_ff @(posedge i_clk)
+    if (!rst && hart.active && hart.overlap_read)
+      p_route_read_slot_sector :
+      assert (hart.rd_valid_q[hart.prepared_slot_q] &&
+              hart.prepared_read_addr_q[31:5] == hart.rd_addr_q[hart.prepared_slot_q][31:5]);
+end
+`endif
+`endif

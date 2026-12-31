@@ -16,6 +16,12 @@
         "seconds": 889.78,
         "sby_seconds": 889,
         "source": "local-l1d-restored-proofs"
+      },
+      {
+        "seconds": 473.669,
+        "sby_seconds": 445,
+        "source": "local-l1d-selected-grant",
+        "memory_peak_bytes": 3688230912
       }
     ]
   }

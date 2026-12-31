@@ -29294,7 +29294,18 @@ def test_l1d_link_composition_contract() -> None:
             "select -assert-count 1 c:hart.p_gl_next_read_clear "
             "t:$check %i r:FLAVOR=assert %i" in scripts[""]
         )
-        joint_count = {1: 92, 2: 100, 3: 108}[depth]
+        if depth == 1:
+            joint = formal_task_config("coherence_l1d_link", "s1_prove")
+            assert "depth 2" in joint["[options]"]
+            assert (
+                "select -assert-count 1 c:gen_sc_selected.p_sc_selected_opcode "
+                "t:$check %i r:FLAVOR=assert %i" in scripts[""]
+            )
+            assert (
+                "select -assert-count 1 c:gen_read_handoff.p_route_read_slot_sector "
+                "t:$check %i r:FLAVOR=assert %i" in scripts[""]
+            )
+        joint_count = {1: 94, 2: 100, 3: 108}[depth]
         assert (
             f"select -assert-count {joint_count} t:$check r:FLAVOR=assert %i"
             in scripts[""]
