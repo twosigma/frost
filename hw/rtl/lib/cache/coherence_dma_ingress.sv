@@ -103,7 +103,9 @@ module coherence_dma_ingress #(
     initial $fatal(1, "coherence_dma_ingress: SLOTS must be a power of two, 2 to 16");
   end
   phase_t phase_q[SLOTS];
-  logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] packet_q[SLOTS];
+  localparam int unsigned PacketBits = ADDR_WIDTH + coherence_pkg::ChDBits;
+  localparam int unsigned BankBits   = (PacketBits + 3) / 4;
+  logic [PacketBits-1:0] packet_q[SLOTS];
   logic [255:0] data_q[SLOTS];
   logic [1:0] ctag_q[SLOTS];
   logic [5:0] tid_q[SLOTS];
@@ -192,6 +194,22 @@ module coherence_dma_ingress #(
   wire identity_fields_u = release_in.q.src == SOURCE && release_in.q.port_class == PORT_CLASS &&
       release_in.q.epoch == 1'b0;
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_slot
+    // Prepare the destination before the requester qualifies the transfer.
+    // Each bank samples the live valid on the acceptance edge, so a cancelled
+    // request cannot write any part of the packet. Ready excludes reset.
+    (* keep = "true" *) wire slot_ready;
+    assign slot_ready = o_req_ready && free_slot == SlotBits'(slot);
+    for (genvar bank = 0; bank < 4; bank++) begin : gen_packet_bank
+      localparam int unsigned Lo = bank * BankBits;
+      localparam int unsigned Width = bank == 3 ? PacketBits - Lo : BankBits;
+      // Keep the gate as well as its output so equivalent banks stay separate.
+      (* keep = "true", dont_touch = "true" *) wire write_bank;
+      assign write_bank = slot_ready && (* keep = "true", dont_touch = "true" *) i_req_valid;
+      always_ff @(posedge i_clk) begin
+        if (write_bank) packet_q[slot][Lo+:Width] <= incoming[Lo+:Width];
+      end
+    end
+
     coh_d_t request_packet;
     assign request_packet = packet_q[slot];
     assign grant_match[slot] = phase_q[slot] == Sent && identity_fields_g &&
@@ -326,7 +344,6 @@ module coherence_dma_ingress #(
         responded_q[response_slot_q] <= 1'b0;
       end
       if (accept_request) begin
-        packet_q[free_slot] <= incoming;
         phase_q[free_slot] <= Queued;
         queue_q[tail_q] <= free_slot;
         tail_q <= tail_q + 1'b1;
