@@ -195,8 +195,9 @@ For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
 inputs in the final write-select LUTs. For each of the first two INT_RS
 operands, three banks decode both repair channels in parallel from the
-same priority terms. Deferred CDB delivery takes
-priority, followed by resident CDB, resident repair and dispatch writes.
+same priority terms. MEM_RS similarly banks the two dispatch selects
+for each operand. Deferred CDB delivery takes priority, followed by
+resident CDB, resident repair and dispatch writes.
 In a capability build with free-entry broadcast, the two dispatch masks
 already exclude occupied entries. Both possible slot 2 targets are
 checked for space before slot 1 intent arrives. Only pending delivery
@@ -383,10 +384,12 @@ configurations select the hint with the winner mask.
 The secondary clear mask applies port permission to the winner mask. A zero
 winner mask clears no entry.
 
-With `PREPARE_ISSUE_CONTROLS=1`, the station uses first-free and second-free
+The integer, multiply and memory stations use first-free and second-free
 one-hot masks for allocation controls and repair targets. Index zero is the
 fallback when the requested free entry is absent. Slot 2 selects its mask from
-dispatch intent. The integer and multiply stations use these controls.
+dispatch intent. In MEM_RS each row qualifies both possible tag writes
+with capacity before applying intent. Slot 2 wins a shared row. These
+speculative writes do not make the row valid.
 
 With `PREPARE_ISSUE_CONTROLS=1`, the station computes the shift amount for
 each entry before winner selection. The entry chooses its immediate or
