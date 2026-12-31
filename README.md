@@ -94,14 +94,18 @@ builds need Vivado 2025.2 and the
 
 ```bash
 # 1. Build the bitstream (takes hours)
-./fpga/build/build.py x3
+./fpga/build/build.py x3 --cpu-clock-div 2
 
 # 2. Program the FPGA
 ./fpga/program_bitstream/program_bitstream.py x3
 
 # 3. Load software; this doesn't touch the bitstream
-./fpga/load_software/load_software.py x3 hello_world
+FROST_CPU_CLK_HZ=161132812 ./fpga/load_software/load_software.py x3 hello_world
 ```
+
+This is a quick-running build with a high timing margin: the CPU runs at half
+of its 322 MHz clock. Restoring timing closure at 322 MHz after the RVY merge
+is underway.
 
 The program prints to the board's UART at 115200 baud, 8N1. The
 [FPGA guide](fpga/README.md) covers cables, debugging and
