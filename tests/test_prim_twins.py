@@ -27,12 +27,15 @@ A block is named by the first primitive instance in its primitive arm, as
 file is `instance_name#2`. A block with no primitive instance is named by its
 first line of code. A COVERAGE value of None covers every block in the file.
 
-Fast tests check the registry. Select `-m slow` to rerun the pin comparisons
+Fast tests check the registry and the connections in the load queue and
+MMIO comparisons. Select `-m slow` to rerun the pin comparisons
 with one LUT or enable fault at a time in a private copy of the RTL.
 """
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -520,6 +523,91 @@ def test_covering_file_defines_the_macro(sby: str) -> None:
             for commands, files in tasks
         ), f"{sby} has no task that retains {filename} with models and -D {MACRO}"
     assert f'"{sby}"' in RUN_FORMAL.read_text(), f"{sby} is not registered"
+
+
+@pytest.mark.parametrize(
+    ("name", "input_count", "output_count"),
+    [
+        ("mmio_read_pins", 8, 4),
+        ("lq_state_pins", 58, 42),
+    ],
+)
+def test_pin_connections_reach_assertions(
+    name: str, input_count: int, output_count: int, tmp_path: Path
+) -> None:
+    """Each side must use its own cut inputs and reach a check through every tap."""
+    model = sby_config.source(FORMAL / f"{name}.sby").task("prove")
+    for dest, source in model.files.items():
+        shutil.copyfile(FORMAL / source, tmp_path / dest)
+
+    commands = model.commands(FORMAL)
+    enter = commands.index(["cd", name])
+    start = commands.index(["select", "-set", "original_free", "t:$anyseq"]) + 1
+    remove = commands.index(["delete", "t:$anyseq", "@original_free", "%d"])
+    end = commands.index(["cd", ".."], remove)
+    inputs: list[str] = []
+    outputs: list[str] = []
+    taps: list[str] = []
+    for cmd in commands[remove + 1 : end]:
+        assert cmd[:3] == ["connect", "-nounset", "-set"]
+        lhs, rhs = cmd[3:]
+        if ".dut." in lhs:
+            inputs.extend(lhs.split(","))
+        else:
+            outputs.extend(rhs.split(","))
+            taps.append(" ".join(cmd))
+    assert len(inputs) == len(set(inputs)) == input_count
+    assert len(outputs) == len(set(outputs)) == output_count
+    cuts = commands[start:remove]
+    assert all(cmd[0] == "cutpoint" for cmd in cuts)
+    assert {w.replace("*", side) for cmd in cuts for w in cmd[1:] for side in "px"} == {
+        "w:" + net for net in inputs
+    }
+
+    # Preserve the real flattening and pin selection. With shared inputs a
+    # live portable path can mask a disconnected primitive path, or vice versa.
+    script = [" ".join(cmd) for cmd in commands[:enter]]
+    script.append("design -save flat")
+    # Run the real connections and their driver and property checks first.
+    script.extend(" ".join(cmd) for cmd in commands[enter:])
+    for group, nets in (("inputs", inputs), ("outputs", outputs)):
+        script.append("design -load flat")
+        script.extend(" ".join(cmd) for cmd in commands[enter:start])
+        script.extend(f"select -assert-count 1 w:{net}" for net in inputs + outputs)
+        if group == "inputs":
+            script.extend(" ".join(cmd) for cmd in cuts)
+        else:
+            # Check each signal in an output concatenation separately.
+            script.append("cutpoint " + " ".join("w:" + net for net in nets))
+        script.extend(
+            [
+                f"select -write {group}.before t:$anyseq @original_free %d",
+                *taps,
+                "cd ..",
+                "chformal -cover -remove",
+                "setattr -unset keep",
+                "setattr -unset dont_touch",
+                "opt_clean -purge",
+                f"prep -top {name}",
+                f"select -write {group}.live t:$check r:FLAVOR=assert %i %ci* t:$anyseq %i",
+            ]
+        )
+    (tmp_path / "pins.ys").write_text("\n".join(script) + "\n")
+    run = subprocess.run(
+        ["yosys", "-Q", "-q", "pins.ys"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
+    for group, count in (("inputs", input_count), ("outputs", output_count)):
+        before = set((tmp_path / f"{group}.before").read_text().splitlines())
+        live = set((tmp_path / f"{group}.live").read_text().splitlines())
+        # Packed aliases can produce several independent cells for one pin.
+        assert len(before) >= count
+        assert before <= live, (group, before - live)
 
 
 # Each edit is confined to one primitive arm in a private copy. Exercise

@@ -2923,6 +2923,14 @@ individual inputs can vary independently on every cycle. The checks leave
 upstream producers and unrelated outputs outside the proof. The tag check
 instantiates the production helper directly. CI runs all four pairs.
 
+The fast test `test_pin_connections_reach_assertions` elaborates the
+MMIO and load queue comparisons up to their pin connections. It leaves
+the two sets of cut inputs independent and checks that each still
+feeds an assertion after optimization. A second pass cuts the observed
+outputs so that each tap must independently reach an assertion too.
+This is a structural check. The proofs above still share input values
+between the two implementations.
+
 Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` for the
 opt-in negative controls. Each stages a private copy of a registered proof,
 changes one LUT bit or one enable in the primitive branch and requires the
