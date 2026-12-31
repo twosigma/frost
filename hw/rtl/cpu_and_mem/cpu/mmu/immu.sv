@@ -26,24 +26,27 @@
  * cycle-exact function of i_pc and never bubble:
  *   pa0    = i_pc[riscv_pkg::PhysAddrBits-1:0]
  *   pa1    = the next aligned word address, wrapping at PhysAddrBits
- *   faults = the Bare PMA check of the full-XLEN PC
+ *   faults = Bare PMA checks of the full-XLEN PC and, for a crossing window,
+ *            the next page
  *
- * Under Sv39 two registered windows share the live privilege and ASID.
- * The primary key also tracks misses. The other key holds a completed
- * translation. A hit on either uses the live page offset without a bubble.
+ * Under Sv39 the registered windows share the live privilege and ASID.
+ * The primary key also tracks misses. With FETCH_PAGE_KEYS=2 a second key
+ * holds a completed translation. A hit uses the live page offset without
+ * a bubble.
  * A window that crosses a 4 KiB page boundary also requires an exact PC tag.
  * A miss hides validity and faults until the result is captured. A
  * crossing can need another cycle for its registered next-page key. A miss
  * keeps its tag and stalls IF until the shared walker answers.
  *
- * An accepted walk records the key it was issued for. Retargets, privilege
- * changes, and mode changes do not cancel it: a late response still fills the
- * ITLB or the fault memo, but it bypasses into the live result only while its
- * saved key matches the primary tag. An invalidate clears both keys, the memo and
- * the outstanding walk, and ignores a response in the same cycle; ITLB entries
- * leave through the flush command (i_tlb_flush). A
- * full pipeline flush clears the memo and registered verdicts. Refusals also
- * expire periodically, including on wrong paths that never trap (Svvptc).
+ * An accepted walk records its key. A late leaf can fill the ITLB after a
+ * retarget. A response bypasses into the live result only for a matching
+ * primary key and context. An invalidate clears the window keys, memo and
+ * outstanding walk and ignores any response on that edge. The ITLB removes
+ * entries through i_tlb_flush. A full pipeline flush clears the memo and
+ * registered verdicts. A walk accepted before that flush can install a leaf.
+ * A refusal from that walk cannot update the memo or resolve the live key.
+ * Refusals also expire periodically, including on wrong paths that never trap
+ * (Svvptc).
  */
 module immu #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,

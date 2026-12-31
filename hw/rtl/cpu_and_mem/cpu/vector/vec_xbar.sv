@@ -15,14 +15,11 @@
  */
 
 /*
-  The vector unit's byte permutation block for one DLEN-wide element group.
-  The crossbar output byte i is input byte i_idx[i], or zero when
-  i_idx_valid[i] is clear; the sequencer turns vrgather indices, slide
-  offsets and vcompress positions into these byte indices and, for a group
-  wider than one source, steps through the source groups. The rotator output
-  byte i is input byte (i + i_rot) mod BYTES, which aligns unit-stride data to
-  and from memory and serves slides by a whole number of bytes. Both outputs
-  appear a fixed one cycle after the cycle that takes the input.
+  Standalone byte permutation block for one DLEN-wide element group.
+  Crossbar output byte i is input byte i_idx[i], or zero when i_idx_valid[i]
+  is clear. Rotator output byte i is input byte (i + i_rot) mod BYTES.
+  Both outputs appear one cycle after the input is accepted. The vector
+  executor implements its own gather, slide and compress data paths.
 */
 module vec_xbar #(
     parameter  int unsigned BYTES   = 32,

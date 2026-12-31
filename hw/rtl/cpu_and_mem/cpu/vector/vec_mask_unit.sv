@@ -25,10 +25,11 @@
   The logical, count, first and set-before/including/only-first operations
   read 64 mask bits per step: i_a (vs2), i_b (vs1, logical operations only)
   and i_act, the active bits (inside the body and selected by v0); bit j of
-  step s is mask bit 64*s + j. Their results are mask bits; an inactive bit
-  reads 0 and the sequencer merges it with the destination. viota.m and vid.v
-  produce one 64-bit word of SEW-wide elements per step: i_a and i_act hold the
-  mask bits of the word's elements in their low 64/SEW bits.
+  step s is mask bit 64*s + j. The logical result uses all input bits. Count,
+  first and the set-first operations consider only active bits. The sequencer
+  merges mask results with the destination under the instruction's write mask.
+  viota.m and vid.v produce one 64-bit word of SEW-wide elements per step.
+  i_a and i_act hold the word's mask bits in their low 64/SEW bits.
 
   o_scalar carries vcpop.m's count and vfirst.m's index (all ones when no
   active bit is set) as of the step it belongs to; the last step's value is

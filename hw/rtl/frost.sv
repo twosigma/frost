@@ -40,7 +40,8 @@ module frost #(
     // combining store records, with variable-latency handshakes.
     parameter int unsigned CACHED_BASE = 32'h8000_0000,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
-    // 0 omits the hierarchy: cached loads return zero and stores have no effect.
+    // 0 omits the DDR cache hierarchy. DDR loads, AMOs and vector stores fault.
+    // Plain scalar DDR stores have no effect.
     parameter int unsigned ENABLE_CACHED_TIER = 0,
     parameter int unsigned L0_CACHE_DEPTH = CACHE_NORMAL_MEMORY ?
         riscv_pkg::NormalLqL0Depth : riscv_pkg::LqL0Depth,
