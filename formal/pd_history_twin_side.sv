@@ -323,7 +323,8 @@ module pd_history_twin_side #(
   assign state.early_fold = history.early_dir_fold_q;
 `endif
 `ifdef PD_JAL_LEGACY_PROOF
-  // The original candidate can decode a JAL. Can it write its history?
+  // JAL_ENTRIES is clear in this twin. Check that a decoded JAL alone
+  // never requests a history write, and witness the same decode guard.
   logic f_started = 0;
   always_ff @(posedge i_clk) begin
     f_started <= 1;
@@ -331,7 +332,7 @@ module pd_history_twin_side #(
     if (f_started && !i.pipeline_ctrl.reset && history.pd_accept_q &&
         $onehot(cf) && cond_branch == 0 && jalr == 0) begin
       c_legacy_decode : cover (1'b1);
-      c_legacy_save : cover (history.pd_entry_pending);
+      p_no_legacy_save : assert (!history.pd_entry_pending);
     end
   end
 `endif

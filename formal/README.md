@@ -856,7 +856,7 @@ in verbose output. A timeout alone says nothing about reachability.
 | `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. Both 140-frame tasks hold the symbolic byte index constant as intended by its `anyconst` declaration. `bmc` checks the disjunction of all assertion failures at each frame. |
 | `axi_mux_reach` | All three geometries allow requests at the old response limit. A saturated counter permits arbitrary further responses until reset. The witnesses exercise exact debt before saturation, counting downstream responses as they enter the response skids. |
 | `axi_coherent_bridge_reach` | A control sequence pairs two reads of one byte with a write, reversed line responses and a stalled R channel. Additional goals ask for different bytes and error codes under the original constant-image assumption. |
-| `pd_history_legacy_reach`, `pd_history_reach` | Observe JAL decode and history write in the disabled PD candidate. Separately track a JAL from either slot through the enabled history unit, early restore, retirement without training and retired restore against an independent single-entry reference. |
+| `pd_history_legacy_reach`, `pd_history_reach` | Witness JAL decode and prove that a lone JAL cannot request a history entry in the disabled PD candidate. Separately track a JAL from either slot through the enabled history unit, early restore, retirement without training and retired restore against an independent single-entry reference. |
 
 For a frontend diagnostic, make a temporary copy of
 `coherent_local_owners_reach.sby`, omit `-DOWNER_STABLE_BYTE` and change
@@ -2798,14 +2798,14 @@ CI runs the following cases from reset. Each
 cover asks whether the check can fire under its input contract. Safety
 comes from the paired BMC or induction. The bridge searches have 180-second
 limits. The FP store gather reached its witness at step 15 in 368.602
-CPU seconds. Its CI and diagnostic tasks allow 1,260 seconds each.
+CPU seconds. Its cover task allows 1,260 seconds.
 The other cases have 600-second limits.
 
 | CI target and task | Depth | Safety companion | Witness |
 | --- | ---: | --- | --- |
 | `bridge_requests:reuse_cover` | 20 | `coherence_control:coh_reader_prove` | An early grant reuses a released identity at a different address. The home must return the current address. |
 | `bridge_requests:dma_write_cover` | 20 | `coherence_control:coh_ingress_prove` | The source-2 DMA bridge accepts a write. |
-| `fp_store_gather:gather_cover` | 20 | `vec_fp_mem_overlap:queue_bmc` | A store promoted from the second descriptor gathers a register during an FP write. The queue cutpoints and all 12 assertions apply. |
+| `fp_store_gather:gather_cover` | 20 | `vec_fp_mem_overlap:queue_bmc` | A store promoted from the second descriptor gathers a register during an FP write. The model retains all 12 queue assertions and five exclusions checked by `fp_owners:exclusions_prove`. |
 | `array_held_hit:bram_cover`, `bram31_cover` | 30 | `coherence_array_equiv:coh_array_equiv_data0_bmc`, `coh_array_equiv_data31_bmc` | A block RAM hit holds matching response data for byte 0 or 31 across a stall through acceptance. |
 | `array_held_hit:uram_cover` | 40 | `coherence_array_equiv:coh_array_equiv_uram_data5_bmc` | The held UltraRAM response matches on byte 5 through acceptance. |
 | `array_held_hit:hit_port_cover` | 30 | `coherence_array_equiv:coh_array_equiv_port_data0_bmc` | Byte 0 matches across a stall. The extra port accepts a read of another set during the stall and reports a hit as the held response is taken. |

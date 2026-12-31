@@ -1,9 +1,12 @@
 [tasks]
+prove
 cover
 
 [options]
-mode cover
-depth 7
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 7
 
 [engines]
 smtbmc boolector
@@ -14,7 +17,9 @@ read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPD_JAL_LEGACY_
 hierarchy -top pd_history_twin_side
 script free_undefined.ys
 prep -top pd_history_twin_side -flatten
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+prove: chformal -cover -remove
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
