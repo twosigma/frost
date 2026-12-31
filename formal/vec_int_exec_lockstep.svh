@@ -3459,6 +3459,8 @@ always_comb begin
                     dut.raddr_q[1] == div_vs1_q + {2'b00, dut.div_g_q});
           end else if (dut.state == 6'd34) begin
             assert (int_age_q == 2'd2);
+            // The group's elements were decoded one state earlier.
+            assert (dut.div_own_q == dut.div_own);
           end else if (dut.state == 6'd36) begin
             assert (int_age_q == 2'd2 && dut.waddr_q == div_vd_q + {2'b00, dut.div_g_q} &&
                     dut.wbe_q != '0);

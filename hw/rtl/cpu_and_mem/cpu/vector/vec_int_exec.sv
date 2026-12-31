@@ -763,7 +763,7 @@ module vec_int_exec #(
   logic [DivLanes-1:0] div_lane_ivalid, div_lane_ovalid, div_lane_avail, div_wb_oh;
   logic [DivLanes-1:0][63:0] div_lane_result;
   logic [ByteBits-1:0] div_vstart_elo_d, div_vlm1_elo_d;
-  logic [Bytes-1:0] div_grp_mask, div_snap_pending, div_wb_elem_be;
+  logic [Bytes-1:0] div_live, div_snap_pending, div_wb_elem_be;
   logic [VLEN-1:0] div_cur_v0, div_wb_rep;
   logic div_pend_valid, div_avail_any, div_issue_fire, div_wb_valid, div_run_done;
   logic [ByteBits-1:0] div_pend_elem, div_wb_elem, div_wb_boff;
@@ -787,21 +787,42 @@ module vec_int_exec #(
   end
 
   assign div_cur_v0 = div_cap_v0_q ? i_rdata[3] : mask0_q;
-  // Select a fixed slice of v0. Decode the divide group and width
-  // together so the select lines are independent of the arriving mask.
-  (* keep = "true" *) logic [3:0][7:0] div_select;
-  for (genvar w = 0; w < 4; w++) begin : gen_div_width
-    for (genvar g = 0; g < 8; g++) begin : gen_group
-      assign div_select[w][g] = sew_q == 2'(w) && div_g_q == 3'(g);
+  // The mask bits of one group lie within one Bytes-wide slice of v0, and
+  // group >> width is the slice's number. The elements keep their
+  // positions inside the slice, so a restart point or a body end needs
+  // one comparison for all widths and the test for an empty group needs
+  // no alignment. Only the pending mask moves the elements down.
+  // The group, its width and its limits already hold still in DIV_RD.
+  // Decode its slice and its elements there, so that DIV_SNAP has only
+  // the mask left, which arrives in that cycle for the first group.
+  logic [2:0] div_slice_q;
+  logic [Bytes-1:0] div_own, div_own_q;
+  wire [ByteBits-1:0] div_first_pos =
+      ByteBits'({div_first_g_q, {ByteBits{1'b0}}} >> sew_q) | div_vstart_elo_q;
+  wire [ByteBits-1:0] div_last_pos =
+      ByteBits'({div_last_g_q, {ByteBits{1'b0}}} >> sew_q) | div_vlm1_elo_q;
+  always_comb begin
+    for (int i = 0; i < Bytes; i++) begin
+      unique case (sew_q)
+        2'd0: div_own[i] = 1'b1;
+        2'd1: div_own[i] = 1'(i >> (ByteBits - 1)) == div_g_q[0];
+        2'd2: div_own[i] = 2'(i >> (ByteBits - 2)) == div_g_q[1:0];
+        default: div_own[i] = 3'(i >> (ByteBits - 3)) == div_g_q;
+      endcase
+      if (div_g_q == div_first_g_q && ByteBits'(i) < div_first_pos) div_own[i] = 1'b0;
+      if (div_g_q == div_last_g_q && ByteBits'(i) > div_last_pos) div_own[i] = 1'b0;
     end
   end
+  wire [7:0][Bytes-1:0] div_v0_slices = div_cur_v0;
+  wire [Bytes-1:0] div_v0_slice = div_v0_slices[div_slice_q];
+  assign div_live = div_own_q & ({Bytes{insn_q[25]}} | div_v0_slice);
+  wire div_group_empty = div_live == '0;
   always_comb begin
-    div_grp_mask = '0;
-    for (int k = 0; k < 8; k++) begin
-      div_grp_mask |= {Bytes{div_select[0][k]}} & div_cur_v0[k*Bytes+:Bytes];
-      div_grp_mask |= {Bytes{div_select[1][k]}} & Bytes'(div_cur_v0[k*(Bytes/2)+:(Bytes/2)]);
-      div_grp_mask |= {Bytes{div_select[2][k]}} & Bytes'(div_cur_v0[k*(Bytes/4)+:(Bytes/4)]);
-      div_grp_mask |= {Bytes{div_select[3][k]}} & Bytes'(div_cur_v0[k*(Bytes/8)+:(Bytes/8)]);
+    div_snap_pending = '0;
+    for (int w = 0; w < 4; w++) begin
+      if (sew_q == 2'(w)) begin
+        for (int i = 0; i < Bytes; i++) div_snap_pending[i%(Bytes>>w)] |= div_live[i];
+      end
     end
   end
 
@@ -811,13 +832,13 @@ module vec_int_exec #(
   logic div_advance;
   (* keep = "true" *) logic [1:0][4:0] div_addr;
   assign div_advance = div_g_q != div_last_g_q &&
-      (state == DIV_WRITE || (state == DIV_SNAP && div_snap_pending == '0));
+      (state == DIV_WRITE || (state == DIV_SNAP && div_group_empty));
   assign div_addr[0] = div_advance ? vs2 + {2'b00, div_g_next} :
       (accept ? i_insn[24:20] : raddr_q[0]);
   assign div_addr[1] = div_advance ? vs1 + {2'b00, div_g_next} :
       (accept ? i_insn[19:15] : raddr_q[1]);
 
-  // DIV_SNAP masks out elements past the end of this register. For each
+  // DIV_SNAP leaves no element past the end of this register. For each
   // byte position only one element per supported width can start there.
   logic [  Bytes-1:0] div_byte_sel;
   // Keep the width enables separate so the first pick need only drive
@@ -872,19 +893,6 @@ module vec_int_exec #(
         div_vlm1_elo_d   = {3'b000, vl_m1[ByteBits-4:0]};
       end
     endcase
-
-    for (int unsigned i = 0; i < Bytes; i++) begin
-      logic div_in_reg, div_ge_vs, div_le_vl;
-      unique case (sew_q)
-        2'd0:    div_in_reg = 1'b1;
-        2'd1:    div_in_reg = (i < (Bytes / 2));
-        2'd2:    div_in_reg = (i < (Bytes / 4));
-        default: div_in_reg = (i < (Bytes / 8));
-      endcase
-      div_ge_vs = (div_g_q != div_first_g_q) || (ByteBits'(i) >= div_vstart_elo_q);
-      div_le_vl = (div_g_q != div_last_g_q) || (ByteBits'(i) <= div_vlm1_elo_q);
-      div_snap_pending[i] = div_in_reg && div_ge_vs && div_le_vl && (insn_q[25] || div_grp_mask[i]);
-    end
 
     div_pend_valid = |div_pending_mask_q;
     div_pend_elem  = '0;
@@ -2132,7 +2140,7 @@ module vec_int_exec #(
       MS_WAIT:
       idle_after_step = mask_valid && (ms_wb_beat_q == ms_last_beat_q) &&
           !mask_scan && !(|ms_wb_byte_be);
-      DIV_SNAP: idle_after_step = div_snap_pending == '0 && div_g_q == div_last_g_q && !pipe_write;
+      DIV_SNAP: idle_after_step = div_group_empty && div_g_q == div_last_g_q && !pipe_write;
       DIV_WRITE: idle_after_step = div_g_q == div_last_g_q && !pipe_write;
       // ML_WRITE always reserves its write slot, even on the last beat.
       PRE_RD, SNAP, GM_LAUNCH, GR_FEED, FX_FEED, ML_WRITE, MS_FEED, DIV_ADDR, DIV_RD, DIV_RUN:
@@ -2332,7 +2340,7 @@ module vec_int_exec #(
           DIV_RD: state <= DIV_SNAP;
           DIV_SNAP: begin
             div_cap_v0_q <= 1'b0;
-            if (div_snap_pending != '0) begin
+            if (!div_group_empty) begin
               div_pending_mask_q <= div_snap_pending;
               state <= DIV_RUN;
             end else if (div_g_q == div_last_g_q) begin
@@ -2669,6 +2677,8 @@ module vec_int_exec #(
     endcase
     if (state == DIV_WRITE || state == DIV_SNAP) raddr_q[1:0] <= div_addr;
     if (div_advance) div_g_q <= div_g_next;
+    div_slice_q <= div_g_q >> sew_q;
+    div_own_q   <= div_own;
   end
 
 `ifndef SYNTHESIS
@@ -2763,6 +2773,9 @@ module vec_int_exec #(
       if (state >= DIV_ADDR && state <= DIV_WRITE)
         assert (divide_op)
         else $error("vec_int_exec: non-divide op in DIV_* state");
+      if (state == DIV_SNAP)
+        assert (div_slice_q == (div_g_q >> sew_q) && div_own_q == div_own)
+        else $error("vec_int_exec: divide group moved after its decode");
       if (state == DIV_RUN)
         assert ((div_pending_mask_q >> (Bytes >> sew_q)) == '0)
         else $error("vec_int_exec: pending divide element exceeds register");
