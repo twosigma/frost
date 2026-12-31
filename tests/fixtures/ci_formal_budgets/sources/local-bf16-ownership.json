@@ -1,0 +1,5 @@
+{
+  "local-bf16-ownership": {
+    "description": "One pytest invocation per case, run serially in the project image on a shared host. Wall seconds include collection. Container memory.peak is an upper bound in bytes that can include earlier cases in the same container."
+  }
+}

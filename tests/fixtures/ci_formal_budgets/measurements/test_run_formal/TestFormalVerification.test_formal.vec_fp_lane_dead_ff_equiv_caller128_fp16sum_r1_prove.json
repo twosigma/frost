@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_caller128_fp16sum_r1_prove]": {
+    "seconds": 98.855,
+    "source": "local-vector-lane-inputs",
+    "memory_peak_bytes": 3583520768,
+    "memory_source": "local-vector-lane-inputs"
+  }
+}

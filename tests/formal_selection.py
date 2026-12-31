@@ -57,6 +57,9 @@ FIXTURE_PROOFS = {
         )
         for case in L1D_PROGRESS_MUTATIONS
     },
+    "tests/test_vec_fp_lane_mutations.py::test_lane_rejects_fault": (
+        ROOT / "formal/vec_fp_lane_dead_ff_equiv.sby"
+    ),
     "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation": (
         ROOT / "formal/vec_sector.sby"
     ),
@@ -251,9 +254,16 @@ def affected_nodes(nodes: list[str], sources: set[Path]) -> list[str]:
             if fixture not in FIXTURE_PROOFS:
                 raise ValueError(f"No proof mapping for collected fixture {fixture}")
             proof = FIXTURE_PROOFS[fixture]
-            if ROOT / node.partition("::")[0] in sources or (
-                node.startswith(run_vec_fp_v512.NODE_PREFIX)
-                and ROOT / "tests/run_vec_fp_v512.py" in sources
+            if (
+                ROOT / node.partition("::")[0] in sources
+                or (
+                    node.startswith("tests/test_vec_fp_lane_mutations.py::")
+                    and ROOT / "tests/fp_area_mutations.py" in sources
+                )
+                or (
+                    node.startswith(run_vec_fp_v512.NODE_PREFIX)
+                    and ROOT / "tests/run_vec_fp_v512.py" in sources
+                )
             ):
                 selected.append(node)
                 continue

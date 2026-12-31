@@ -29,7 +29,7 @@ cover192: depth 192
 top_bf16_walk_cover: vcd_sim on
 ~ports_safety: timeout 2400
 bf16_ports_bmc: timeout 1080
-bf16_ports_prove: timeout 600
+bf16_ports_prove: timeout 900
 bf16_alloc_prove: timeout 1200
 
 [engines]

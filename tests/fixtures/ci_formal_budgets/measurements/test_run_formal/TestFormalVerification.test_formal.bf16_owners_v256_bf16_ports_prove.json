@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_owners_v256_bf16_ports_prove]": {
+    "seconds": 266.271,
+    "source": "local-bf16-ownership",
+    "memory_peak_bytes": 3538997248,
+    "memory_source": "local-bf16-ownership"
+  }
+}
