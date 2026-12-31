@@ -385,8 +385,22 @@ module vec_fp_exec #(
   // At LANES=4, ops outside FMA/misc execute at beat_width=2 on the two full
   // lanes. The aligned first beat masks off slots before vstart.
   assign beat_width = (LANES == 4) ? (op_uses_4lanes_q ? 16'd4 : 16'd2) : 16'(LANES);
-  assign beat_idx = idx_q & ~(beat_width - 16'd1);
-  assign following_idx = stream_q ? beat_idx + beat_width : idx_q + 16'd1;
+  assign beat_idx   = idx_q & ~(beat_width - 16'd1);
+  // A beat can only advance within a four-element block or to the
+  // start of the next one. Compare both candidates in parallel so that
+  // the width selects a verdict independently of the index increment.
+  // The block increment wraps at the same 16-bit boundary as the index.
+  logic [1:0] last_slot, next_slot;
+  logic [13:0] next_block;
+  logic block_done, slot_done, following_done;
+  assign last_slot = idx_q[1:0] | {stream_q && LANES == 4 && op_uses_4lanes_q, stream_q};
+  assign next_slot = last_slot + 2'd1;
+  assign next_block = idx_q[15:2] + 14'd1;
+  assign following_idx = (&last_slot) ? {next_block, 2'b00} : {idx_q[15:2], next_slot};
+  assign block_done = {next_block, 2'b00} >= limit_q;
+  assign slot_done = idx_q[15:2] > limit_q[15:2] ||
+      (idx_q[15:2] == limit_q[15:2] && next_slot >= limit_q[1:0]);
+  assign following_done = (&last_slot) ? block_done : slot_done;
   // A register ends when the last element of the beat has all its
   // within-register index bits set. A stream rounds down to a whole beat,
   // including the first beat after a restart.
@@ -504,7 +518,9 @@ module vec_fp_exec #(
   assign scalar_move_d = f6 == 6'h10;
   assign merge_op_d = f6 == 6'h17;
   assign slide_op_d = f6 == 6'h0e || f6 == 6'h0f;
-  assign aw_d = sew_q + 2'(narrowing_d || f6 == 6'h34 || f6 == 6'h36);
+  wire use_b_d = !scalar_form_d && !conversion_d && f6 != 6'h13;
+  wire wide_vs2_d = f6 == 6'h34 || f6 == 6'h36;
+  assign aw_d = sew_q + 2'(narrowing_d || wide_vs2_d);
   assign dw_d = sew_q + 2'(wide_d);
   assign bw_d = reduce_op_d ? dw_d : sew_q;
   assign next_source_idx = slide_op ? (f6[0] ? idx_q + 16'd1 : idx_q - 16'd1) : idx_q;
@@ -730,7 +746,7 @@ module vec_fp_exec #(
     assign bf_roll_installed_q = 1'b0;
   end
 
-  assign final_stream = stream_step && following_idx >= limit_q;
+  assign final_stream = stream_step && following_done;
   // Restrict masked beat and register skipping strictly to non-rolling,
   // non-accumulator streaming ops (never slides, merges, moves, or reductions).
   // Registered in PRE to keep mask-skip decode off SNAP/READ/STREAM paths.
@@ -935,8 +951,7 @@ module vec_fp_exec #(
   assign eff_following_idx = mask_skip ? (skip_next_final_q ? limit_q : 16'(skip_next_idx_q)) :
       following_idx;
   assign eff_group_end = mask_skip ? skip_next_group_end_q : group_end;
-  assign eff_final_stream = stream_step &&
-      (mask_skip ? skip_next_final_q : (following_idx >= limit_q));
+  assign eff_final_stream = stream_step && (mask_skip ? skip_next_final_q : following_done);
   assign stream_raddr_step = (state == STREAM) && stream_step && eff_group_end && step_registers &&
       !eff_final_stream && (!mask_skip || (4'(skip_next_grp_q) == (4'(cur_grp_q) + 4'd1)));
   assign producer_available = idle_port_q || (broadcast_enqueue && broadcast_last);
@@ -1019,7 +1034,7 @@ module vec_fp_exec #(
   logic ordered_feedback;
   // A non-final reduction has no element write to retire. Advance the
   // source index with the accumulator, including at a register boundary.
-  wire  reduction_more = reduce_op && following_idx < limit_q;
+  wire  reduction_more = reduce_op && !following_done;
   logic [63:0] ordered_result, ordered_next_a_q;
   logic [4:0] ordered_flags;
   logic ordered_next_active_q, ordered_more_q;
@@ -1031,7 +1046,7 @@ module vec_fp_exec #(
   // computed element and lasts until a result that does not continue the sum;
   // continuation clears on reset or accept and loads only in WAIT_RESULT.
   logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
-  assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+  assign ordered_more_d = ordered_sum_q && aw == dw && !following_done && !group_end;
   always_comb begin
     if (state == LAUNCH) feedback_d = !(merge_op || slide_op) && ordered_more_q;
     else if (state == WAIT_RESULT)
@@ -1079,7 +1094,7 @@ module vec_fp_exec #(
         .i_vd(vd),
         .o_free(sum_free),
         .i_beat(sum_issue_q),
-        .i_last(sum_open ? (f6 == 6'h01 || f6 == 6'h31) : (following_idx >= limit_q)),
+        .i_last(sum_open ? (f6 == 6'h01 || f6 == 6'h31) : following_done),
         // At open, pass the last lane index in the low log2(LANES) bits.
         // A masked position there must be distinguishable from the tail.
         .i_active(sum_issue_q ? stream_active_q : LANES'(limit_q - 16'd1)),
@@ -1770,62 +1785,80 @@ module vec_fp_exec #(
                       pair_word_q};
   end
 
+  // Pick the next phase assuming a pending operand is unavailable.
+  // A same-cycle forwarded result can only redirect an address or
+  // extraction phase to STREAM. Resolve that choice after the other
+  // transitions, keeping lane returns out of the phase decoder.
+  state_e local_next;
+  logic   stream_if_ready;
   always_comb begin
-    state_d = state;
+    local_next = state;
+    stream_if_ready = 1'b0;
     if (accept_instruction) begin
-      state_d = prefetch_ready ? EXTRACT : PRE;
+      local_next = prefetch_ready ? EXTRACT : PRE;
     end else begin
       case (state)
         IDLE: ;
         PRE: begin
           // Keep pre_q, pre2_q and snap_q aligned with both vfmv.s.f exits from PRE.
-          if (scalar_move_d) state_d = do_insert ? FORMAT : ADDRESS;
-          else if (!pair_wait) state_d = VRF_REG_DATA ? PRE2 : SNAP;
+          if (scalar_move_d) local_next = do_insert ? FORMAT : ADDRESS;
+          else if (!pair_wait) local_next = VRF_REG_DATA ? PRE2 : SNAP;
         end
-        PRE2: state_d = SNAP;
+        PRE2: local_next = SNAP;
         SNAP: begin
-          if (broadcast_q) state_d = BCAST_FORMAT;
-          else if (snap_to_stream) state_d = STREAM;
-          else if (first_snapshot_q && (!mask_skip || snap_group_active[0])) state_d = EXTRACT;
-          else state_d = ADDRESS;
+          stream_if_ready = snap_direct;
+          if (broadcast_q) local_next = BCAST_FORMAT;
+          else if (first_snapshot_q && (!mask_skip || snap_group_active[0])) local_next = EXTRACT;
+          else local_next = ADDRESS;
         end
         ADDRESS: begin
           if (idx_done_q) begin
-            state_d = IDLE;
-          end else state_d = READ;
+            local_next = IDLE;
+          end else local_next = READ;
         end
-        READ: if (!pair_wait) state_d = VRF_REG_DATA ? READ2 : CAPTURE;
-        READ2: state_d = CAPTURE;
-        CAPTURE: state_d = capture_to_stream ? STREAM : EXTRACT;
+        READ: if (!pair_wait) local_next = VRF_REG_DATA ? READ2 : CAPTURE;
+        READ2: local_next = CAPTURE;
+        CAPTURE: begin
+          stream_if_ready = stream_q;
+          local_next = EXTRACT;
+        end
         EXTRACT: begin
-          if (!stream_q) state_d = OPERANDS;
-          else if (operands_ready) state_d = STREAM;
+          if (!stream_q) local_next = OPERANDS;
+          else stream_if_ready = 1'b1;
         end
-        OPERANDS: state_d = stream_q ? STREAM : LAUNCH;
-        LAUNCH: state_d = (merge_op || slide_op) ? FORMAT : WAIT_RESULT;
+        OPERANDS: local_next = stream_q ? STREAM : LAUNCH;
+        LAUNCH: local_next = (merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
         if (lane_valid && !ordered_continue) begin
-          if (reduction_more) state_d = group_end ? ADDRESS : EXTRACT;
-          else state_d = FORMAT;
+          if (reduction_more) local_next = group_end ? ADDRESS : EXTRACT;
+          else local_next = FORMAT;
         end
-        FORMAT: state_d = WRITE;
-        WRITE: state_d = (reduce_op || scalar_move) ? IDLE : ADVANCE;
-        ADVANCE: state_d = ADDRESS;
+        FORMAT: local_next = WRITE;
+        WRITE: local_next = (reduce_op || scalar_move) ? IDLE : ADVANCE;
+        ADVANCE: local_next = ADDRESS;
         STREAM:
         if (stream_step) begin
-          if (eff_final_stream) state_d = IDLE;
-          else if (roll_cross) state_d = STREAM;
+          if (eff_final_stream) local_next = IDLE;
+          else if (roll_cross) local_next = STREAM;
           else if (eff_group_end && !bf_roll_installed_q)
-            state_d = stream_raddr_step ? READ : ADDRESS;
-          else if (!operands_ready) state_d = EXTRACT;
+            local_next = stream_raddr_step ? READ : ADDRESS;
+          else begin
+            stream_if_ready = 1'b1;
+            local_next = EXTRACT;
+          end
         end
         BCAST_FORMAT: begin
-          if (producer_finish) state_d = IDLE;
+          if (producer_finish) local_next = IDLE;
         end
-        default: state_d = IDLE;
+        default: local_next = IDLE;
       endcase
     end
   end
+
+  wire enter_direct = stream_if_ready && operands_ready;
+  wire next_in_stream = local_next == STREAM || enter_direct;
+  wire next_extract = local_next == EXTRACT && !enter_direct;
+  assign state_d = enter_direct ? STREAM : local_next;
 
   always_ff @(posedge i_clk) state <= i_rst ? IDLE : state_d;
 
@@ -1839,9 +1872,9 @@ module vec_fp_exec #(
       pmu_launch_q <= 1'b0;
       pmu_insert_q <= 1'b0;
     end else begin
-      pmu_refill_q <= state_d == ADDRESS || state_d == READ || state_d == READ2 ||
-          state_d == CAPTURE || state_d == EXTRACT;
-      pmu_launch_q <= state_d == LAUNCH;
+      pmu_refill_q <= !enter_direct && (local_next == ADDRESS || local_next == READ ||
+          local_next == READ2 || local_next == CAPTURE || local_next == EXTRACT);
+      pmu_launch_q <= local_next == LAUNCH;
       pmu_insert_q <= !accept_instruction && reserve_serial && scalar_move;
     end
   end
@@ -1868,7 +1901,7 @@ module vec_fp_exec #(
     assign idle_port_q = idle_q;
     assign bc_port_q   = broadcast_phase_q;
     always_ff @(posedge i_clk) begin
-      idle_q <= i_rst || state_d == IDLE;
+      idle_q <= i_rst || local_next == IDLE;
       // Each phase has a short list of predecessors. Rolling always uses
       // registered reads, so SNAP follows PRE2 even after a denied grant.
       broadcast_phase_q <= !i_rst && !accept_instruction &&
@@ -1877,8 +1910,8 @@ module vec_fp_exec #(
           (state == PRE && !scalar_move_d && pair_wait));
       pre2_q <= !i_rst && !accept_instruction && state == PRE && !scalar_move_d && !pair_wait;
       snap_q <= !i_rst && !accept_instruction && state == PRE2;
-      extract_q <= !i_rst && state_d == EXTRACT;
-      issue_q <= !i_rst && state_d == STREAM && !sum_q;
+      extract_q <= !i_rst && next_extract;
+      issue_q <= !i_rst && next_in_stream && !sum_q;
     end
   end else begin : g_original
     assign idle_port_q = state == IDLE;
@@ -1927,16 +1960,37 @@ module vec_fp_exec #(
       end
     endcase
   end
-  // Check the last used row with carry before narrowing any address.
+  // In an eligible operation each port reads either SEW or twice SEW.
+  // Compute both last row offsets directly from the element count.
+  // An eight-row group bound is checked separately by roll_eligible.
+  // The low three base bits can take an offset up to their complement
+  // when the base is in the final eight registers.
+  function automatic logic row_fits(input logic [4:0] base, input logic [2:0] offset);
+    row_fits = !(&base[4:3]) || (offset <= ~base[2:0]);
+  endfunction
+  // Adjacent three-bit slices give the SEW and double-width offsets.
+  // A 64-bit operation never widens.
+  logic [3:0] row_window;
+  always_comb begin
+    case (sew_q)
+      2'd1: row_window = last_element[ByteBits-2+:4];
+      2'd2: row_window = last_element[ByteBits-3+:4];
+      default: row_window = {last_element[ByteBits-3+:3], 1'b0};
+    endcase
+  end
+  wire [2:0] last_sew = row_window[3:1];
+  wire [2:0] last_double = row_window[2:0];
+  // A widening operation reads vs2 at destination width only for
+  // the .w forms. A vector vs1, when present, always uses SEW.
   // BF16 narrowing consumes twice as many source rows as destination
   // rows. The eight-row limit applies to the wider side.
+  wire fits_vd = row_fits(vd, wide_d ? last_double : last_sew);
+  wire fits_vs2 = row_fits(vs2, wide_vs2_d ? last_double : last_sew);
+  wire fits_vs1 = !use_b_d || row_fits(vs1, last_sew);
+  wire fits_narrow_vd = row_fits(vd, {1'b0, last_element[ByteBits:ByteBits-1]});
+  wire fits_narrow_vs2 = row_fits(vs2, last_element[ByteBits:ByteBits-2]);
   assign rows_fit = (LANES == 4 && narrowing_d) ?
-      (6'(vd) + 6'(last_element[ByteBits:ByteBits-1]) < 32 &&
-       6'(vs2) + 6'(last_element[ByteBits:ByteBits-2]) < 32) :
-      6'(vd) + 6'(last_group[2:0]) < 32 &&
-      6'(vs2) + (6'(last_group[2:0]) >> (dw_d - aw_d)) < 32 &&
-      (scalar_form_d || conversion_d || f6 == 6'h13 ||
-       6'(vs1) + (6'(last_group[2:0]) >> (dw_d - bw_d)) < 32);
+      (fits_narrow_vd && fits_narrow_vs2) : (fits_vd && fits_vs2 && fits_vs1);
   assign roll_eligible = Rolling && !dot_pair_q && rows_fit && first_snapshot_q &&
       overlap_saved_q && roll_shape &&
       !forwardable_q[context_q] && forward_sources_q == 0 && last_group != 0 && last_group < 8;
@@ -1976,7 +2030,7 @@ module vec_fp_exec #(
   assign due_hold = due_position && (issue_q ? (!roll_short && !roll_single) :
       stream_q && (state == OPERANDS || (extract_q && operands_ready) ||
                    snap_to_stream || capture_to_stream));
-  assign due_step = roll_q && roll_more && following_idx < limit_q &&
+  assign due_step = roll_q && roll_more && !following_done &&
       (roll_single ? (roll_swap && group_q + 3'd1 < last_group_q) :
        (swapped_q && pair_q == last_pair_q ? roll_short && group_q + 3'd1 < last_group_q :
         pair_q == last_pair_q - RollBits'(2) &&
@@ -1999,7 +2053,6 @@ module vec_fp_exec #(
   (* keep = "true" *) logic advance_read;
   assign advance_read = roll_q && addr_tag_q.word_idx < last_group_q && (refill_read || lead_read);
   assign request_next = (pre_q && roll_eligible && last_pair == '0) || advance_read;
-  wire use_b_d = !scalar_form_d && !conversion_d && f6 != 6'h13;
   wire use_b_req = pre_q ? use_b_d : use_b_q;
   // Each group is one register of the wider operand. Narrowing uses a
   // new source each time and advances the destination every other group.
@@ -2399,8 +2452,8 @@ module vec_fp_exec #(
   // has a local clock-enable net.
   wire next_roll_single = (LANES == 4) && ((pre_q ? last_pair : last_pair_q) == '0);
   wire stream_src_rdata_d = !i_rst &&
-      ((state_d == SNAP) || (state_d == CAPTURE) ||
-       (Rolling && (state_d == STREAM) && roll_d && next_roll_single));
+      ((local_next == SNAP) || (local_next == CAPTURE) ||
+       (Rolling && next_in_stream && roll_d && next_roll_single));
   wire next_stream_q = accept_instruction ? incoming_stream : stream_q;
   wire next_first_snapshot_q = accept_instruction ?
       (incoming_stream && i_vstart == 0 && i_vl != 0) : first_snapshot_q;
@@ -2411,9 +2464,9 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     stream_src_rdata_q <= {LANES{stream_src_rdata_d}};
     stream_nonstream_en_q <= {LANES{!i_rst && next_stream_q &&
-        ((state_d == SNAP && next_first_snapshot_q) ||
-         state_d == CAPTURE || state_d == EXTRACT)}};
-    stream_in_stream_q <= {LANES{!i_rst && next_stream_q && (state_d == STREAM)}};
+        ((local_next == SNAP && next_first_snapshot_q) ||
+         local_next == CAPTURE || next_extract)}};
+    stream_in_stream_q <= {LANES{!i_rst && next_stream_q && next_in_stream}};
   end
   always_comb begin
     for (int l = 0; l < LANES; l++) begin
@@ -2457,14 +2510,13 @@ module vec_fp_exec #(
   end
 
   // idx_done_q tracks idx_q >= limit_q. A reduction moves only when
-  // following_idx < limit_q, so its index advance leaves this bit clear.
+  // another element follows, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
     else if (state == PRE && scalar_move_d) idx_done_q <= !do_insert;
     else if (state == SNAP && mask_skip && !snap_any_active) idx_done_q <= 1'b1;
     else if (stream_step || state == ADVANCE)
-      idx_done_q <= state == STREAM ? (mask_skip ? skip_next_final_q :
-                                       (following_idx >= limit_q)) : (following_idx >= limit_q);
+      idx_done_q <= state == STREAM && mask_skip ? skip_next_final_q : following_done;
   end
 
   // Dedicated mask-skip tracking registers (separated from raddr_q/broadcast
@@ -2963,9 +3015,22 @@ module vec_fp_exec #(
       end
     end
   end
-  // The registered verdicts equal the decisions they replace.
+  // Check the step and row bounds against direct calculations, and
+  // each registered verdict against the decision it replaces.
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
+      if (stream_if_ready) assert (local_next == EXTRACT || local_next == ADDRESS);
+      assert (next_in_stream == (state_d == STREAM));
+      assert (next_extract == (state_d == EXTRACT));
+      if (state != IDLE && state != PRE) begin
+        assert (following_idx == (stream_q ? beat_idx + beat_width : idx_q + 16'd1));
+        assert (following_done == (following_idx >= limit_q));
+      end
+      if (pre_q && roll_shape && last_group < 8) begin
+        assert (rows_fit == (6'(vd) + (6'(last_group) >> (widest_d - dw_d)) < 32 &&
+                6'(vs2) + (6'(last_group) >> (widest_d - aw_d)) < 32 &&
+                (!use_b_d || 6'(vs1) + (6'(last_group) >> (widest_d - bw_d)) < 32)));
+      end
       if (|lane_launch && lane_kind_q == 0 && (aw != dw || bw != dw))
         assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if ($past(i_rst)) begin
