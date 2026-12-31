@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1660" viewBox="0 0 1200 1660" role="img" aria-labelledby="title desc">
   <title id="title">FROST Tomasulo back-end: allocation, execution, completion and commit</title>
   <desc id="desc">
-    RV64GCBV Tomasulo out-of-order back-end. IF, PD and ID feed a four-bundle
-    decoded queue into two-wide dispatch and INT/FP register renaming with
+    RV64GCBV Tomasulo out-of-order back-end. IF, PD and ID feed a queue of four
+    decoded instruction pairs into two-wide dispatch and INT/FP register renaming with
     twelve branch checkpoints and a speculative vtype tracker. Dispatch
     allocates entries in the 32-entry reorder buffer, four reservation stations
     (INT 16, MUL 4, FP 6, MEM 8), the eight-entry load queue, the sixteen-entry
@@ -20,8 +20,8 @@
     and the Sv39 DMMU (16-entry DTLB, resident-hit and Bare bypass, backed by the
     shared 2,048-entry four-way L2 TLB with a 32-entry superpage side array and
     pointer-walk-cache PTW). The load queue holds a 512-entry, eight-byte L0
-    cache and checks store-queue forwarding and VMT range holds. An idle wakeup
-    lane can carry early load results to INT, MEM and FP stations before CDB
+    cache and checks store-queue forwarding and the vector memory range holds. An idle wakeup
+    lane can carry early load results to all four stations before CDB
     broadcast. The store queue handles buffered cached and Normal stores,
     cbo.zero, Zicbom CMOs and head-ordered precise uncached stores. Ordinary
     buffered stores complete the ROB directly. MEM CDB slot 3 gives priority
@@ -29,18 +29,24 @@
     completions. Seven arithmetic/config slots and MEM form eight fixed-priority
     CDB slots (MUL, MEM, ALU, ALU2, DIV, FP_DIV, FP_MUL, FP_ADD) broadcasting on
     two lanes. On slot 6, vector completions take priority over the FP pipeline
-    FIFO. VTOX and VTOF can complete off-head. OP-VE and VMEM use head service.
+    FIFO. Vector-to-scalar results (VTOX, VTOF) can complete early. OP-VE and VMEM use head service.
     Up to two instructions retire in order, updating INT/FP register files and
     releasing committed stores. Commit enqueues vector arithmetic for the
-    eight-entry post-commit VIQ. Vector memory allocates a VMT entry at dispatch
+    eight-entry vector issue queue. Vector memory allocates a VMT entry at dispatch
     and commit marks the entry retired. Serializing instructions and precise
     uncached stores hold the ROB head. A hardware misaligned-access engine
     assists misaligned cached DDR ops at commit. Conditional branches, JALs and
     JALRs can recover early. A staged JAL can launch behind the ROB head while
     older checkpoints are unresolved, when the recovery payload is free.
-    Mispredictions still pending at retirement recover at commit. Matching A
+    Mispredictions still pending at retirement recover at commit. With RVY
+    (CHERI) the integer registers hold capabilities, the ALUs do capability
+    address arithmetic, a capability unit behind the MUL station runs the other
+    capability instructions and completes on the divider's slot 2, and loads and
+    stores are checked against their authorising capability as they issue from
+    MEM, before translation. Matching A
     and S badges mark allocation and store-release paths. Arrows do not imply
     pipeline latency.
+    An RVY badge marks each block that does capability work.
   </desc>
   <!--
     Self-contained editable SVG. Source map, relative to repository root:
@@ -59,6 +65,9 @@
       hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/{int_muldiv_shim,fp_shim}.sv:
         MUL/CLMUL/DIV/vec_cfg_unit (slot 5). The 7-stage fp_fma_pipe and fast
         FP pipeline share slot 6. fp_div_unit and fp_engine share slot 4.
+      hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/{rvy_cap_unit,int_alu_shim}.sv
+        and tomasulo_wrapper/tomasulo_wrapper.sv: RVY capability unit, pointer
+        arithmetic and load/store checks.
       hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv:
         8-slot two-lane fixed-priority arbiter.
       hw/rtl/cpu_and_mem/cpu/mmu/{dmmu,l2tlb,ptw}.sv:
@@ -130,6 +139,8 @@
       .badge-text { font-size: 15.5px; font-weight: 750; fill: #0a221c; text-anchor: middle; }
       .accent-violet { fill: #c6b6fa; }
       .accent-mint { fill: #9cdbc6; }
+      .rvy-pill { fill: #ff7eb6; stroke: #101d30; stroke-width: 1.5; }
+      .rvy-text { font-size: 13px; font-weight: 800; letter-spacing: 0.4px; fill: #101d30; text-anchor: middle; }
     </style>
   </defs>
 
@@ -137,30 +148,31 @@
   <rect x="44" y="37" width="5" height="57" rx="2.5" fill="url(#header-accent)"/>
   <text x="66" y="68" font-size="38" font-weight="750" letter-spacing="1">FROST</text>
   <text x="226" y="67" font-size="29" fill="#cbd8eb">Tomasulo back-end</text>
-  <text x="67" y="94" class="body">RV64GCBV · allocate in order · execute independently · retire precisely</text>
+  <text x="67" y="94" class="body">RV64GCBV + RVY · allocate in order · execute independently · retire precisely</text>
   <g class="small">
-    <circle cx="776" cy="56" r="4" fill="#6dcee9"/>
-    <text x="789" y="62">Dispatch / issue</text>
-    <circle cx="972" cy="56" r="4" fill="#7ed8bc"/>
-    <text x="985" y="62">Memory / VMT</text>
-    <circle cx="776" cy="86" r="4" fill="#b5a1f8"/>
-    <text x="789" y="92">Completion / wake</text>
-    <circle cx="972" cy="86" r="4" fill="#edc37d"/>
-    <text x="985" y="92">Retirement / control</text>
+    <circle cx="792" cy="56" r="4" fill="#6dcee9"/>
+    <text x="805" y="62">Dispatch / issue</text>
+    <circle cx="988" cy="56" r="4" fill="#7ed8bc"/>
+    <text x="1001" y="62">Memory</text>
+    <circle cx="792" cy="86" r="4" fill="#b5a1f8"/>
+    <text x="805" y="92">Completion / wake</text>
+    <circle cx="988" cy="86" r="4" fill="#edc37d"/>
+    <text x="1001" y="92">Retirement / control</text>
   </g>
 
   <!-- Section 01: Rename and allocate -->
   <text x="56" y="140" class="section">01 / RENAME AND ALLOCATE</text>
   <rect x="56" y="156" width="292" height="104" rx="13" class="front"/>
-  <text x="202" y="188" class="label center">IF · PD · ID → 4-bundle Q</text>
-  <text x="202" y="216" class="xs center">Up to 2 insns · decoded_bundle_queue</text>
-  <text x="202" y="240" class="xs center">CSR + vector decode</text>
+  <text x="202" y="184" class="label center">IF · PD · ID → queue</text>
+  <text x="202" y="204" class="xs center">Queue holds 4 instruction pairs</text>
+  <text x="202" y="225" class="xs center">CSR + vector decode</text>
+  <text x="202" y="246" class="xs center">Fetch check</text>
   <path d="M 348 208 H 386" class="flow" marker-end="url(#flow-arrow)"/>
 
   <rect x="386" y="156" width="758" height="104" rx="13" class="front"/>
   <text x="410" y="190" class="heading">Dispatch + INT / FP register alias tables</text>
   <text x="410" y="219" class="body">2-wide rename · 12 branch checkpoints · vtype tracker</text>
-  <text x="410" y="244" class="small">Allocates ROB, RS, LQ, SQ &amp; VMT (4) entries in parallel</text>
+  <text x="410" y="244" class="small">Allocates ROB, reservation station (RS), load/store queue and vector entries</text>
   <circle cx="1116" cy="184" r="14" class="allocation"/>
   <text x="1116" y="190" class="badge-text">A</text>
 
@@ -194,11 +206,11 @@
 
     <rect x="404" y="378" width="276" height="76" rx="10" class="station"/>
     <text x="542" y="406" class="label">FP RS</text>
-    <text x="542" y="432" class="small">6 entries · 3-src · 1-issue</text>
+    <text x="542" y="432" class="small">6 entries · 3 sources · 1 port</text>
 
     <rect x="764" y="378" width="360" height="76" rx="10" class="station"/>
     <text x="944" y="406" class="label">MEM RS · 8 entries</text>
-    <text x="944" y="432" class="small">Loads · stores · atomics · CMOs</text>
+    <text x="944" y="432" class="small">Loads · stores · atomics · cache ops</text>
   </g>
   <g class="flow" marker-end="url(#flow-arrow)">
     <path d="M 141 454 V 490"/>
@@ -210,35 +222,34 @@
   <!-- Execution units -->
   <g id="exec-units" class="center">
     <rect x="74" y="490" width="134" height="154" rx="10" class="execution"/>
-    <text x="141" y="520" class="label">ALU ×2</text>
-    <text x="141" y="547" class="xs">Branch / JALR</text>
-    <text x="141" y="569" class="xs">on pipe 0</text>
-    <text x="141" y="595" class="xs">Pipe 1 scans 16</text>
-    <text x="141" y="622" class="xs accent-violet">Slots 0, 7</text>
+    <text x="141" y="522" class="label">ALU ×2</text>
+    <text x="141" y="546" class="xs">Branch / JALR</text>
+    <text x="141" y="566" class="xs">on pipe 0</text>
+    <text x="141" y="590" class="xs">CHERI math</text>
 
     <rect x="222" y="490" width="134" height="154" rx="10" class="execution"/>
-    <text x="289" y="520" class="label">MUL / DIV</text>
-    <text x="289" y="547" class="xs">MUL / CLMUL</text>
-    <text x="289" y="569" class="xs">Radix-16 div</text>
-    <text x="289" y="595" class="xs">vset* (vec cfg)</text>
-    <text x="289" y="622" class="xs accent-violet">Slots 1, 2, 5</text>
+    <text x="289" y="522" class="label">MUL / DIV</text>
+    <text x="289" y="546" class="xs">MUL / CLMUL</text>
+    <text x="289" y="566" class="xs">Radix-16 div</text>
+    <text x="289" y="586" class="xs">vset*</text>
+    <text x="289" y="607" class="xs">Capability unit</text>
 
     <rect x="404" y="490" width="276" height="154" rx="10" class="execution"/>
-    <text x="542" y="518" class="label">Scalar FP · fp_shim</text>
-    <text x="542" y="544" class="xs">7-stage FMA · 2-stage fast FP</text>
-    <text x="542" y="566" class="xs">16-entry pipe FIFO · fwd wake</text>
+    <text x="542" y="518" class="label">Scalar FP</text>
+    <text x="542" y="544" class="xs">FMA (7 stages) · compare / move</text>
+    <text x="542" y="566" class="xs">Result FIFO (16) · early wakeup</text>
     <text x="542" y="592" class="xs">Div / sqrt · convert / round</text>
-    <text x="542" y="622" class="xs accent-violet">Slot 4 (eng/div) · Slot 6 (pipe)</text>
 
     <rect x="764" y="490" width="360" height="134" rx="10" class="memory"/>
-    <text x="944" y="519" class="label">Address generation + DMMU</text>
-    <text x="944" y="546" class="body">Sv39 DTLB · 16 entries</text>
-    <text x="944" y="572" class="xs">Resident-hit or Bare bypass</text>
-    <text x="944" y="596" class="xs accent-mint">Misses → L2 TLB (2048 + 32 SP) → PTW + PWC</text>
+    <text x="944" y="515" class="label">Address generation + DMMU</text>
+    <text x="944" y="539" class="xs">Access check before translation</text>
+    <text x="944" y="562" class="body">Sv39 DTLB · 16 entries</text>
+    <text x="944" y="583" class="xs">Fast path: TLB hit or Bare mode</text>
+    <text x="944" y="606" class="xs accent-mint">Misses → L2 TLB (2,048 entries) → walker</text>
   </g>
   <!-- FP pipeline 1-cycle-early forward wakeup back to FP RS -->
   <path d="M 680 560 H 702 V 416 H 680" class="broadcast" stroke-dasharray="4 3" marker-end="url(#result-arrow)"/>
-  <text x="716" y="488" class="xs accent-violet center" transform="rotate(-90 716 488)">fwd wake</text>
+  <text x="716" y="488" class="xs accent-violet center" transform="rotate(-90 716 488)">wakeup</text>
 
   <!-- Arithmetic & config completion adapters -->
   <g class="broadcast" marker-end="url(#result-arrow)">
@@ -247,9 +258,9 @@
     <path d="M 542 644 V 692"/>
   </g>
   <rect x="56" y="692" width="668" height="96" rx="13" class="result"/>
-  <text x="390" y="724" class="heading center">Arithmetic &amp; config completion adapters</text>
-  <text x="390" y="751" class="small center">7 non-MEM FU slots (0, 1, 2, 4, 5, 6, 7) · ungranted results wait</text>
-  <text x="390" y="775" class="xs center">16-entry FP result FIFO · vector completions take priority on slot 6</text>
+  <text x="390" y="724" class="heading center">Arithmetic and config result buffers</text>
+  <text x="390" y="751" class="small center">7 non-memory sources · results wait here for a bus lane</text>
+  <text x="390" y="775" class="xs center">16-entry FP result FIFO · vector results go before FP pipeline results</text>
 
   <!-- Adapters output rail down to CDB -->
   <path d="M 96 788 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
@@ -259,24 +270,24 @@
   <text x="150" y="848" class="subsec">VECTOR UNIT INTEGRATION · VLEN 256</text>
   <g id="vec-integration" class="center">
     <rect x="150" y="862" width="276" height="148" rx="10" class="front"/>
-    <text x="288" y="889" class="sublabel">Vector control &amp; VIQ (8)</text>
-    <text x="288" y="914" class="xs">vtype tracker · dispatch legality</text>
-    <text x="288" y="936" class="xs">Post-commit VIQ (8) → vec_engine</text>
-    <text x="288" y="958" class="xs">Off-head VTOX/F</text>
-    <text x="288" y="986" class="xs accent-violet">Head OP-VE/VMEM</text>
+    <text x="288" y="889" class="sublabel">Vector control and queue</text>
+    <text x="288" y="914" class="xs">vtype tracking · legality checks</text>
+    <text x="288" y="936" class="xs">8-entry queue → vector engine</text>
+    <text x="288" y="958" class="xs">Early vector-to-scalar results</text>
+    <text x="288" y="986" class="xs accent-violet">Memory + crypto checks at head</text>
 
     <rect x="442" y="862" width="264" height="148" rx="10" class="memory"/>
-    <text x="574" y="889" class="sublabel">VMT · 4 entries</text>
-    <text x="574" y="914" class="xs">LQ / SQ address-range holds</text>
-    <text x="574" y="936" class="xs">vec_head_mmu · SQ drain wait</text>
-    <text x="574" y="958" class="xs">VMU (6 slots) → hart line client</text>
+    <text x="574" y="889" class="sublabel">Vector memory table</text>
+    <text x="574" y="914" class="xs">4 entries · orders loads and stores</text>
+    <text x="574" y="936" class="xs">Access check · waits for stores</text>
+    <text x="574" y="958" class="xs">Memory unit: 6 requests at once</text>
     <text x="574" y="986" class="xs accent-mint">Retires in order at ROB head</text>
     <circle cx="692" cy="862" r="13" class="allocation"/>
     <text x="692" y="867" class="badge-text">A</text>
   </g>
   <!-- Vector completion return to CDB slot 6 -->
   <path d="M 288 1010 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
-  <text x="300" y="1076" class="xs accent-violet">CDB slot 6 (vector)</text>
+  <text x="300" y="1076" class="xs accent-violet">vector results</text>
 
   <!-- Memory queues: LQ & SQ -->
   <path d="M 944 624 V 638 H 850 M 944 638 H 1038" class="memlink"/>
@@ -286,20 +297,19 @@
   </g>
   <g id="mem-queues" class="center">
     <rect x="764" y="676" width="172" height="174" rx="11" class="memory"/>
-    <text x="850" y="707" class="label">LQ · 8</text>
-    <text x="850" y="734" class="small">+ L0 512 × 8 B</text>
-    <text x="850" y="760" class="xs">Load / AMO / LR</text>
-    <text x="850" y="786" class="xs accent-violet">Early load wake</text>
-    <text x="850" y="812" class="xs">DMA / home cuts</text>
+    <text x="850" y="707" class="label">Load queue</text>
+    <text x="850" y="734" class="small">8 entries · 4 KiB L0</text>
+    <text x="850" y="760" class="xs">Loads · AMOs · LR</text>
+    <text x="850" y="786" class="xs accent-violet">Early wakeup</text>
     <circle cx="920" cy="676" r="13" class="allocation"/>
     <text x="920" y="681" class="badge-text">A</text>
 
     <rect x="952" y="676" width="172" height="174" rx="11" class="memory"/>
-    <text x="1038" y="707" class="label">SQ · 16</text>
-    <text x="1038" y="734" class="small">Stores · cbo.zero</text>
-    <text x="1038" y="760" class="xs">Zicbom CMO</text>
-    <text x="1038" y="786" class="xs">Precise uncached</text>
-    <text x="1038" y="812" class="xs">Commit gate</text>
+    <text x="1038" y="707" class="label">Store queue</text>
+    <text x="1038" y="734" class="small">16 entries</text>
+    <text x="1038" y="760" class="xs">cbo.zero · cache ops</text>
+    <text x="1038" y="786" class="xs">Uncached stores</text>
+    <text x="1038" y="812" class="xs">Drains after commit</text>
     <circle cx="1108" cy="676" r="13" class="allocation"/>
     <text x="1108" y="681" class="badge-text">A</text>
     <circle cx="1124" cy="834" r="13" class="release"/>
@@ -307,7 +317,7 @@
   </g>
   <!-- SQ-to-LQ forwarding loop -->
   <path d="M 1012 676 V 656 H 876 V 676" class="memlink" marker-end="url(#memory-arrow)"/>
-  <text x="944" y="650" class="xs center accent-mint">SQ forwarding</text>
+  <text x="944" y="650" class="xs center accent-mint">store forwarding</text>
 
   <!-- LQ / SQ down into Data-memory router -->
   <g class="memlink" marker-end="url(#memory-arrow)">
@@ -322,17 +332,17 @@
   <path d="M 706 890 H 998 V 850" class="halo"/>
   <path d="M 706 890 H 998 V 850" class="memlink" marker-start="url(#memory-arrow)" marker-end="url(#memory-arrow)"/>
   <path d="M 890 890 V 850" class="memlink" marker-end="url(#memory-arrow)"/>
-  <text x="944" y="914" class="xs center accent-mint">VMT range holds</text>
+  <text x="944" y="914" class="xs center accent-mint">vector holds</text>
 
   <!-- Data-memory router -->
   <rect x="764" y="932" width="360" height="74" rx="10" class="memory"/>
   <text x="944" y="962" class="label center">Data-memory router</text>
-  <text x="944" y="989" class="xs center">L1D / L2 · Low BRAM · MMIO · Zicbom CMO</text>
+  <text x="944" y="989" class="xs center">L1D / L2 · Low BRAM · MMIO · cache ops</text>
 
   <!-- MEM completion mux -->
   <rect x="764" y="1044" width="360" height="56" rx="10" class="result"/>
-  <text x="944" y="1069" class="sublabel center">MEM completion mux · CDB slot 3</text>
-  <text x="944" y="1091" class="xs center">Store fault &gt; SC &gt; uncached store &gt; LQ</text>
+  <text x="944" y="1069" class="sublabel center">Memory result mux</text>
+  <text x="944" y="1091" class="xs center">Priority: store faults, SC, uncached, loads</text>
   <path d="M 944 1100 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
 
   <!-- Direct ROB completion for ordinary buffered stores -->
@@ -342,8 +352,8 @@
   <!-- Common data bus -->
   <rect x="56" y="1124" width="1088" height="96" rx="14" class="result"/>
   <text x="600" y="1156" class="heading center">Common data bus · up to 2 results per cycle</text>
-  <text x="600" y="1184" class="small center">8 FU slots · fixed priority: MUL &gt; MEM &gt; ALU &gt; ALU2 &gt; DIV &gt; FP_DIV &gt; FP_MUL &gt; FP_ADD</text>
-  <text x="600" y="1208" class="xs center">Both CDB lanes wake all 4 RS &amp; complete ROB · early load wake (INT / MEM / FP RS) · FP pipe fwd wake (FP RS)</text>
+  <text x="600" y="1184" class="small center">8 result sources, fixed priority: MUL, then memory, ALUs, divide and FP</text>
+  <text x="600" y="1208" class="xs center">Both lanes wake all 4 RS and complete ROB entries · early wakeup: loads (all 4 RS), FP pipeline (FP RS)</text>
 
   <!-- CDB wakeup bus looping back to all 4 reservation stations -->
   <path d="M 56 1172 H 32 V 368 H 1080" class="broadcast" stroke-dasharray="6 5"/>
@@ -369,25 +379,36 @@
 
   <rect x="596" y="1306" width="548" height="114" rx="14" class="retire"/>
   <text x="620" y="1342" class="heading">Commit · up to 2 in order</text>
-  <text x="620" y="1371" class="body">INT / FP regfiles (2W each) · RAT clear</text>
-  <text x="620" y="1399" class="body">Release stores · enqueue VIQ · mark VMT retired</text>
+  <text x="620" y="1371" class="body">INT / FP registers, 2 write ports each · rename-table clear</text>
+  <text x="620" y="1399" class="body">Releases stores · starts vector ops</text>
   <circle cx="1118" cy="1394" r="14" class="release"/>
   <text x="1118" y="1400" class="badge-text">S</text>
 
   <path d="M 870 1420 V 1450" class="commit" marker-end="url(#commit-arrow)"/>
   <rect x="596" y="1450" width="548" height="116" rx="12" class="retire"/>
-  <text x="870" y="1482" class="label center">CSR / fence / trap / xRET / MA coordination</text>
+  <text x="870" y="1482" class="label center">CSR, fence, trap, xRET and misaligned access</text>
   <text x="870" y="1510" class="small center">Serializing ops &amp; precise uncached stores hold ROB head</text>
-  <text x="870" y="1538" class="xs center">Misaligned DDR assist · early or commit recovery for branch/JAL/JALR</text>
+  <text x="870" y="1538" class="xs center">Misaligned DDR helper · branches recover early or at commit</text>
 
   <!-- Badge legend -->
   <circle cx="72" cy="1474" r="13" class="allocation"/>
   <text x="72" y="1479" class="badge-text">A</text>
-  <text x="96" y="1480" class="small">Allocation at dispatch (ROB, RS, LQ, SQ, VMT)</text>
+  <text x="96" y="1480" class="small">Entry allocated at dispatch</text>
   <circle cx="72" cy="1512" r="13" class="release"/>
   <text x="72" y="1517" class="badge-text">S</text>
-  <text x="96" y="1518" class="small">Store retirement permits SQ drain</text>
-  <text x="56" y="1556" class="xs">Commit also enqueues post-commit vector arithmetic into VIQ (8).</text>
+  <text x="96" y="1518" class="small">Retired stores drain to memory</text>
+  <text x="56" y="1556" class="xs">Commit also queues vector arithmetic for the vector unit.</text>
 
-  <text x="56" y="1626" font-size="16" fill="#a9bad0">Selected logical paths; arrows do not imply pipeline latency. Decoded queue, L2 TLB, PTW, vector unit, MA engine and data router live in cpu_ooo.</text>
+  <text x="56" y="1626" font-size="16" fill="#a9bad0">Selected logical paths; arrows do not imply pipeline latency.</text>
+  <g id="rvy-badges">
+    <g transform="translate(306 144)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(160 480)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(308 480)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(1081 477)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(630 852)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(1096 1296)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(1096 1440)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(530 47)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <text x="578" y="62" class="small">RVY (CHERI capabilities)</text>
+  </g>
 </svg>
