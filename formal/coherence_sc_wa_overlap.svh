@@ -420,9 +420,11 @@ for (genvar e = 0; e < 2; e++) begin : gen_sc_service
         p_sc_lookup : assert (home.engine_lookup_pending[e] && home.tag_request.addr == addr);
       p_sc_decision :
       assert (lookup[e] == decision[e] && (!decision[e] || home.array_query[31:6] == addr[31:6]));
+      // Replies are matched with the ID in the held probe.
       if (busy[e])
         p_sc_engine_owner :
         assert (tid < 3 && work_live[index] && issued[index] &&
+            (state != EngService || sent.tid == tid) &&
             home.completions.buffer_index_q[index] == 2'(e) && home.result_match[e] &&
             home.completions.buffer_owned_q[index] && !home.completions.result_valid_q[index] &&
             home.gen_engine[e].service.request_q.q == home.completions.work_identity[index] &&

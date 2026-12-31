@@ -135,6 +135,7 @@ module coherence_home_engine #(
   coh_p_t probe_q;
   coh_r_t reply;
   coh_wa_t ack_q;
+  logic [1:0] ack_put_q;
   coh_g_t result;
   logic [5:0] tid_q;
   logic [WayBits-1:0] way_q;
@@ -161,8 +162,8 @@ module coherence_home_engine #(
   (* keep = "true" *) wire [ProbeAddrGroups-1:0] probe_addr_equal;
   logic reply_fire, reply_fatal, service_error, service_dirty, service_complete;
   logic data_complete, probe_complete, deciding;
-  // Reset clears every register below and the home's arbiters, so internal
-  // work and the offers to those arbiters are qualified by the stop alone.
+  // Reset clears the service controls and the home's arbiters. The unreset
+  // image holds through reset. Only a stop gates internal work and offers.
   assign run = !i_stop;
   assign reply = i_r;
   assign work_in = i_work;
@@ -220,11 +221,24 @@ module coherence_home_engine #(
   assign o_p = probe_q;
   // Keep each byte comparison parallel to the other address groups.
   for (genvar chunk = 0; chunk < ProbeAddrGroups; chunk++) begin : gen_probe_addr_equal
-    localparam int unsigned Bits = ADDR_WIDTH - 8 * chunk < 8 ? ADDR_WIDTH - 8 * chunk : 8;
-    assign probe_addr_equal[chunk] = reply.addr[8*chunk+:Bits] == probe_q.addr[8*chunk+:Bits];
+    localparam int unsigned Bits  = ADDR_WIDTH - 8 * chunk < 8 ? ADDR_WIDTH - 8 * chunk : 8;
+    // Compare at most three bits per group before combining the byte.
+    localparam int unsigned Parts = (Bits + 2) / 3;
+    (* keep = "true" *) wire [Parts-1:0] same;
+    for (genvar part = 0; part < Parts; part++) begin : gen_part
+      localparam int unsigned Low   = 8 * chunk + 3 * part;
+      localparam int unsigned Width = Bits - 3 * part < 3 ? Bits - 3 * part : 3;
+      assign same[part] = reply.addr[Low+:Width] == probe_q.addr[Low+:Width];
+    end
+    assign probe_addr_equal[chunk] = &same;
   end
+  // Match the ID from the held probe in parallel with the opcode. The
+  // probe holds the service ID from the tag decision through any ack.
+  (* keep = "true" *) wire [1:0] probe_tid_equal;
+  assign probe_tid_equal[0] = reply.tid[2:0] == probe_q.tid[2:0];
+  assign probe_tid_equal[1] = reply.tid[5:3] == probe_q.tid[5:3];
   (* keep = "true" *) wire probe_identity_matches;
-  assign probe_identity_matches = reply.tid == tid_q &&
+  assign probe_identity_matches = (&probe_tid_equal) &&
       reply.epoch == probe_q.epoch && reply.hart == 0 &&
       (probe_q.opcode == coherence_pkg::CheckSC ? reply.opcode == coherence_pkg::CheckAck :
        reply.opcode == coherence_pkg::ProbeAck || reply.opcode == coherence_pkg::ProbeData);
@@ -268,29 +282,44 @@ module coherence_home_engine #(
   // A DMA write merges its bytes into its sector on its service's completing
   // edge (service_complete with DMAWrite and no error). A write-ack
   // handshake in ProbeAck (i_wa_ready), the completion's latest input, can
-  // complete the service, so each byte of the line's merge is formed for
-  // either outcome of that handshake and i_wa_ready selects last: an image
-  // byte sees it through one selection rather than through the completion's
-  // terms and the byte decode.
-  logic dma_merge_if_wa, dma_merge_no_wa;
-  (* keep = "true" *) logic [LINE_BYTES-1:0] merge_bytes_if_wa, merge_bytes_no_wa;
+  // complete the service. Prepare a byte mask for that phase in parallel
+  // with the mask for service without an ack. Gate only the ack mask
+  // with i_wa_ready, at the final selection.
+  logic dma_merge_ack, dma_merge_no_wa;
+  (* keep = "true" *) logic [LINE_BYTES-1:0] merge_bytes_ack;
+  logic [LINE_BYTES-1:0] merge_bytes_no_wa;
   logic [LINE_BYTES-1:0] merge_bytes;
-  wire dma_merge_ready = request_q.opcode == coherence_pkg::DMAWrite && !service_error &&
-      phase_q == Service && data_complete && !reply_fatal;
-  wire probe_complete_no_wa = probe_phase_q == ProbeDone ||
-      (reply_fire && (reply.error || (!reply.absorbed &&
-       (probe_q.opcode != coherence_pkg::CheckSC || !reply.sc_valid))));
-  assign dma_merge_no_wa = dma_merge_ready && probe_complete_no_wa;
-  assign dma_merge_if_wa = dma_merge_ready && (probe_complete_no_wa || probe_phase_q == ProbeAck);
+  // Only ProbeWait accepts replies. Every fatal reply sets reply.error.
+  // Check for a successful completion in parallel with the address and
+  // transaction ID comparisons. ProbeDone and ProbeAck need no reply.
+  wire dma_merge_ready = request_q.opcode == coherence_pkg::DMAWrite && !error_q &&
+      phase_q == Service && data_complete;
+  (* keep = "true" *) wire merge_on_reply;
+  assign merge_on_reply = run && probe_phase_q == ProbeWait && i_r_valid && !reply.error &&
+      !reply.absorbed && (probe_q.opcode != coherence_pkg::CheckSC || !reply.sc_valid);
+  wire merge_without_ack = probe_phase_q == ProbeDone || (merge_on_reply && probe_matches);
+  assign dma_merge_no_wa = dma_merge_ready && merge_without_ack;
+  assign dma_merge_ack   = dma_merge_ready && probe_phase_q == ProbeAck;
   for (genvar line_byte = 0; line_byte < LINE_BYTES; line_byte++) begin : gen_merge_bytes
     // The request's byte enable for this byte of the line, in its sector.
     wire enable = request_q.mask[line_byte%32] &&
         (LINE_BYTES != 64 || ((line_byte >= 32) == upper));
-    assign merge_bytes_if_wa[line_byte] = dma_merge_if_wa && enable;
+    assign merge_bytes_ack[line_byte]   = dma_merge_ack && enable;
     assign merge_bytes_no_wa[line_byte] = dma_merge_no_wa && enable;
   end
-  assign merge_bytes = i_wa_ready ? merge_bytes_if_wa : merge_bytes_no_wa;
-  assign o_wa_valid = run && phase_q == Service && probe_phase_q == ProbeAck;
+  assign merge_bytes = merge_bytes_no_wa | ({LINE_BYTES{i_wa_ready}} & merge_bytes_ack);
+  assign o_wa_valid  = run && phase_q == Service && probe_phase_q == ProbeAck;
+  // Only a matching, absorbed reply can enter ProbeAck. Its address and
+  // transaction ID match the held probe and its hart is zero. The probe
+  // keeps those fields until the acknowledgement is accepted.
+  // Only the put slot and epoch in ack_q need separate registers.
+  always_comb begin
+    ack_q = '0;
+    {ack_q.put_id, ack_q.epoch} = ack_put_q;
+    ack_q.addr = probe_q.addr;
+    ack_q.absorbed = 1'b1;
+    ack_q.tid = probe_q.tid;
+  end
   assign o_wa = ack_q;
   assign o_update_valid = run && phase_q == Update;
   assign o_update_data = image_q;
@@ -344,13 +373,24 @@ module coherence_home_engine #(
     if (i_rst) read_sent_q <= 1'b0;
     else read_sent_q <= read_sent_hold || (o_read_valid && i_read_ready);
   end
+  // Dispatch targets a free engine. Only a servicing DMA write reads
+  // the data, so the free engine can sample it alongside arbitration.
+  // Its final free edge takes the same packet as the control fields.
+  coh_d_t request_next;
+  always_comb begin
+    request_next = run && i_work_valid ? work_in : request_q;
+    request_next.wdata = o_idle ? work_in.wdata : request_q.wdata;
+  end
+  always_ff @(posedge i_clk) begin
+    request_q <= i_rst ? '0 : request_next;
+    request_q.wdata <= request_next.wdata;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       phase_q <= Free;
       probe_phase_q <= ProbeDone;
-      request_q <= '0;
       probe_q <= '0;
-      ack_q <= '0;
+      ack_put_q <= '0;
       tid_q <= '0;
       way_q <= '0;
       state_q <= '0;
@@ -362,7 +402,6 @@ module coherence_home_engine #(
       absent_q <= 1'b0;
     end else if (run) begin
       if (i_work_valid) begin
-        request_q <= i_work;
         tid_q <= i_tid;
         error_q <= i_work_error;
         failed_q <= 1'b0;
@@ -434,13 +473,7 @@ module coherence_home_engine #(
             probe_q.reason <= coherence_pkg::Read;
           end else probe_phase_q <= ProbeDone;
           if (reply.absorbed) begin
-            ack_q <= '0;
-            ack_q.hart <= reply.hart;
-            ack_q.put_id <= reply.put_id;
-            ack_q.epoch <= reply.put_epoch;
-            ack_q.addr <= reply.addr;
-            ack_q.absorbed <= 1'b1;
-            ack_q.tid <= reply.tid;
+            ack_put_q <= {reply.put_id, reply.put_epoch};
             probe_phase_q <= ProbeAck;
           end
         end
@@ -574,8 +607,10 @@ module coherence_home_engine #(
       if (i_updated) assert (phase_q == UpdateWait);
       if (o_r_ready) assert (probe_matches);
       if (phase_q == Service) begin
+        // The held probe keeps the service ID that replies are matched with.
         p_snapshot_request :
-        assert ((probe_q.opcode == coherence_pkg::ProbeSnapshot) ==
+        assert (probe_q.tid == tid_q &&
+            (probe_q.opcode == coherence_pkg::ProbeSnapshot) ==
             (request_q.opcode == coherence_pkg::ReadOnceIF ||
              request_q.opcode == coherence_pkg::ReadOncePTW ||
              request_q.opcode == coherence_pkg::DMARead));

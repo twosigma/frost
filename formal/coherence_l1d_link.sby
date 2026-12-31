@@ -282,6 +282,9 @@ s3_retain: read_slang --top coherence_l1d_link_formal --single-unit --no-synthes
 ~covers: hierarchy -top coherence_l1d_link_formal
 covers: hierarchy -top coherence_l1d_link_cover
 script free_undefined.ys
+# The engine acknowledgement has a constant error bit. Keep both of its checks
+# distinct for the metadata count.
+metadata: setattr -set keep 1 c:gen_route_engine_ack*.p_route_ack_error
 ~covers: prep -flatten -top coherence_l1d_link_formal
 covers: prep -flatten -top coherence_l1d_link_cover
 select -assert-count 23 t:$check r:FLAVOR=assume %i
