@@ -1787,11 +1787,8 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "rs_payload_first_use.sby",
-            "Packet comparison enables on both payload twins at the original depths",
-            tasks=(
-                "cover",
-                "cover_depth6",
-            ),
+            "Payload twin enables at five and six frames and LR and SC at nine",
+            tasks=("cover", "cover_depth6", "lr_sc_cover"),
         ),
         FormalTarget(
             "tomasulo_memory_boundary.sby",
@@ -11967,10 +11964,8 @@ SBY_TASKS = [
         "fp_repair_bmc_depth6",
         "Depth-6 bounded model checking with FP dispatch done repair enabled and abstract leaf FUs",
     ),
-    (
-        "cover_depth6",
-        "Cover search for frames 4 and 5 in the abstract-FU depth-6 environment",
-    ),
+    ("cover_depth6", "Depth-six witnesses for comparison or issue enables."),
+    ("lr_sc_cover", "Reservation and cached SC request on both payload twins."),
     (
         "cover_wakeup_depth6",
         "Cover search for queue overlap, recovery, ALU CDB, and wakeup merge in the narrowed depth-6 wakeup environment",
@@ -17977,7 +17972,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     ),
     "rs_payload_first_use": (
         "match the equal zero initialization of the bounded rs_payload_twin comparisons",
-        {"cover cover_depth6": ["setundef -zero -init"]},
+        {"cover cover_depth6 lr_sc_cover": ["setundef -zero -init"]},
     ),
     "rs_payload_twin": (
         "both copies start from the same zero state, as its harness states",
@@ -24833,6 +24828,38 @@ def test_axi_bridge_post_map_count_rejects_another_selection() -> None:
     commands[index] = "select -assert-count 138 t:$assume"
     with pytest.raises(AssertionError):
         normalize_axi_bridge_post_map_count(commands, "prove_soc")
+
+
+def test_rs_first_use_windows() -> None:
+    """Keep each enable on both copies with a common initial state and environment."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "rs_payload_first_use.sby")
+    common = source.task("cover").commands(directory)[:-2]
+    for kind, count in (("cover", 9), ("assert", 176), ("assume", 126)):
+        assert (
+            f"select -assert-count {count} t:$check r:FLAVOR={kind} %i".split()
+            in common
+        )
+    assert "setundef -zero -init".split() in common
+    assert tuple(source.tasks) == ("cover", "cover_depth6", "lr_sc_cover")
+    for name, bound, count, selection in (
+        ("cover", "5", 6, "c:c_use_commit_2 c:c_use_lr c:c_use_sc"),
+        ("cover_depth6", "6", 1, "t:$check r:FLAVOR=cover %i c:c_use_commit_2 %d"),
+        (
+            "lr_sc_cover",
+            "9",
+            2,
+            "t:$check r:FLAVOR=cover %i c:c_use_sc c:c_use_lr %u %d",
+        ),
+    ):
+        task = source.task(name)
+        assert task.options["mode"] == "cover"
+        assert task.options["depth"] == bound
+        assert task.files == source.task("cover").files
+        assert task.commands(directory) == common + [
+            f"chformal -cover -remove {selection}".split(),
+            f"select -assert-count {count} t:$check r:FLAVOR=cover %i".split(),
+        ]
 
 
 @pytest.mark.parametrize(

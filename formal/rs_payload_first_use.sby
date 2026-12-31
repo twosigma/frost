@@ -1,16 +1,20 @@
 [tasks]
 cover
 cover_depth6
+lr_sc_cover
 
 [options]
 mode cover
 cover: depth 5
 cover_depth6: depth 6
+lr_sc_cover: depth 9
+lr_sc_cover: vcd_sim on
 vcd off
 timeout 1800
 
 [engines]
-smtbmc boolector
+~lr_sc_cover: smtbmc boolector
+lr_sc_cover: btor btormc
 
 [script]
 # Payload twin: two tomasulo_wrapper copies on the same inputs from the same
@@ -87,10 +91,14 @@ select -assert-count 126 t:$check r:FLAVOR=assume %i
 select -assert-count 176 t:$check r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_use_* %d
 select -assert-count 9 t:$check r:FLAVOR=cover %i
-# The second commit packet is checked at depth six. The other packet
-# comparisons use depth five. Repeat all goals in the longer search.
-cover: chformal -cover -remove c:c_use_commit_2
-cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
+# Keep the original packet deadlines. The second commit is the only
+# extra packet at depth six. The cached SC needs a prior reservation.
+cover: chformal -cover -remove c:c_use_commit_2 c:c_use_lr c:c_use_sc
+cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_use_commit_2 %d
+cover_depth6: select -assert-count 1 t:$check r:FLAVOR=cover %i
+lr_sc_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_use_sc c:c_use_lr %u %d
+lr_sc_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
