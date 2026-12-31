@@ -36,7 +36,13 @@ device tree use the same vector ISA settings for either lane count.
 After synthesis, vector builds check that the register file maps to simple
 dual-port block RAM with port B in `READ_FIRST` mode, common clock domains
 and the same non-inverted clock net on both ports. A read on the same edge
-as a write to the same register returns the pre-write value. Changing a
+as a write to the same register returns the pre-write value.
+
+Each hart needs one register file with two writer images and five copies
+of each image. At VLEN 128, 256 and 512 the expected counts per hart are
+20, 40 and 80 RAMB36E2 equivalents. Two RAMB18E2 cells count as one
+RAMB36E2. Both boards build one hart. The check rejects missing banks
+and any distributed RAM or UltraRAM mixed into the register file. Changing a
 build Tcl script invalidates the stage records and requires restarting
 from synthesis.
 
