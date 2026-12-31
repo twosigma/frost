@@ -23,8 +23,8 @@ bmc8: chparam -set DEPTH 8 -set PREISSUE_CANDIDATES 1 -set PREISSUE_SEL_WIDTH 3 
 bmc16: chparam -set DEPTH 16 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
-# Cut the three storage instances at the top so the selectors see arbitrary
-# RAM and cache data. Only the internal checks need to drive the proof.
+# The queue keeps the hit equation on its side of the cut. Valid, match,
+# data and the line query are independent, as are the payload RAM outputs.
 select -assert-count 3 load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
 delete load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
 # Drop output port status while preserving any internal fanout.
