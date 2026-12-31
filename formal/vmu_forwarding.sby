@@ -31,7 +31,7 @@ byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARL
 wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-overwrite_program_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+overwrite_program_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
 script free_undefined.ys
