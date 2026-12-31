@@ -2901,6 +2901,7 @@ module cpu_ooo #(
   // unaccepted request on the same flush, because the LQ then expects no
   // response for it.
   logic lq_router_flush_all;
+  (* dont_touch = "true" *) logic request_flush_all_q;
   (* max_fanout = 32 *) logic mispredict_recovery_pending;
   riscv_pkg::mispredict_commit_capture_t mispredict_commit_q;
 
@@ -3235,7 +3236,7 @@ module cpu_ooo #(
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
-        .i_entry_wins({flush_all, lq_router_flush_all, trap_taken, xret_taken,
+        .i_entry_wins({request_flush_all_q, lq_router_flush_all, trap_taken, xret_taken,
             i_fatal_stop, step_done_set, step_done_q}),
         .i_commit_valid(rob_commit_valid_raw),
         .i_commit_tag(head_tag),
@@ -5093,7 +5094,22 @@ module cpu_ooo #(
   // The L0 cache is inside the tomasulo_wrapper (lq_l0_cache).
 
   // The LQ's own full-flush condition (see lq_router_flush_all's declaration).
-  assign lq_router_flush_all = flush_all || commit_recovery_flush_after_head;
+  // Sample the controller's events on the same edge, with the same reset.
+  // Waiting for its output would allow a killed request to escape.
+  logic request_flush_event;
+  assign request_flush_event = trap_taken || xret_taken || fence_class_flush_event;
+  always_ff @(posedge i_clk) begin
+    if (rst_leaf[RstLeafFlushController]) request_flush_all_q <= 1'b0;
+    else request_flush_all_q <= request_flush_event;
+  end
+  assign lq_router_flush_all = request_flush_all_q || commit_recovery_flush_after_head;
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self) begin
+      p_request_kill_matches : assert (request_flush_all_q == flush_all);
+    end
+  end
+`endif
 
 `ifndef SYNTHESIS
   // tomasulo_wrapper feeds the LQ early_backend_recovery_pending as its
@@ -8100,6 +8116,20 @@ module cpu_ooo #(
     $fatal(1, "FROST_VECTOR_ZVVM_BF16=1 requires the BF16 matrix multiply datapath");
   end
   if (VECTOR) begin : gen_vector_unit
+    // The vector memory unit cancels a run before a line request can be accepted.
+    (* dont_touch = "true" *) logic line_flush_all_q;
+    always_ff @(posedge i_clk) begin
+      if (rst_leaf[RstLeafFlushController]) line_flush_all_q <= 1'b0;
+      else line_flush_all_q <= request_flush_event;
+    end
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && !rst_self) begin
+        p_line_kill_matches : assert (line_flush_all_q == flush_all);
+      end
+    end
+`endif
+
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue
       initial $fatal(1, "cpu_ooo: VECTOR needs the decoded queue (DECODED_QUEUE_DEPTH > 0)");
     end
@@ -8231,7 +8261,7 @@ module cpu_ooo #(
         .i_rob_empty(rob_empty),
         .i_head_safe              (!flush_all && !commit_recovery_flush_after_head &&
                                    !mispredict_recovery_pending),
-        .i_flush_all(flush_all),
+        .i_flush_all(line_flush_all_q),
         .i_flush_spec(flush_all || commit_recovery_flush_after_head),
         .i_flush_en(flush_en && !commit_recovery_flush_after_head),
         .i_flush_tag(flush_tag),
