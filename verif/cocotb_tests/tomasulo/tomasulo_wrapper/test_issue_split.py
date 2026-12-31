@@ -24,6 +24,7 @@ from ..reorder_buffer.reorder_buffer_model import (
     REORDER_BUFFER_DEPTH,
     AllocationRequest,
 )
+from .test_tomasulo_wrapper import ybase
 from .test_tomasulo_wrapper_split_rs import RS_MEM, setup_test
 from .tomasulo_interface import instr_op_value
 
@@ -48,8 +49,12 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
     # Fill rows 0 and 1 together. A stray fence allocation would take row 2.
     assert iface.read_alloc_response_2() == (True, 1, False)
     assert not dut.o_mem_rs_full_for_2.value and not dut.o_lq_full_for_2.value
-    iface.drive_split_rs_dispatch(RS_MEM, rob_tag=0, src1_value=0x8000_1000, **LD)
-    iface.drive_split_rs_dispatch_2(RS_MEM, rob_tag=1, src1_value=0x8000_1040, **LD)
+    iface.drive_split_rs_dispatch(
+        RS_MEM, rob_tag=0, src1_value=ybase(0x8000_1000), **LD
+    )
+    iface.drive_split_rs_dispatch_2(
+        RS_MEM, rob_tag=1, src1_value=ybase(0x8000_1040), **LD
+    )
     iface.drive_alloc_request_2(load_request(4, 2))
     iface.drive_rat_rename_2(0, 2, 1)
     first_tag = await iface.dispatch(load_request(0, 1))
@@ -92,7 +97,7 @@ async def test_retired_fence_preserves_load_fault_va(dut: Any) -> None:
     assert iface.rs_count_for(RS_MEM) == 0 and not dut.mem_rs_issue_staged.value
     address = 0x1000  # aligned uncached LD
     assert not iface.rs_full_for(RS_MEM) and not iface.lq_full
-    iface.drive_split_rs_dispatch(RS_MEM, rob_tag=2, src1_value=address, **LD)
+    iface.drive_split_rs_dispatch(RS_MEM, rob_tag=2, src1_value=ybase(address), **LD)
     reused = await iface.dispatch(load_request(8 + REORDER_BUFFER_DEPTH * 4, 3))
     assert reused == 2
     iface.clear_split_rs_dispatch()
@@ -139,7 +144,7 @@ async def test_sc_hold_preserves_load_lookahead(dut: Any) -> None:
     iface = await setup_test(dut)
     iface.set_fu_ready(RS_MEM)
     iface.drive_split_rs_dispatch(
-        RS_MEM, rob_tag=0, op=SC, src1_value=0x1000, mem_size=2, **READY
+        RS_MEM, rob_tag=0, op=SC, src1_value=ybase(0x1000), mem_size=2, **READY
     )
     sc_tag = await iface.dispatch(
         AllocationRequest(
@@ -153,7 +158,7 @@ async def test_sc_hold_preserves_load_lookahead(dut: Any) -> None:
     await iface.step()  # SC transfers without an LR reservation.
 
     address = 0x8000_1000
-    iface.drive_split_rs_dispatch(RS_MEM, rob_tag=1, src1_value=address, **LD)
+    iface.drive_split_rs_dispatch(RS_MEM, rob_tag=1, src1_value=ybase(address), **LD)
     load_tag = await iface.dispatch(load_request(4, 2))
     assert load_tag == 1
     iface.clear_split_rs_dispatch()
