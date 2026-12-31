@@ -298,7 +298,7 @@ With `--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
 one that names `y` without `zyhybrid`; both hold the memory below the table.
 Without either the tree may name neither.
 
-The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
+The `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.
 By default, FROST vector device trees list both `zvdot4a8i` and `zvqdotq` in
 `riscv,isa` and `riscv,isa-extensions` so software can look up either

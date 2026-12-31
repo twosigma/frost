@@ -396,7 +396,8 @@ result depends on timing, out of the default run:
 | Unnamed CSR addresses | Include FROST's custom profiling CSRs |
 | The `atomic` and `memAmo` templates | They put traps between LR and SC (see [The A extension](#the-a-extension)); `--atomics` covers the A extension instead |
 | `unstructured` template | Random 32-bit words reach custom CSRs and other implementation-defined encodings |
-| CHERI and HPM event templates | Not applicable |
+| CHERI templates | Not run. The comparison does not cover RVY (CHERI) instructions yet |
+| HPM event templates | Not applicable |
 | Vector stores that trap part-way | Sail emits the last performed element's store fields on a trapping partial vector store while FROST's RVFI emits none (see [The vector extension](#the-vector-extension)) |
 
 ## Directed behavior
@@ -872,7 +873,7 @@ active elements, so an inactive signaling NaN can raise NV in that model.
 Cryptographic instructions use the functional comparison with legal
 element groups. Tests for execution timing are listed above. A faulting
 `cbo.zero` fits the Sail recorder's protocol. Successful block zeroing
-uses the standalone Zicboz tests. Draft Zvvm matrix and packed byte dot
+uses the standalone Zicboz tests. The Zvvm matrix and packed byte dot
 instructions use the scalar oracles in `vec_matrix_test` and
 `vec_dot4_test`. Timer interrupt delivery and restart are checked by the
 standalone programs.

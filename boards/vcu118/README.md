@@ -104,7 +104,7 @@ generated with `--vector` on `frost_boot_image.py` or `load_software.py`
 advertise V, Zvbb, Zvbc, Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
 Zvfbfmin, Zvfbfwma, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng,
 Zvknha, Zvknhb, Zvkt, `zvqdotq`, Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both
-`riscv,isa` and `riscv,isa-extensions` list the draft packed dot products
+`riscv,isa` and `riscv,isa-extensions` list the packed dot products
 under the current name `Zvdot4a8i` and the former name `Zvqdotq`. Generated
 trees list length guarantees up to the selected VLEN and omit both dot-product
 names when advertisement is disabled. The scalar and vector trees both list

@@ -2,13 +2,15 @@
 
 [Prof. John Goodacre](https://github.com/goodacre-manchester) is helping to
 set the direction of this roadmap. [Near-term work](#near-term-work) comes
-before the [work held until RVY is integrated](#held-until-rvy-is-integrated).
+before the
+[work held until the single-hart checkpoint](#held-until-the-single-hart-checkpoint).
 The later sections give the detail.
 
 ## Current state
 
-FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
-memory. See the [ISA extensions](hw/rtl/README.md#supported-risc-v-extensions)
+FROST is a single-hart, two-wide out-of-order RV64GCBV core with CHERI
+capabilities (RVY) and Sv39 virtual memory. See the
+[ISA extensions](hw/rtl/README.md#supported-risc-v-extensions)
 and [profile strings](verif/README.md#profile-strings). The
 [FPGA build guide](fpga/README.md#vector-and-floating-point-switches) lists
 the scalar and vector configurations and their default switches.
@@ -41,9 +43,10 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 ### Vector unit for language-model inference
 
 Inference with quantized weights sets the order of the next vector work. Until
-RVY is integrated, these steps leave the caches, MMU and load-store path as they
-are. Keep matrix tiles in the vector registers and use the existing vector
-load/store path for all tile loads and stores.
+the [single-hart checkpoint](#held-until-the-single-hart-checkpoint), these steps
+leave the caches, MMU and load-store path as they are. Keep matrix tiles in the
+vector registers and use the existing vector load/store path for all tile loads
+and stores.
 
 1. Measure first. For `Q4_0` and `Q8_0` at VLEN 256 and 512, report useful 8-bit
    integer multiply-accumulates per cycle next to
@@ -56,8 +59,8 @@ load/store path for all tile loads and stores.
    eight 64-bit integer multiply lanes (with `FROST_VEC_MUL_LANES=4` kept
    as a reduced-area option).
 4. [Model two memory channels](#memory-system) with 16 to 48 outstanding reads.
-   Any hardware changes for a second memory channel must wait until RVY is
-   integrated.
+   Hardware changes for a second memory channel wait until the single-hart
+   checkpoint.
 5. Measure `Zvvi4i32mm` on four-bit weights and compare with packed dots.
 
 The [FP lane choice](docs/vector_fp_lanes.md) lets VCU118 use two lanes
@@ -70,49 +73,39 @@ vector registers.
 ### ISA alignment
 
 - Extend the conformance tests for `Zvdot4a8i` (draft 0.7).
-- Check tile loads and stores against RVY capability bounds and permissions
-  when integrating RVY with vector memory.
 
 ### RVY (CHERI) integration
 
-The CHERI capabilities (RVY) are in, following version 0.9.10.1 of the RISC-V
-CHERI specification, with a capability tag controller. The design builds in
-three configurations:
-
-- without RVY;
-- RVY hybrid, the default of the board builds, which runs both integer-pointer
-  RISC-V code and CHERI code;
-- RVY purecap.
+FROST implements CHERI capabilities (RVY) following version 0.9.10.1 of the
+RISC-V CHERI specification, with a capability tag controller. The board builds
+include them by default and run both integer-pointer RISC-V code and capability
+code.
 
 What remains:
 
-- Close the RVY design at the boards' rated clocks, including the load/store
-  and register capability paths.
+- Close the design at the boards' rated clocks, including the load/store and
+  register capability paths.
 - Follow version 0.9.11 of the specification.
 - Add a software revoker.
-- Shorten Verilator builds and CI so that CI can cover more of the three
-  configurations.
+- Run the simulations and CI with RVY by default, as the board builds do.
 
-Software for the hybrid build is expected to use the
+RVY software is expected to use the
 [profile strings](verif/README.md#profile-strings) with `_zyhybrid_zylg` appended,
 and `-mabi=lp64d` for integer pointers or `-mabi=l64pc128d` for pure
 capabilities. This combined `-march` spelling is provisional until a named
 CHERI toolchain accepts the full strings with both ABIs. GCC 16 and Clang 23
 do not accept these extension names, so RVY software needs a
 [CHERI toolchain](docs/tooling.md#rvy-compiler).
-The hybrid build will run purecap programs as well; only the purecap build
-will be limited to them.
 
-## Held until RVY is integrated
+## Held until the single-hart checkpoint
 
-The following wait for RVY integration, so that the units they add or rewrite
-support capabilities from the start.
+The checkpoint is reached when the single-hart core has finished its
+performance work, cleanup and CI and closes timing at the target clock. The
+following wait for it.
 
-- A second hart, the proposed next major architecture step after RVY. Work on
-  it does not start until RVY has landed and the single-hart checkpoint—with
-  performance work, cleanup, CI and closure at the target clock—is complete.
-  Whether to proceed, and in what form, is
-  [decided at that checkpoint](#second-hart).
+- A second hart, the proposed next major architecture step. Whether to
+  proceed, and in what form, is [decided at that checkpoint](#second-hart).
+- Hardware changes for a second memory channel ([modeled first](#memory-system)).
 - Major restructuring of the caches, MMU or load-store path.
 
 ## RVA23 profile and the vector extension
@@ -170,10 +163,10 @@ takes physical addresses outside the PMA map (on the VCU118, a 33rd address
 bit). An internal uncached attribute that keeps the real address would remove
 the alias and that cost; it is deferred.
 
-Cached vector reads train the L2 stream prefetcher. Once RVY is integrated,
-improve the vector memory path with paired 64-byte transfers within one
-authorized command, full-line store allocation without fetching old data, and a
-filter at the home that skips L1D read probes on a proved absence (by default
+Cached vector reads train the L2 stream prefetcher. After the single-hart
+checkpoint, improve the vector memory path with paired 64-byte transfers within
+one authorized command, full-line store allocation without fetching old data, and
+a filter at the home that skips L1D read probes on a proved absence (by default
 the L1D's own
 [probe page filter](hw/rtl/lib/cache/README.md#probe-page-filter) already
 answers eligible probes for absent pages without an array lookup).
@@ -195,9 +188,9 @@ or beat cycles by total lane or beat capacity over the full loop window
 and final drain stalls in the window.
 
 Widen the integer datapath and pipeline admission for auxiliary integer and
-cryptographic operations that wait for an idle engine. Once RVY is integrated,
-serve vector hits from the local L1D with continuous sector delivery and the
-same ownership and invalidation checks as other coherent requests.
+cryptographic operations that wait for an idle engine. After the single-hart
+checkpoint, serve vector hits from the local L1D with continuous sector delivery
+and the same ownership and invalidation checks as other coherent requests.
 Narrow LMUL-wide dependency reservations to the referenced register for
 single-register mask and selector operands. Include the `vcompress.vm`
 selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
@@ -208,18 +201,18 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 1. **Saturate the existing RVV execution and memory path.** Finish the RVV
    pipeline improvements to sustain high lane utilization. Vector memory work
    on prefetch, sector coalescing, full-line vector stores and coherent L1D
-   hits follows once RVY is integrated. Alongside `vec_perf_bench`, profile
-   `llama.cpp`/`ggml` with `stories15m` and one worker on physical hardware
-   running Linux. Measure compute utilization, DDR traffic and sustained
+   hits follows after the single-hart checkpoint. Alongside `vec_perf_bench`,
+   profile `llama.cpp`/`ggml` with `stories15m` and one worker on physical
+   hardware running Linux. Measure compute utilization, DDR traffic and sustained
    DDR bandwidth to distinguish compute limits from bandwidth limits.
    Compare baseline and updated token generation rates in tokens/s for
    each supported quantization format, including `Q4_0`, packed Q4 and
    `Q8_0`. Keep hardware, model, prompt and generation settings fixed within
    each comparison.
 2. **Use targeted integer and mixed-precision instructions.** With the default
-   `FROST_VECTOR_DOT4=1`, vector builds execute the draft `Zvdot4a8i` packed
-   4×8-bit integer dot products, with 32-bit accumulation, in the integer
-   vector lanes. Use the profile to measure their effect on `Q4` and `Q8`
+   `FROST_VECTOR_DOT4=1`, vector builds execute the packed 4×8-bit integer dot
+   products of `Zvdot4a8i`, with 32-bit accumulation, in the integer vector
+   lanes. Use the profile to measure their effect on `Q4` and `Q8`
    matrix-vector inference. Use the default BF16 widening fused
    multiply-add (`Zvfbfwma`) in the FP vector lanes for mixed-precision
    kernels. Route all operands and results through the CPU's coherent vector
@@ -231,8 +224,8 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    a second hart for AI workloads. VCU118 can use 512-bit registers.
    Compare vector and matrix throughput at VLEN 128, 256 and 512.
    Keep tiles in the architectural vector register file and use the vector
-   memory path. Evaluate wider memory transfers in hardware after RVY is
-   integrated.
+   memory path. Evaluate wider memory transfers in hardware after the
+   single-hart checkpoint.
    Compare inference throughput per unit area to balance scalar,
    vector/matrix and memory resources.
 
@@ -245,9 +238,9 @@ matters most depends on read latency. While the home has eight fill slots, more
 than eight DDR reads in flight change nothing. For later memory-path work it
 sizes the read window of a unit that can offer a read every clock at 21 reads
 for one channel and 43–44 for two, at 16 bytes per core clock per channel and an
-assumed 80-clock read latency; the counts grow with latency. Wait until RVY is
-integrated before making any hardware changes for a second channel. If the
-channel is added, verify the sizing on the memory system that will use it.
+assumed 80-clock read latency; the counts grow with latency. Hardware changes for
+a second channel wait until the single-hart checkpoint. If the channel is added,
+verify the sizing on the memory system that will use it.
 
 Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
 or install both 32-byte sectors of a 64-byte line at once on the private path.
@@ -410,8 +403,9 @@ Every RTL block that instantiates Xilinx primitives under
 
 The near-term work includes
 [single-hart performance](#single-hart-performance-closure-and-profiles).
-Items that restructure the caches, MMU or load-store path wait for RVY
-integration. Qualify CoreMark changes with runs of at least ten seconds and
+Items that restructure the caches, MMU or load-store path wait for the
+[single-hart checkpoint](#held-until-the-single-hart-checkpoint). Qualify
+CoreMark changes with runs of at least ten seconds and
 passing CRCs for both official seed sets. Record the compiler flags, the
 `sw.bin` hash, and memory and cache settings as described in the
 [CoreMark README](sw/apps/coremark/README.md).
@@ -620,14 +614,13 @@ Recheck the remaining control paths as the design changes.
 
 ## Second hart
 
-Work on a second hart starts only after RVY integration has landed and the
-single-hart checkpoint—with performance work, cleanup, CI and closure at the
-target clock—is complete. It also waits for single-hart profile qualification,
-vector memory work and hardware misaligned-access qualification. Before
-changing RTL for any second-hart design, rerun the vector comparisons,
-reconcile the exception list, and freeze the requester's line-client IDs,
-masks, errors and backpressure contract. Keep the single-hart build
-cycle-identical through bring-up.
+Work on a second hart starts only after the
+[single-hart checkpoint](#held-until-the-single-hart-checkpoint). It also waits
+for single-hart profile qualification, vector memory work and hardware
+misaligned-access qualification. Before changing RTL for any second-hart design,
+rerun the vector comparisons, reconcile the exception list, and freeze the
+requester's line-client IDs, masks, errors and backpressure contract. Keep the
+single-hart build cycle-identical through bring-up.
 
 Both whether to add a second hart and which form it takes remain open at that
 checkpoint: two matching harts under one shared kernel (SMP), a separate kernel
