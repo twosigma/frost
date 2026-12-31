@@ -327,19 +327,21 @@ module dmmu (
   // A fresh packet owns the next bounds answer, whether it enters S1
   // directly or slips into S0 behind a miss. A held packet remembers
   // that answer. A flush kills the owner through the usual valid bits.
-  logic s1_invalid, s1_known_fault;
+  logic s1_invalid, s1_known_fault, s1_refused_now;
 `ifdef FROST_RVY
   logic s0_range_pending_q, s1_range_pending_q;
   logic s0_range_denied_q, s1_range_denied_q;
   logic s0_range_denied, s1_range_denied;
   assign s0_range_denied = s0_range_denied_q || (s0_range_pending_q && i_range_denied);
-  assign s1_range_denied = s1_range_denied_q || (s1_range_pending_q && i_range_denied);
+  assign s1_refused_now = s1_range_pending_q && i_range_denied;
+  assign s1_range_denied = s1_range_denied_q || s1_refused_now;
   assign s1_invalid = s1_noncanonical || s1_range_denied;
   // Keep the live range result out of skid and payload enables. On a
   // hit it wins over the leaf at S2 capture. On a miss it vetoes the
   // walk immediately and the registered refusal resolves on the next edge.
   assign s1_known_fault = s1_noncanonical || s1_range_denied_q;
 `else
+  assign s1_refused_now = 1'b0;
   assign s1_invalid = s1_noncanonical;
   assign s1_known_fault = s1_noncanonical;
 `endif
@@ -1235,16 +1237,18 @@ module dmmu (
   // are prepared first, the S1 cache way hits choose among them, and a DTLB
   // hit overrides. A noncanonical or misaligned op resolves non-MMIO, a
   // matching walk response with its verdict, and S2 holds the bit when no
-  // operation resolves.
+  // operation resolves. The bounds answer arrives after all of them: select
+  // as if it granted the access, then let a refusal clear the bit.
   logic s2_mmio_live, s2_mmio_ok, s2_mmio_ok_nonatomic;
-  assign s2_mmio_live = s1_valid_q && !s1_invalid;
+  assign s2_mmio_live = s1_valid_q && !s1_known_fault;
   assign s2_mmio_ok = s2_mmio_live && !(i_trap_misaligned && s1_misaligned);
   assign s2_mmio_ok_nonatomic = s2_mmio_ok && !`DMMU_NO_DEVICE;
   (* keep = "true" *) logic s2_mmio_miss;
   (* keep = "true" *) logic [S1cWays-1:0] s2_mmio_way;
   (* keep = "true" *) logic s2_mmio_s1c;
-  (* keep = "true" *) logic s2_mmio_next;
-  assign s2_mmio_miss = (s1_valid_q && s1_invalid) ? 1'b0 :
+  (* keep = "true" *) logic s2_mmio_granted;
+  logic s2_mmio_next;
+  assign s2_mmio_miss = (s1_valid_q && s1_known_fault) ? 1'b0 :
       (s2_mmio_live && walk_resp_for_s1) ? (s2_mmio_ok && walk_is_mmio) : s2_is_mmio_q;
   for (genvar w = 0; w < S1cWays; w++) begin : gen_s2_mmio_way
     // Keep the walk and hold decision out of both way verdicts.
@@ -1255,7 +1259,8 @@ module dmmu (
   assign s2_mmio_s1c = !s2_mmio_live ? s2_mmio_miss :
       (s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
       (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss));
-  assign s2_mmio_next = (s2_mmio_live && tlb_hit[0]) ? (s2_mmio_ok && tlb_is_mmio) : s2_mmio_s1c;
+  assign s2_mmio_granted = (s2_mmio_live && tlb_hit[0]) ? (s2_mmio_ok && tlb_is_mmio) : s2_mmio_s1c;
+  assign s2_mmio_next = s2_mmio_granted && !(s1_valid_q && s1_refused_now);
 
   // The TLB verdicts (hit, permission, high PPN, atomic and device page)
   // arrive together after VPN matching and winner selection. The fault
@@ -1401,8 +1406,8 @@ module dmmu (
       i_walk_resp.pbmt == riscv_pkg::PbmtIo;
   always_ff @(posedge i_clk) s2_pbmt_io_q <= {s1_pbmt_io, bypass_pbmt_io_group};
 
-  // S2 holds an operation for one cycle and its readers wait for s2_valid_q, so
-  // the payload loads every cycle and only the valid bit reads the bypass.
+  // S2 holds an operation for one cycle and clocks the payload every cycle. A clean bypass supplies
+  // its own device flag. Reset and global flush clear validity.
   always_ff @(posedge i_clk) begin
     s2_is_mmio_q <= iss_can_bypass ? bypass_mmio : s2_mmio_next;
     if (!i_rst_n || i_flush_all) s2_valid_q <= 1'b0;
