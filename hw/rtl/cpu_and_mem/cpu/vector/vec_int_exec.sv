@@ -447,71 +447,6 @@ module vec_int_exec #(
     reg_masks = {m0, m1, m2, m3};
   endfunction
 
-  // Extract one register group's execution-mask bits packed in [0 .. (Bytes>>w)-1].
-  function automatic logic [Bytes-1:0] reg_mask_elems(input logic [VLEN-1:0] v0,
-                                                      input logic [2:0] g, input logic [1:0] w);
-    logic [  Bytes-1:0] m0;
-    logic [Bytes/2-1:0] m1;
-    logic [Bytes/4-1:0] m2;
-    logic [Bytes/8-1:0] m3;
-    unique case (g)
-      3'd0: begin
-        m0 = v0[0+:Bytes];
-        m1 = v0[0+:(Bytes/2)];
-        m2 = v0[0+:(Bytes/4)];
-        m3 = v0[0+:(Bytes/8)];
-      end
-      3'd1: begin
-        m0 = v0[Bytes+:Bytes];
-        m1 = v0[(Bytes/2)+:(Bytes/2)];
-        m2 = v0[(Bytes/4)+:(Bytes/4)];
-        m3 = v0[(Bytes/8)+:(Bytes/8)];
-      end
-      3'd2: begin
-        m0 = v0[2*Bytes+:Bytes];
-        m1 = v0[2*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[2*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[2*(Bytes/8)+:(Bytes/8)];
-      end
-      3'd3: begin
-        m0 = v0[3*Bytes+:Bytes];
-        m1 = v0[3*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[3*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[3*(Bytes/8)+:(Bytes/8)];
-      end
-      3'd4: begin
-        m0 = v0[4*Bytes+:Bytes];
-        m1 = v0[4*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[4*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[4*(Bytes/8)+:(Bytes/8)];
-      end
-      3'd5: begin
-        m0 = v0[5*Bytes+:Bytes];
-        m1 = v0[5*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[5*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[5*(Bytes/8)+:(Bytes/8)];
-      end
-      3'd6: begin
-        m0 = v0[6*Bytes+:Bytes];
-        m1 = v0[6*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[6*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[6*(Bytes/8)+:(Bytes/8)];
-      end
-      default: begin
-        m0 = v0[7*Bytes+:Bytes];
-        m1 = v0[7*(Bytes/2)+:(Bytes/2)];
-        m2 = v0[7*(Bytes/4)+:(Bytes/4)];
-        m3 = v0[7*(Bytes/8)+:(Bytes/8)];
-      end
-    endcase
-    unique case (w)
-      2'd0:    reg_mask_elems = m0;
-      2'd1:    reg_mask_elems = {{(Bytes / 2) {1'b0}}, m1};
-      2'd2:    reg_mask_elems = {{(3 * Bytes / 4) {1'b0}}, m2};
-      default: reg_mask_elems = {{(7 * Bytes / 8) {1'b0}}, m3};
-    endcase
-  endfunction
-
   // Adjacent source register pair {hi_raddr, lo_raddr} for destination group g.
   function automatic logic [9:0] slide_src_pair(input logic [4:0] base_vs2, input logic [2:0] g,
                                                 input logic up, input logic [2:0] roff,
@@ -851,6 +786,37 @@ module vec_int_exec #(
     end
   end
 
+  assign div_cur_v0 = div_cap_v0_q ? i_rdata[3] : mask0_q;
+  // Select a fixed slice of v0. Decode the divide group and width
+  // together so the select lines are independent of the arriving mask.
+  (* keep = "true" *) logic [3:0][7:0] div_select;
+  for (genvar w = 0; w < 4; w++) begin : gen_div_width
+    for (genvar g = 0; g < 8; g++) begin : gen_group
+      assign div_select[w][g] = sew_q == 2'(w) && div_g_q == 3'(g);
+    end
+  end
+  always_comb begin
+    div_grp_mask = '0;
+    for (int k = 0; k < 8; k++) begin
+      div_grp_mask |= {Bytes{div_select[0][k]}} & div_cur_v0[k*Bytes+:Bytes];
+      div_grp_mask |= {Bytes{div_select[1][k]}} & Bytes'(div_cur_v0[k*(Bytes/2)+:(Bytes/2)]);
+      div_grp_mask |= {Bytes{div_select[2][k]}} & Bytes'(div_cur_v0[k*(Bytes/4)+:(Bytes/4)]);
+      div_grp_mask |= {Bytes{div_select[3][k]}} & Bytes'(div_cur_v0[k*(Bytes/8)+:(Bytes/8)]);
+    end
+  end
+
+  // A divide advances on writeback or an empty snapshot. Choose the
+  // next addresses here so this late decision stays local to these
+  // two states. Preserve the usual issue priority when holding.
+  logic div_advance;
+  (* keep = "true" *) logic [1:0][4:0] div_addr;
+  assign div_advance = div_g_q != div_last_g_q &&
+      (state == DIV_WRITE || (state == DIV_SNAP && div_snap_pending == '0));
+  assign div_addr[0] = div_advance ? vs2 + {2'b00, div_g_next} :
+      (accept ? i_insn[24:20] : raddr_q[0]);
+  assign div_addr[1] = div_advance ? vs1 + {2'b00, div_g_next} :
+      (accept ? i_insn[19:15] : raddr_q[1]);
+
   // DIV_SNAP masks out elements past the end of this register. For each
   // byte position only one element per supported width can start there.
   logic [  Bytes-1:0] div_byte_sel;
@@ -907,8 +873,6 @@ module vec_int_exec #(
       end
     endcase
 
-    div_cur_v0   = div_cap_v0_q ? i_rdata[3] : mask0_q;
-    div_grp_mask = reg_mask_elems(div_cur_v0, div_g_q, sew_q);
     for (int unsigned i = 0; i < Bytes; i++) begin
       logic div_in_reg, div_ge_vs, div_le_vl;
       unique case (sew_q)
@@ -1695,46 +1659,43 @@ module vec_int_exec #(
     end
   end
 
-  // Round once per element. Spacer bits at element boundaries inject
-  // the next increment and expose the preceding carry. Test saturation
-  // after rounding so a negative clip can round back to the minimum.
+  // An increment reaches a byte only if all lower bits in the element
+  // are ones. Find that carry and the top byte's overflow for each
+  // width in parallel. Test overflow after the increment so a negative
+  // clip can still round back to the minimum.
   logic [FxWidth-1:0] fx_rounded;
-  logic [MulActW-1:0] fx_overflow, fx_clamp, fx_min;
-  for (genvar l = 0; l < MulLanes; l++) begin : gen_fx_round
-    logic [72:0] lhs, rhs, total;
-    always_comb begin
-      lhs = '0;
-      rhs = '0;
-      // Every element width divides 64. The first spacer always
-      // injects the lane's increment, independent of the width decode.
-      lhs[0] = fx_inc_q[8*l];
-      rhs[0] = fx_inc_q[8*l];
-      for (int j = 0; j < 8; j++) lhs[9*j+1+:8] = fx_value_q[64*l+8*j+:8];
-      for (int j = 1; j < 8; j++) begin
-        if (fx_tops[8*l+j-1]) begin
-          lhs[9*j] = fx_inc_q[8*l+j];
-          rhs[9*j] = fx_inc_q[8*l+j];
-        end else lhs[9*j] = 1'b1;
-      end
-      total = lhs + rhs;
-    end
-    for (genvar j = 0; j < 8; j++) begin : gen_output
-      localparam int unsigned B = 8 * l + j;
-      wire extra = fx_extra_q[B] ^ total[9*j+9];
-      assign fx_rounded[8*B+:8] = total[9*j+1+:8];
-      assign fx_overflow[B] = fx_far_q[B] || (extra ^ (f6[0] && total[9*j+8]));
+  logic [MulActW-1:0] fx_clamp;
+  (* keep = "true" *) logic [3:0][MulActW-1:0] overflow_by_width;
+  wire [MulActW-1:0] fx_overflow = overflow_by_width[sew_q];
+  for (genvar w = 0; w < 4; w++) begin : gen_fx_overflow
+    localparam int unsigned Size = 1 << w;
+    for (genvar b = 0; b < MulActW; b += Size) begin : gen_element
+      localparam int unsigned Top = b + Size - 1;
+      wire carry = fx_inc_q[b] && (&fx_value_q[8*b+:8*Size-1]);
+      wire sign_bit = fx_value_q[8*Top+7];
+      wire extra = fx_extra_q[Top] ^ (carry && sign_bit);
+      wire overflow = fx_far_q[Top] || (extra ^ (f6[0] && (sign_bit ^ carry)));
+      assign overflow_by_width[w][b+:Size] = {Size{overflow}};
     end
   end
-  always_comb begin
-    for (int b = 0; b < MulActW; b++) begin
-      logic [MulShiftBase-1:0] top_idx;
-      top_idx = MulShiftBase'(b | ((1 << sew_q) - 1));
-      fx_clamp[b] = (fx_fractional || narrow || (iv && !f6[3] && !carry_op)) &&
-          fx_overflow[top_idx];
-      fx_min[b] = fx_negative_q[top_idx];
-      fx_result[8*b+:8] = fx_clamp[b] ?
-          {(!fx_min[b] ^ (f6[0] && fx_tops[b])), {7{!fx_min[b]}}} : fx_rounded[8*b+:8];
+  for (genvar b = 0; b < MulActW; b++) begin : gen_fx_round
+    logic [3:0] carry, negative;
+    for (genvar w = 0; w < 4; w++) begin : gen_width
+      localparam int unsigned First = (b >> w) << w;
+      localparam int unsigned Top   = First + (1 << w) - 1;
+      assign negative[w] = fx_negative_q[Top];
+      if (First == b) begin : gen_low
+        assign carry[w] = fx_inc_q[b];
+      end else begin : gen_high
+        assign carry[w] = fx_inc_q[First] && (&fx_value_q[8*First+:8*(b-First)]);
+      end
     end
+    wire [7:0] value = fx_value_q[8*b+:8];
+    wire minimum = negative[sew_q];
+    assign fx_rounded[8*b+:8] = value + 8'(carry[sew_q]);
+    assign fx_clamp[b] = (fx_fractional || narrow || (iv && !f6[3] && !carry_op)) && fx_overflow[b];
+    assign fx_result[8*b+:8] = fx_clamp[b] ?
+        {(!minimum ^ (f6[0] && fx_tops[b])), {7{!minimum}}} : fx_rounded[8*b+:8];
   end
   assign fx_sat = fx_clamp;
 
@@ -2684,11 +2645,6 @@ module vec_int_exec #(
         regs_q[1] <= i_rdata[1];
         waddr_q   <= vd + {2'b00, div_g_q};
         wbe_q     <= '0;
-        if ((div_snap_pending == '0) && (div_g_q != div_last_g_q)) begin
-          div_g_q    <= div_g_next;
-          raddr_q[0] <= vs2 + {2'b00, div_g_next};
-          raddr_q[1] <= vs1 + {2'b00, div_g_next};
-        end
       end
       DIV_RUN: begin
         if (div_issue_fire) begin
@@ -2709,15 +2665,10 @@ module vec_int_exec #(
           wbe_q <= wbe_q | div_wb_elem_be;
         end
       end
-      DIV_WRITE: begin
-        if (div_g_q != div_last_g_q) begin
-          div_g_q    <= div_g_next;
-          raddr_q[0] <= vs2 + {2'b00, div_g_next};
-          raddr_q[1] <= vs1 + {2'b00, div_g_next};
-        end
-      end
       default: ;
     endcase
+    if (state == DIV_WRITE || state == DIV_SNAP) raddr_q[1:0] <= div_addr;
+    if (div_advance) div_g_q <= div_g_next;
   end
 
 `ifndef SYNTHESIS
@@ -2741,6 +2692,25 @@ module vec_int_exec #(
     perm_active_q    <= !i_rst && perm_active;
     mask_event_ref_q <= !i_rst && (state == MS_FEED) && (|ms_act);
   end
+  // Check the byte carries against a full increment at the element width.
+  for (genvar w = 0; w < 4; w++) begin : gen_check_round
+    localparam int unsigned Size = 1 << w;
+    localparam int unsigned Bits = 8 * Size;
+    for (genvar b = 0; b < MulActW; b += Size) begin : gen_element
+      localparam int unsigned Top = b + Size - 1;
+      wire [Bits:0] expected = {1'b0, fx_value_q[8*b+:Bits]} + (Bits + 1)'(fx_inc_q[b]);
+      wire extra = fx_extra_q[Top] ^ expected[Bits];
+      wire overflow = fx_far_q[Top] || (extra ^ (f6[0] && expected[Bits-1]));
+      always @(posedge i_clk) begin
+        if (ie_reset_seen_q && !i_rst && fx_valid_q && sew_q == 2'(w) && (|fx_be_q[b+:Size])) begin
+          assert (fx_rounded[8*b+:Bits] == expected[Bits-1:0])
+          else $error("vec_int_exec: incorrect fixed-point rounding carry");
+          assert (fx_overflow[b+:Size] == {Size{overflow}})
+          else $error("vec_int_exec: incorrect fixed-point overflow");
+        end
+      end
+    end
+  end
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
@@ -2762,6 +2732,12 @@ module vec_int_exec #(
       if (state == SNAP)
         assert (mask_logic || mask_unit_op)
         else $error("vec_int_exec: unexpected mask snapshot");
+      if (state == DIV_ADDR && $past(state == DIV_SNAP || state == DIV_WRITE)) begin
+        assert (div_g_q == $past(div_g_q) + 3'd1)
+        else $error("vec_int_exec: incorrect divide group");
+        assert (raddr_q[0] == vs2 + 5'(div_g_q) && raddr_q[1] == vs1 + 5'(div_g_q))
+        else $error("vec_int_exec: wrong divide group advance");
+      end
       if (state == FX_FEED || state == FX_WAIT)
         assert (fx_aw_q == sew_q + 2'(narrow))
         else $error("vec_int_exec: wrong fixed-point source width");
