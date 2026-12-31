@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/* Copyright 2026 Two Sigma Open Source, LLC */
+
+/*
+ * Bind the driver to a software model of the memory error unit, with the
+ * kernel's own interrupt handling, workqueue and device removal.
+ */
+
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/irq.h>
+#include <linux/irq_work.h>
+#include <linux/kthread.h>
+#include <linux/platform_device.h>
+
+static u32 unit_readl(const void __iomem *addr);
+static u64 unit_readq(const void __iomem *addr);
+static void unit_writel(u32 value, void __iomem *addr);
+
+#undef module_platform_driver
+#define module_platform_driver(driver)
+#undef readl
+#undef readq
+#undef writel
+#define readl unit_readl
+#define readq unit_readq
+#define writel unit_writel
+#include "frost_memerr.c"
+
+/* Nothing is mapped here on QEMU virt. The model uses only the offsets. */
+#define UNIT_BASE 0x600000000ULL
+#define MASKED (MEMERR_ALL & ~MEMERR_FAULT)
+
+static void unit_interrupt(struct irq_work *work);
+
+static DEFINE_RAW_SPINLOCK(unit_lock);
+static struct irq_work unit_irq_work = IRQ_WORK_INIT_HARD(unit_interrupt);
+static int unit_irq;
+static u32 unit_status, unit_irq_en, unit_ce, unit_rd;
+static bool unit_bound;
+static unsigned int unit_entries, unit_strays, unit_masked_stops;
+static bool unit_masked;
+static unsigned long unit_masked_at, unit_masked_min = ULONG_MAX;
+
+static void unit_interrupt(struct irq_work *work)
+{
+	generic_handle_irq(unit_irq);
+}
+
+/* Interrupt this CPU if the level is high after a change. */
+static bool unit_raise(void)
+{
+	if (!(unit_status & unit_irq_en))
+		return false;
+	irq_work_queue(&unit_irq_work);
+	return true;
+}
+
+static u32 unit_readl(const void __iomem *addr)
+{
+	guard(raw_spinlock_irqsave)(&unit_lock);
+	unit_strays += !unit_bound;
+	switch (offset_in_page(addr)) {
+	case MEMERR_CAPS:
+		return FIELD_PREP(MEMERR_CAPS_VERSION, 1);
+	case MEMERR_STATUS:
+		return unit_status;
+	case MEMERR_IRQ_EN: /* The handler reads it once. */
+		unit_entries++;
+		return unit_irq_en;
+	case MEMERR_CE_COUNT:
+		return unit_ce;
+	case MEMERR_AXI_RD_ERRS:
+		return unit_rd;
+	default:
+		return 0;
+	}
+}
+
+static u64 unit_readq(const void __iomem *addr)
+{
+	return 0;
+}
+
+static void unit_writel(u32 value, void __iomem *addr)
+{
+	guard(raw_spinlock_irqsave)(&unit_lock);
+	unit_strays += !unit_bound;
+	if (offset_in_page(addr) == MEMERR_STATUS) {
+		unit_status &= ~value;
+	} else {
+		if (unit_masked && value == MEMERR_ALL)
+			unit_masked_min = min(unit_masked_min, jiffies - unit_masked_at);
+		unit_masked_stops += unit_masked && !value;
+		unit_masked = value == MASKED;
+		unit_masked_at = jiffies;
+		unit_irq_en = value;
+	}
+	unit_raise();
+}
+
+static bool unit_error(u32 kind)
+{
+	guard(raw_spinlock_irqsave)(&unit_lock);
+	unit_status |= kind;
+	unit_ce += !!(kind & MEMERR_CE);
+	unit_rd += !!(kind & MEMERR_AXI_RD);
+	return unit_raise();
+}
+
+/*
+ * Let DDR refuse a read. The hart takes an interrupt that is pending before
+ * the read's own fault, and the read then starts again. Return the number of
+ * interrupts before the fault.
+ */
+static int refused_read(void)
+{
+	int irqs = 0;
+
+	while (unit_error(MEMERR_AXI_RD)) {
+		if (++irqs > 1000)
+			return -ELOOP;
+		irq_work_sync(&unit_irq_work);
+	}
+	return irqs;
+}
+
+/* Refuse reads until stopped. Return an error if one never reached its fault. */
+static int refuse_reads(void *data)
+{
+	unsigned int *reads = data;
+	int ret = 0;
+
+	while (!kthread_should_stop()) {
+		ret = min(ret, refused_read());
+		++*reads;
+		cond_resched();
+	}
+	return ret;
+}
+
+/* Wait until every error is reported and every kind is enabled. */
+static bool settled(void)
+{
+	unsigned long end = jiffies + 5 * HZ;
+
+	while (READ_ONCE(unit_status) || READ_ONCE(unit_irq_en) != MEMERR_ALL) {
+		if (time_after(jiffies, end))
+			return false;
+		usleep_range(1000, 2000);
+	}
+	return true;
+}
+
+static struct platform_device *attach(void)
+{
+	const struct resource res[] = {
+		DEFINE_RES_MEM(UNIT_BASE, PAGE_SIZE),
+		DEFINE_RES_IRQ(unit_irq),
+	};
+
+	unit_bound = true;
+	return platform_device_register_simple(frost_memerr_driver.driver.name,
+					       PLATFORM_DEVID_NONE, res, ARRAY_SIZE(res));
+}
+
+/* Delayed work left behind would run while this waits. */
+static bool detach(struct platform_device *pdev)
+{
+	platform_device_unregister(pdev);
+	unit_bound = false;
+	msleep(2 * MEMERR_UNMASK_MS);
+	return !unit_irq_en && !unit_strays;
+}
+
+static int __init irq_test_init(void)
+{
+	struct platform_device *pdev;
+	struct task_struct *reader;
+	unsigned int reads = 0, i;
+	int failed = 0, ret;
+
+	patrol_seconds = 0;
+	unit_irq = irq_alloc_desc(NUMA_NO_NODE);
+	if (unit_irq < 0)
+		return unit_irq;
+	irq_set_chip_and_handler(unit_irq, &dummy_irq_chip, handle_edge_irq);
+	ret = platform_driver_register(&frost_memerr_driver);
+	if (ret)
+		goto free;
+
+#define CHECK(condition) do { \
+	if (!(condition) && !failed) \
+		failed = __LINE__; \
+} while (0)
+
+	/* The read's second error is reported when its kind is enabled again. */
+	pdev = attach();
+	CHECK(refused_read() == 1);
+	CHECK(settled() && unit_entries == 2);
+	/* A corrected error does not wait for that. */
+	CHECK(refused_read() == 1);
+	unit_error(MEMERR_CE);
+	irq_work_sync(&unit_irq_work);
+	CHECK(!(unit_status & MEMERR_CE));
+	CHECK(settled());
+	CHECK(detach(pdev));
+
+	/* Remove the driver at different times while another CPU's reads are refused. */
+	reader = kthread_create(refuse_reads, &reads, "refused_reads");
+	if (IS_ERR(reader)) {
+		ret = PTR_ERR(reader);
+		goto unregister;
+	}
+	kthread_bind(reader, cpumask_last(cpu_online_mask));
+	wake_up_process(reader);
+	for (i = 0; i < 50; i++) {
+		pdev = attach();
+		usleep_range(400 * i, 400 * i + 100);
+		CHECK(detach(pdev));
+	}
+	pdev = attach();
+	msleep(20 * MEMERR_UNMASK_MS);
+	CHECK(!kthread_stop(reader));
+	CHECK(settled());
+	CHECK(detach(pdev));
+	CHECK(unit_masked_stops);
+	CHECK(unit_masked_min >= msecs_to_jiffies(MEMERR_UNMASK_MS));
+	pr_info("FROST_MEMERR_IRQ_%s line %d: %u reads, %u interrupts, %u removals while masked, masked for %u ms or more\n",
+		failed ? "FAIL" : "PASS", failed, reads, unit_entries,
+		unit_masked_stops, jiffies_to_msecs(unit_masked_min));
+unregister:
+	platform_driver_unregister(&frost_memerr_driver);
+free:
+	irq_free_desc(unit_irq);
+	return ret;
+}
+module_init(irq_test_init);

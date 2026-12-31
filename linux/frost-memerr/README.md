@@ -88,6 +88,21 @@ The driver stops at the first fault, unmaps the page, logs the physical line
 address subject to rate limiting, and counts the request once in
 `scrub_skipped`. The worker continues with the next queued line.
 
+An error response interrupts the hart before the load that caused it takes its
+fault. The load starts again after the interrupt and is refused again. If that
+raised another interrupt, the load would never reach its fault. The handler
+therefore masks the uncorrectable and AXI error kinds in `IRQ_EN` before it
+clears `STATUS`. The repeated load then faults: a user program gets `SIGSEGV`,
+and the patrol skips the line. Such a load usually counts two error responses.
+
+Delayed work enables the masked kinds 10 ms after the handler ends. This gives
+the load time to run again, and it limits repeated failures to about 100
+interrupts per second. A program that does not run within the delay can be
+interrupted once more. While the kinds are masked, the unit goes on counting
+and keeps their `STATUS` bits. The driver logs those errors when it enables
+the kinds, but only the latest uncorrectable address is available then.
+Corrected errors stay enabled, so their messages and scrubs are not delayed.
+
 Only a line that completes all eight AMOs and any required cache cleans
 counts in `scrubbed_lines`. A failed dirty writeback can stop the hart
 without a recoverable exception. The driver cannot recover from that stop.
@@ -117,8 +132,10 @@ batch limits can make a fast requested pass take longer. Set the parameter
 when loading the module, for example `modprobe frost_memerr patrol_seconds=3600`.
 Reload the module to change it. Removal masks the unit and disables its
 Linux IRQ before cancelling work, so a pending interrupt cannot queue a
-scrub after cancellation. Removal counts a saved CE awaiting the next
-interrupt as a skipped request and leaves the hardware status pending.
+scrub after cancellation. It masks the unit again after cancelling the work
+that enables the kinds. Removal counts a saved CE awaiting the next
+interrupt as a skipped request and leaves the hardware status pending for
+the next probe.
 The device's sysfs attributes have already been removed when this count
 is updated.
 
@@ -173,12 +190,15 @@ request. This tests the software path without injecting an ECC error.
 
 In the FROST image, run
 `pytest -m slow tests/test_frost_memerr_driver.py` to boot the pinned Debian
-kernel on QEMU with a test module. It maps a valid RAM request to an
-unbacked physical page to fault the actual AMO, checks the worker's next
-request and the debugfs error, and races successful scrubs with a writer.
-The test also issues `cbo.clean` on an unmapped virtual address to exercise
+kernel on QEMU with each of two test modules. The first maps a valid RAM
+request to an unbacked physical page to fault the actual AMO, checks the
+worker's next request and the debugfs error, and races successful scrubs with
+a writer. It also issues `cbo.clean` on an unmapped virtual address to exercise
 its exception table entry. QEMU checks translation for this instruction
-without requiring a bus transaction.
+without requiring a bus transaction. The second module binds the driver to a
+software model of the unit. It checks that a refused read reaches its fault
+after one interrupt. Reads refused on another CPU must also reach it while the
+driver is removed and bound again.
 
 The simulation program `sw/apps/ecc_scrub_test` runs from BRAM and tests the
 writeback mechanism. The DDR model returns SLVERR on writes of its test line,
@@ -231,7 +251,10 @@ initramfs.
   captures and counter saturation against the driver's probe and IRQ paths.
   The fixture also covers failure to register probe cleanup, a corrected
   error after the previous interrupt cleared all pending bits, and a
-  pending interrupt during removal.
+  pending interrupt during removal. A refused load is followed by a corrected
+  error, removal or reload while its kinds are masked. The handler runs on
+  another CPU than removal or the delayed work, in every order of their
+  register accesses.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.

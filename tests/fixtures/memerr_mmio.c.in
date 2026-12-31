@@ -18,17 +18,19 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ucontext.h>
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
 typedef u64 phys_addr_t, atomic64_t;
 typedef int irqreturn_t, spinlock_t;
-struct work_struct { int unused; };
-struct delayed_work { int unused; };
+struct work_struct { void (*fn)(struct work_struct *work); };
+struct delayed_work { struct work_struct work; bool pending; };
 struct device { int unused; };
 struct platform_device { struct device dev; };
 #define __iomem
@@ -44,6 +46,10 @@ struct platform_device { struct device dev; };
 #define DEFINE_SHOW_ATTRIBUTE(...)
 #define DECLARE_KFIFO(name, type, size) type name[size]
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define container_of(ptr, type, member) \
+    ((type *) ((char *) (ptr) - offsetof(type, member)))
+#define to_delayed_work(ptr) container_of(ptr, struct delayed_work, work)
+#define msecs_to_jiffies(ms) (ms)
 
 static u32 readl(void *p);
 @REGISTERS_AND_STATE@
@@ -58,7 +64,29 @@ static struct injection {
     u64 addr;
 } injections[2];
 static unsigned int clears, queued;
-static bool in_probe, irq_enabled = true;
+static bool in_probe, irq_enabled = true, show_enables;
+
+/*
+ * A second CPU. Either it runs the handler, which stops before its register
+ * access pause_at until this CPU waits for it, or it runs the unmasking work
+ * just before register access work_at of the handler on this CPU. Loops over
+ * the two numbers cover every order of the accesses.
+ */
+static ucontext_t this_cpu, other_cpu;
+static bool handler_running;
+static unsigned int accesses, pause_at, work_at = -1;
+
+static void run_unmask_work(void);
+
+static void step(void)
+{
+    unsigned int access = accesses++;
+
+    if (access == work_at)
+        run_unmask_work();
+    if (handler_running && access == pause_at)
+        swapcontext(&other_cpu, &this_cpu);
+}
 
 static void increment(u32 *count)
 {
@@ -91,8 +119,10 @@ static u32 readl(void *p)
 {
     u32 value;
 
+    step();
     switch ((unsigned char *)p - base) {
     case MEMERR_CAPS: return 0x101;
+    case MEMERR_IRQ_EN: return enabled;
     case MEMERR_STATUS:
         value = status;
         inject("before-sample");
@@ -117,6 +147,7 @@ static u32 readl(void *p)
 
 static u64 readq(void *p)
 {
+    step();
     if (p == base + MEMERR_UE_ADDR)
         return ue_addr;
     assert(p == base + MEMERR_CE_ADDR);
@@ -132,8 +163,11 @@ static u64 readq(void *p)
 
 static void writel(u32 bits, void *p)
 {
+    step();
     if (p == base + MEMERR_IRQ_EN) {
         enabled = bits;
+        if (show_enables)
+            printf("enable %u\n", bits);
         return;
     }
     assert(p == base + MEMERR_STATUS);
@@ -182,14 +216,98 @@ static int enqueue(u64 *fifo, u64 addr)
 #define atomic64_inc(p) printf("skipped %llu\n", ++*(p))
 #define schedule_work(work) puts("schedule")
 
+static void queue_unmask_work(struct delayed_work *work, unsigned int ms)
+{
+    assert(work == &unit.unmask_work && work->work.fn);
+    if (work->pending)
+        return;
+    work->pending = true;
+    printf("unmask in %u ms\n", ms);
+}
+#define schedule_delayed_work(work, ms) queue_unmask_work(work, ms)
+
 @QUEUE_AND_REPORTING@
 
+static void run_unmask_work(void)
+{
+    if (!unit.unmask_work.pending)
+        return;
+    unit.unmask_work.pending = false;
+    unit.unmask_work.work.fn(&unit.unmask_work.work);
+}
+
+static void refuse_read(void)
+{
+    status |= MEMERR_AXI_RD;
+    increment(&rd);
+    axi = (7 << 8) | (2 << 1);
+}
+
+static bool irq_raised(void)
+{
+    return irq_enabled && (status & enabled);
+}
+
+static bool take_irq(void)
+{
+    clears = accesses = 0;
+    return frost_memerr_irq(5, &unit) == IRQ_HANDLED;
+}
+
+/*
+ * A load that DDR refuses. The unit counts the error response before the load
+ * reaches its fault. The hart takes an interrupt that is pending by then
+ * first, and the load starts again.
+ */
+static void refused_load(void)
+{
+    for (unsigned int irqs = 0; irqs <= 1000; irqs++) {
+        refuse_read();
+        if (!irq_raised()) {
+            printf("load fault after %u interrupts\n", irqs);
+            return;
+        }
+        assert(take_irq());
+    }
+    puts("no load fault");
+    exit(0);
+}
+
+static void handler_on_other_cpu(void)
+{
+    /* Without a sampled kind, everything is left to the next driver. */
+    u32 before = status;
+    assert(take_irq() || status == before);
+    handler_running = false;
+}
+
+static void start_handler(void)
+{
+    static char stack[1 << 16];
+
+    getcontext(&other_cpu);
+    other_cpu.uc_stack.ss_sp = stack;
+    other_cpu.uc_stack.ss_size = sizeof(stack);
+    other_cpu.uc_link = &this_cpu;
+    makecontext(&other_cpu, handler_on_other_cpu, 0);
+    handler_running = true;
+    swapcontext(&this_cpu, &other_cpu);
+}
+
+static void wait_for_handler(void)
+{
+    if (handler_running)
+        swapcontext(&this_cpu, &other_cpu);
+    assert(!handler_running);
+}
+
 /* Platform setup without RAM patrol or debugfs consumers. */
-#define devm_kzalloc(...) (&unit)
+#define devm_kzalloc(...) memset(&unit, 0, sizeof(unit))
 #define INIT_KFIFO(...)
 #define spin_lock_init(...)
+static void frost_memerr_patrol_work(struct work_struct *work) {}
 #define INIT_WORK(...)
-#define INIT_DELAYED_WORK(...)
+#define INIT_DELAYED_WORK(dwork, func) ((dwork)->work.fn = (func))
 #define devm_platform_ioremap_resource(...) base
 #define IS_ERR(p) false
 #define PTR_ERR(p) (-1)
@@ -208,28 +326,112 @@ static int enqueue(u64 *fifo, u64 addr)
 #define walk_iomem_res_desc(...)
 #define clamp_t(...) 1
 #define get_jiffies_64() 0
-#define schedule_delayed_work(...)
 #define dev_info(...)
 
 /* An MSI sent before the unit was masked can be dispatched just after
  * cancellation. Waiting for running handlers alone leaves it eligible. */
 #define synchronize_irq(irq) ((void)0)
 #define enable_irq(n) do { \
-    assert((n) == 5 && !enabled && !irq_enabled); \
+    assert((n) == 5 && !enabled && !irq_enabled && unit.unmask_work.work.fn); \
     irq_enabled = true; \
 } while (0)
 #define disable_irq(n) do { \
     assert((n) == 5 && !enabled && irq_enabled); \
+    wait_for_handler(); \
     irq_enabled = false; \
 } while (0)
 #define debugfs_remove_recursive(...)
-#define cancel_delayed_work_sync(...)
+/* The work can have started on another CPU by now. Then this waits for it. */
+#define cancel_delayed_work_sync(work) do { \
+    if ((work) == &unit.unmask_work) \
+        run_unmask_work(); \
+} while (0)
 #define cancel_work_sync(work) do { \
     if (irq_enabled) \
         frost_memerr_irq(5, &unit); \
 } while (0)
 
 @PROBE@
+
+static void start_driver(void)
+{
+    struct platform_device pdev = {0};
+
+    clears = 0;
+    in_probe = true;
+    assert(!frost_memerr_probe(&pdev));
+    in_probe = false;
+    assert(enabled == MEMERR_ALL && irq_enabled && !unit.unmask_work.pending);
+}
+
+static void stop_driver(void)
+{
+    frost_memerr_stop(&unit);
+    assert(!enabled && !irq_enabled && !unit.unmask_work.pending);
+    printf("stopped %u\n", status);
+}
+
+/* Take interrupts and run the unmasking work until neither is due. */
+static void settle(void)
+{
+    do {
+        run_unmask_work();
+        while (irq_raised())
+            assert(take_irq());
+    } while (unit.unmask_work.pending);
+    assert(enabled == MEMERR_ALL && !status);
+}
+
+/* Refuse a load, then let something else happen while its kinds are masked. */
+static void masked_time(u64 addr)
+{
+    const char *scenario = event;
+    bool concurrent;
+
+    event = "";
+    start_driver();
+    if (!strcmp(scenario, "handler-and-stop")) {
+        do {
+            refuse_read();
+            start_handler();
+            concurrent = handler_running;
+            stop_driver();
+            start_driver();
+            assert(!status);
+            pause_at++;
+        } while (concurrent);
+        return;
+    }
+    if (!strcmp(scenario, "handler-and-work")) {
+        work_at = 0;
+        do {
+            refused_load();
+            capture(addr);
+            assert(irq_raised() && take_irq());
+            concurrent = work_at < accesses;
+            settle();
+            addr += 64;
+            work_at++;
+        } while (concurrent);
+        return;
+    }
+    show_enables = true;
+    refused_load();
+    if (!strcmp(scenario, "ce")) {
+        capture(addr);
+        assert(irq_raised() && take_irq());
+    }
+    printf("pending %u\n", status);
+    if (!strncmp(scenario, "stop", 4))
+        stop_driver();
+    if (!strcmp(scenario, "stop"))
+        return;
+    if (!strcmp(scenario, "stop-and-start")) {
+        start_driver();
+        refused_load();
+    }
+    settle();
+}
 
 int main(int argc, char **argv)
 {
@@ -242,9 +444,14 @@ int main(int argc, char **argv)
         inj->when = argv[i];
         inj->addr = strtoull(argv[i + 1], NULL, 0);
     }
-    unit.base = base;
-    enabled = MEMERR_ALL;
     patrol_seconds = 0;
+    if (!strcmp(argv[1], "masked")) {
+        masked_time(first);
+        return 0;
+    }
+    unit.base = base;
+    INIT_DELAYED_WORK(&unit.unmask_work, frost_memerr_unmask_work);
+    enabled = MEMERR_ALL;
     if (!strcmp(event, "action-failure")) {
         struct platform_device pdev = {0};
         capture(first);
@@ -286,6 +493,7 @@ int main(int argc, char **argv)
     }
 
     for (int i = 0; i < 4; i++) {
+        run_unmask_work();
         if (i == 1)
             inject("next-irq");
         if (i == 2)
@@ -309,21 +517,17 @@ int main(int argc, char **argv)
                 axi = (19 << 8) | (3 << 1) | MEMERR_AXI_ERR_WRITE;
             }
         }
-        clears = 0;
         if (!i && probe) {
-            struct platform_device pdev = {0};
-            in_probe = true;
-            assert(!frost_memerr_probe(&pdev));
-            in_probe = false;
-            assert(enabled == MEMERR_ALL && irq_enabled);
+            start_driver();
         } else {
-            int expected = (enabled & status) ? IRQ_HANDLED : IRQ_NONE;
-            assert(frost_memerr_irq(5, &unit) == expected);
+            u32 sampled = status & enabled;
+            assert(take_irq() == !!sampled);
+            assert(enabled == ((sampled & MEMERR_FAULT) ? MEMERR_ALL & ~MEMERR_FAULT
+                                                        : MEMERR_ALL));
         }
         printf("pending %u\n", status);
         if (!strcmp(event, "remove-pending")) {
-            frost_memerr_stop(&unit);
-            printf("stopped %u\n", status);
+            stop_driver();
             break;
         }
     }

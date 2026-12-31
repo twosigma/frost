@@ -18,7 +18,8 @@ DKMS and linux/debian_kernel.py build the same module. The driver's register
 offsets and bits are the unit's (hw/rtl/cpu_and_mem/memory_error_unit.sv) and
 the bare-metal header's (sw/lib/include/memory_error.h).
 Replay captures at individual MMIO accesses in the probe and interrupt paths.
-The slow test runs the scrub worker on the pinned RISC-V kernel under QEMU.
+The slow tests run on the pinned RISC-V kernel under QEMU: the scrub worker,
+and the interrupt handler with a software model of the unit.
 """
 
 import errno
@@ -228,13 +229,11 @@ def test_scrub_line_size_matches_the_ddr_port() -> None:
     assert driver["LINE_BYTES"] == int(size.group(1))
 
 
-@pytest.fixture(scope="module")
-def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]:
-    """Compile the real driver paths with the MMIO, kernel log and workqueue fixture.
+def _build_replay(driver: str, directory: Path) -> Callable[..., list[str]]:
+    """Compile the driver's paths with the MMIO, kernel log and workqueue fixture.
 
     Probe must mask the device and exclude IRQ dispatch while acknowledging STATUS.
     """
-    driver = DRIVER_SOURCE.read_text()
 
     def section(start: str, end: str) -> str:
         pos = driver.index(start)
@@ -256,7 +255,7 @@ def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]
         "@PROBE@",
         section("static void frost_memerr_stop", "static const struct of_device_id"),
     )
-    binary = tmp_path_factory.mktemp("memerr") / "driver"
+    binary = directory / "driver"
     subprocess.run(
         ["cc", "-std=gnu11", "-Wall", "-Werror", "-x", "c", "-", "-o", str(binary)],
         input=program,
@@ -283,6 +282,12 @@ def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]
         return result.stdout.splitlines()
 
     return run
+
+
+@pytest.fixture(scope="module")
+def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]:
+    """Return a function that replays one scenario and returns the log."""
+    return _build_replay(DRIVER_SOURCE.read_text(), tmp_path_factory.mktemp("memerr"))
 
 
 @pytest.mark.parametrize("entry", ["irq", "probe"])
@@ -556,6 +561,118 @@ def test_saturated_counts_still_report_sticky_errors(
     assert not quiet.strip()
 
 
+def _refused_read_report(total: int, count: int = 1) -> list[str]:
+    """Return what one interrupt for refused reads does. The mask comes first."""
+    return [
+        "enable 17",
+        "clear 4",
+        *([f"err {count} DDR read error responses ({total} so far)"] if count else []),
+        "err latest AXI error (independent sample): read, response 2, id 7",
+        "unmask in 10 ms",
+    ]
+
+
+REFUSED_LOAD = [*_refused_read_report(1), "load fault after 1 interrupts"]
+
+
+def test_refused_load_reaches_its_fault(replay: Callable[..., list[str]]) -> None:
+    """The delayed work enables the kinds, and the load's second error is reported."""
+    assert replay("masked", "fault") == [
+        *REFUSED_LOAD,
+        "pending 4",
+        "enable 63",
+        *_refused_read_report(2),
+        "enable 63",
+    ]
+
+
+def test_refused_load_without_the_mask(tmp_path: Path) -> None:
+    """A handler that only clears STATUS returns to a load that interrupts again."""
+    mask = (
+        "\tif (status & MEMERR_FAULT)\n"
+        "\t\twritel(MEMERR_ALL & ~MEMERR_FAULT, me->base + MEMERR_IRQ_EN);\n"
+    )
+    driver = DRIVER_SOURCE.read_text()
+    assert driver.count(mask) == 1
+    lines = _build_replay(driver.replace(mask, ""), tmp_path)("masked", "fault")
+    assert lines[-1] == "no load fault"
+    assert lines.count("clear 4") == 1001
+
+
+def test_corrected_error_while_masked(replay: Callable[..., list[str]]) -> None:
+    """A corrected error is logged and scrubbed at once. The masked kind stays pending."""
+    assert replay("masked", "ce", CE_A) == [
+        *REFUSED_LOAD,
+        "clear 17",
+        "warn 1 corrected memory errors (1 so far)",
+        *_ce_report(CE_A),
+        *_refused_read_report(2)[2:4],
+        "pending 4",
+        "enable 63",
+        *_refused_read_report(2, 0),
+        "enable 63",
+    ]
+
+
+def test_remove_while_masked(replay: Callable[..., list[str]]) -> None:
+    """Removal leaves the unit masked, even if the delayed work has started."""
+    assert replay("masked", "stop") == [
+        *REFUSED_LOAD,
+        "pending 4",
+        "enable 0",
+        "enable 63",
+        "enable 0",
+        "stopped 4",
+    ]
+
+
+def test_reload_while_masked(replay: Callable[..., list[str]]) -> None:
+    """The next probe reports the pending error and enables every kind."""
+    lines = replay("masked", "stop-and-start")
+    assert lines[lines.index("stopped 4") + 1 :] == [
+        "enable 0",
+        "clear 4",
+        *_refused_read_report(2, 2)[2:4],
+        "enable 63",
+        *_refused_read_report(3),
+        "load fault after 1 interrupts",
+        "enable 63",
+        *_refused_read_report(4),
+        "enable 63",
+    ]
+
+
+def test_handler_and_removal_on_two_cpus(replay: Callable[..., list[str]]) -> None:
+    """Removal can start before any of the handler's register accesses.
+
+    The fixture checks that it leaves no work and no enabled kind behind.
+    """
+    lines = replay("masked", "handler-and-stop")
+    left = [line for line in lines if line.startswith("stopped ")]
+    # The handler's second access reads IRQ_EN. Once that is masked, the error
+    # is left to the next probe.
+    assert len(left) > 10
+    assert left == ["stopped 4"] * 2 + ["stopped 0"] * (len(left) - 2)
+
+
+def test_handler_and_delayed_work_on_two_cpus(
+    replay: Callable[..., list[str]],
+) -> None:
+    """The work can enable the kinds before any access of a corrected error's handler.
+
+    The fixture checks that every error is reported and every kind enabled.
+    """
+    lines = replay("masked", "handler-and-work", CE_A)
+    orders = lines.count("load fault after 1 interrupts")
+    assert orders > 10
+    assert [line for line in lines if line.startswith("queue ")] == [
+        f"queue {CE_A + 64 * i:#x}" for i in range(orders)
+    ]
+    assert [line for line in lines if line in ("clear 21", "clear 17")] == [
+        "clear 21"
+    ] * 2 + ["clear 17"] * (orders - 2)
+
+
 def test_scrub_amo_uses_exception_table_recovery() -> None:
     """The scrub word helper guards amoadd.d directly with _ASM_EXTABLE."""
     source = DRIVER_SOURCE.read_text()
@@ -589,24 +706,25 @@ def test_scrub_cleans_line_with_zicbom_before_unmap() -> None:
     )
 
 
-@pytest.mark.slow
-def test_scrub_recovers_from_amo_access_fault(tmp_path: Path) -> None:
-    """Recover a CBO page fault and AMO access faults, then race a writer."""
+def _boot_with_module(directory: Path, name: str) -> str:
+    """Load tests/fixtures/<name>.c.in in the pinned kernel and return its log.
+
+    build_module stages a single translation unit, so the driver's text goes
+    into the fixture. The fixture replaces the driver's registration.
+    """
     kernel = _debian_kernel()
-    driver = replace(kernel.MEMERR, directory=tmp_path, name="scrub_test")
-    # build_module stages a single translation unit. Only the test module
-    # substitutes a mapping and an init function for the platform probe.
-    fixture = REPO_ROOT / "tests" / "fixtures" / "frost_memerr_scrub.c.in"
-    (tmp_path / "scrub_test.c").write_text(
+    driver = replace(kernel.MEMERR, directory=directory, name=name)
+    fixture = REPO_ROOT / "tests" / "fixtures" / f"{name}.c.in"
+    (directory / f"{name}.c").write_text(
         fixture.read_text().replace(
             '#include "frost_memerr.c"', DRIVER_SOURCE.read_text()
         )
     )
-    (tmp_path / "Makefile").write_text("obj-m := scrub_test.o\n")
+    (directory / "Makefile").write_text(f"obj-m := {name}.o\n")
     module = kernel.build_module(driver=driver)
 
     # A minimal initramfs just loads the fixture and powers down.
-    init = tmp_path / "init"
+    init = directory / "init"
     subprocess.run(
         [kernel.cross_prefix() + "gcc", "-static", "-x", "c", "-", "-o", init],
         input=r"""
@@ -617,17 +735,17 @@ def test_scrub_recovers_from_amo_access_fault(tmp_path: Path) -> None:
 
 int main(void)
 {
-    syscall(SYS_finit_module, open("/scrub_test.ko", O_RDONLY), "", 0);
+    syscall(SYS_finit_module, open("/test.ko", O_RDONLY), "", 0);
     return reboot(RB_POWER_OFF);
 }
 """,
         text=True,
         check=True,
     )
-    archive = tmp_path / "initramfs.cpio"
+    archive = directory / "initramfs.cpio"
     archive.write_bytes(
         kernel.cpio_entry("init", 0o100755, init.read_bytes(), ino=1)
-        + kernel.cpio_entry(module.name, 0o100644, module.read_bytes(), ino=2)
+        + kernel.cpio_entry("test.ko", 0o100644, module.read_bytes(), ino=2)
         + kernel.cpio_entry("TRAILER!!!", 0)
     )
     boot = subprocess.run(
@@ -657,10 +775,25 @@ int main(void)
         timeout=120,
     )
     log = boot.stdout
-    assert boot.returncode == 0 and "FROST_SCRUB_PASS" in log, log[-3000:]
+    assert boot.returncode == 0, log[-3000:]
     assert not re.search(r"Oops|Kernel panic|BUG:|WARNING:", log), log[-3000:]
+    return log
+
+
+@pytest.mark.slow
+def test_scrub_recovers_from_amo_access_fault(tmp_path: Path) -> None:
+    """Recover a CBO page fault and AMO access faults, then race a writer."""
+    log = _boot_with_module(tmp_path, "frost_memerr_scrub")
+    assert "FROST_SCRUB_PASS" in log, log[-3000:]
     reports = re.findall(r"scrub failed at line (0x[0-9a-f]+) \((-?\d+)\)", log)
     assert [int(code) for _, code in reports] == [-errno.EFAULT, -errno.EFAULT]
     queued, manual = (int(addr, 16) for addr, _ in reports)
     line_bytes = _defines(DRIVER_SOURCE.read_text(), "MEMERR_")["LINE_BYTES"]
     assert queued % line_bytes == 0 and manual == queued + line_bytes
+
+
+@pytest.mark.slow
+def test_refused_reads_under_linux(tmp_path: Path) -> None:
+    """Each read reaches its fault, also while the driver is removed and bound again."""
+    log = _boot_with_module(tmp_path, "frost_memerr_irq")
+    assert "FROST_MEMERR_IRQ_PASS" in log, log[-3000:]
