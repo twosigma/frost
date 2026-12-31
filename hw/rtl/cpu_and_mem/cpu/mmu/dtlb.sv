@@ -789,6 +789,8 @@ module dtlb #(
       (o_entry_atomic_ok[f_slot] || (o_entry_device[f_slot] && !i_perm_atomic[0]));
 
   logic [PpnBits-1:0] f_access_ppn;
+  pma_addr_t f_access_pa;
+  assign f_access_pa = riscv_pkg::XLEN'({f_access_ppn, 12'b0});
   always_comb begin
     f_access_ppn = o_entry_ppn[f_slot];
     case (o_entry_level[f_slot])
@@ -819,12 +821,13 @@ module dtlb #(
         p_export_atomic : assert (o_entry_atomic_ok[f_slot] ==
             (e_pbmt[f_slot] == riscv_pkg::PbmtPma && riscv_pkg::pma_atomic_ok(f_base_pa)));
       end
-      // S1 takes the uncached-alias bit from the stored PPN. Compare every
-      // lookup offset using only the other PMA ranges to qualify the leaf.
-      if (o_entry_valid[f_slot] && f_uniform_pma) begin
-        p_alias_cut_redundant_for_lookup : assert ({o_entry_device[f_slot],
-            o_entry_atomic_ok[f_slot]} ==
-            {leaf_device_page[0][f_slot], leaf_atomic_page[0][f_slot]});
+      // The alias can end inside a gigapage at the tag table. Even on
+      // mixed leaves, check S1 against the physical page at this offset.
+      if (o_entry_valid[f_slot]) begin
+        p_lookup_pma : assert ({leaf_device_page[0][f_slot], leaf_atomic_page[0][f_slot]} == {
+            riscv_pkg::pma_device_ok(f_access_pa) || (e_pbmt[f_slot] != riscv_pkg::PbmtPma &&
+            (riscv_pkg::pma_memory_ok(f_access_pa) || riscv_pkg::pma_pbmt_alias_ok(f_access_pa))),
+            e_pbmt[f_slot] == riscv_pkg::PbmtPma && riscv_pkg::pma_atomic_ok(f_access_pa)});
       end
       if (o_entry_valid[f_slot] && o_entry_whole_leaf[f_slot]) begin
         p_export_leaf : assert ({f_perm_ok, o_entry_device[f_slot],
@@ -1071,7 +1074,8 @@ module dtlb #(
     end
 `endif
 `ifdef FORMAL
-    // The watched slot keeps the field it was installed with.
+`ifndef DTLB_ENTRY_VERDICT_PROOF
+    // The slot and its reference match belong to the watched-entry proof.
     logic [riscv_pkg::PteRvyBits-1:0] f_watch_rvy;
     always_ff @(posedge i_clk) begin
       if (i_rst_n && !i_flush.en && i_install_valid && (repl_ptr_q == f_slot))
@@ -1084,6 +1088,7 @@ module dtlb #(
                (f_watch_rvy == 4'b1000));
       end
     end
+`endif
 `endif
   end else begin : gen_no_rvy
     assign o_rvy = '0;
