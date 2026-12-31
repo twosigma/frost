@@ -69,6 +69,7 @@ mutant: smtbmc boolector
 fair: verilog_defines -D F_TAGCTL_FAIR
 joint: verilog_defines -D F_TAGCTL_JOINT
 bound: verilog_defines -D F_TAGCTL_BOUND
+# Mutant tasks cover violations under standard safety assumptions.
 mutant: verilog_defines -D F_TAGCTL_MUTANT
 drop: verilog_defines -D F_TAGCTL_MUTANT_DROP
 keep: verilog_defines -D F_TAGCTL_MUTANT_KEEP
@@ -91,19 +92,19 @@ memory_map -keepdc
 setundef -undriven -anyseq
 # RVY: each task's assert and cover counts after its script.
 tagctl_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_bound_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
 tagctl_bound_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_fair_bmc: select -assert-count 26 t:$check r:FLAVOR=assert %i
 tagctl_fair_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_fair_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
 tagctl_fair_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 tagctl_full_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_full_bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_full_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_line64_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_line64_bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_line64_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_mutant_drop_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 tagctl_mutant_fold_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 tagctl_mutant_fresh_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
@@ -111,9 +112,9 @@ tagctl_mutant_keep_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 tagctl_mutant_lose_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 tagctl_mutant_miss_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 tagctl_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_wide_cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_wide_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_wide_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/frost_tag_controller.sv

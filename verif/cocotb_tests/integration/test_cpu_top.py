@@ -48,12 +48,9 @@ DATA = 0x80000000
 # multiple of this (start_with_memory) leaves the program's first access as far
 # from the next ready cycle as it was without the wait.
 READY_PHASE = 5 * 7 * 3
-# With RVY's tag table a main memory reply reaches the home two cycles later:
-# frost_tag_controller registers it in its request's slot (seen_q) and then
-# registers the answer with the tags (o_home_resp_valid). A test that wants a
-# reply in the core on a given cycle gives the bus reply that much earlier. It
-# is an input of the schedule only; the cycles that the tests check stay.
-TAG_TABLE_LATENCY = 2 if RVY_TAG_TABLE else 0
+# With RVY’s tag table, allow one clock for a settled reply when no buffered slot wins.
+# This changes only the stimulus.
+TAG_TABLE_LATENCY = 1 if RVY_TAG_TABLE else 0
 MTVEC = 0x1400
 STVEC = 0x1600
 M_SEED = (5, 0x110, 0x220)
