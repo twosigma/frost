@@ -5224,7 +5224,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="reorder_buffer",
         description=(
             "Reorder-buffer allocation, ordered retirement on both ports, "
-            "call links, flush survivors and tag reuse"
+            "call links, flush survivors, branch warning window and tag reuse"
         ),
     ),
     "register_alias_table": CocotbRunConfig(
