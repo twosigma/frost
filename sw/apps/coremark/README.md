@@ -112,6 +112,12 @@ disabled for the benchmark sources.
 
 Use any entry in this table with `--coremark-variant`. Repeat the option
 to select more than one pair. Each selection runs performance and validation.
+The default full regression and subsets measure each selected data set once.
+Add `--coremark-json PATH` or `--coremark-baseline PATH` to the full matrix
+for a record session. It saves all three runs per data set and requires
+successful validation for both official data sets in every pair. The
+published score is the measured throughput of the middle performance run.
+Its validation result comes from the same numbered pair.
 
 | Environment | Tuned with profiles | Tuned without profiles | Plain GCC `-O3` |
 | --- | --- | --- | --- |
@@ -148,8 +154,8 @@ The full X3 command writes `sw/apps/coremark/coremark-results-x3.json` on
 success. The single-pair command writes
 `sw/apps/coremark/coremark-results-x3.partial.json` and leaves any earlier
 complete file in place. To update the reference and both README files,
-confirm that the full run just wrote the complete file, then run
-`python3 -m fpga.coremark_docs sw/apps/coremark/coremark-results-x3.json`.
+run the full matrix with an explicit `--coremark-json PATH`, confirm that
+it wrote the complete file, then run `python3 -m fpga.coremark_docs PATH`.
 
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation

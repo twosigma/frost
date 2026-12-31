@@ -846,8 +846,13 @@ longer confirm that the shell is ready. Other stages can still run.
 A failed Debian check prevents all Linux scores. `--skip-coremark` omits
 the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
 
-The full set has 26 timed sections of at least ten seconds each. Allow
-additional time for compilation, loading and Debian startup. The eight
+The default full regression takes one measurement per data set in 26
+timed sections. To write or confirm a record, run the full CoreMark matrix
+with an explicit `--coremark-json PATH` or `--coremark-baseline PATH`.
+A record session takes three performance and validation pairs per
+variant, for 78 timed sections. A subset takes one measurement per
+selected variant and data set.
+Allow additional time for compilation, loading and Debian startup. The
 Linux measurements share one boot. With a generated DTB, that boot masks
 the guest's periodic timers and scheduler services (`apt-daily`,
 `apt-daily-upgrade`, `dpkg-db-backup`, `e2scrub_all`, `fstrim`, `logrotate`,
@@ -873,8 +878,19 @@ with host time from the start banner to the report. A difference above 20%
 fails the measurement. Check `FROST_CPU_CLK_HZ` if the reported and elapsed
 times disagree.
 
+In a record session, all three runs of each data set must pass the checks
+and agree on program hashes, iterations and final CRC. The runner records
+all three pairs and each data set's spread in the JSON file's `repetitions`.
+It selects the middle performance run by unrounded throughput and uses
+the validation result from the same pair.
+The spread is the percentage by which the slowest score falls below the
+fastest. A spread above 1% on bare metal or 2% on Debian appears as
+`unstable` in the summary and fails the record session. The published value comes
+from a complete validated performance run. Each data set keeps its
+existing per-row score floor.
+
 The runner prints the FROST revisions for the run and the measured reference.
-It divides iterations per second by CPU MHz and checks each data set
+It divides iterations per second by CPU MHz and checks each selected result
 against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
 The default allowed drop is 0.5% for bare metal and 1% for Debian and
 CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a
@@ -893,6 +909,12 @@ runner reports the score and explains why it skips that comparison.
 Use `--coremark-baseline PATH` with a complete record from the same target,
 vector configuration and applicable clock to enable these checks on
 VCU118 or at another X3 clock. A mismatched explicit reference is an error.
+Confirming a full record against an explicit reference from the same
+revision at matching clocks also requires matching program hashes and
+iteration counts. For a subset, the runner reports program hash changes
+alongside the usual checks. When reproducing a record, retain the verified
+FPGA image digest and programming evidence alongside the benchmark logs
+to establish which image ran.
 
 A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
 where `BOARD` is the loader target. It prints two Markdown tables, each
@@ -901,9 +923,10 @@ first shows CoreMark/MHz. The second also shows validation throughput.
 `--coremark-json PATH` selects the output location.
 
 A subset or failed run that reaches the summary writes the sibling
-`*.partial.json` file. An interruption during the stages writes it only
-after a measurement has been collected. Early setup failures can leave
-both files untouched. Only a successful complete run replaces the complete
+`*.partial.json` file with the evidence collected so far. An interruption
+during the stages also writes a partial file once measurement has begun.
+Early setup failures can leave both files untouched. Only a successful
+complete run replaces the complete
 record. To update the X3 reference and both README files,
 see the [publication command](../sw/apps/coremark/README.md#measuring).
 

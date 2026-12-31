@@ -333,9 +333,75 @@ class Measurement:
             raise ValueError("CoreMark/MHz disagrees with elapsed time")
 
 
+RECORD_RUNS = 3
+
+
+def spread_limit_pct(variant: str) -> float:
+    """Return the maximum allowed score spread for this variant."""
+    return 2.0 if variant.startswith("linux-") else 1.0
+
+
+@dataclass
+class Repetitions:
+    """Measurements indexed by run number and data set."""
+
+    runs: list[dict[str, Measurement]] = field(default_factory=list)
+
+    def select(self, variant: str) -> tuple[int, dict[str, Measurement]]:
+        """Select the middle performance run and its paired validation."""
+        if len(self.runs) != RECORD_RUNS or any(
+            set(run) != set(CRCS) for run in self.runs
+        ):
+            raise ValueError(
+                f"expected {RECORD_RUNS} runs, each with performance and validation"
+            )
+        for dataset in CRCS:
+            first = self.runs[0][dataset]
+            for run in self.runs:
+                measured = run[dataset]
+                if (measured.variant, measured.dataset) != (variant, dataset):
+                    raise ValueError(
+                        "unexpected CoreMark variant or data set in repeats"
+                    )
+                if (measured.sha256, measured.iterations) != (
+                    first.sha256,
+                    first.iterations,
+                ):
+                    raise ValueError("program or iterations changed between runs")
+                if measured.final_crc != first.final_crc:
+                    raise ValueError("final CRC changed between runs")
+        ordered = sorted(
+            enumerate(self.runs, 1),
+            key=lambda entry: entry[1]["performance"].coremark_per_mhz,
+        )
+        return ordered[RECORD_RUNS // 2]
+
+    def spread_pct(self) -> dict[str, float]:
+        """Measure how far the slowest score lies below the fastest."""
+        result = {}
+        for dataset in CRCS:
+            scores = [
+                run[dataset].coremark_per_mhz for run in self.runs if dataset in run
+            ]
+            if len(scores) > 1:
+                fastest = max(scores)
+                result[dataset] = 100 * (fastest - min(scores)) / fastest
+        return result
+
+    def unstable(self, variant: str) -> dict[str, float]:
+        """Report rows beyond the limit, allowing for floating-point rounding."""
+        limit = spread_limit_pct(variant)
+        return {
+            dataset: spread
+            for dataset, spread in self.spread_pct().items()
+            if spread > limit
+            and not math.isclose(spread, limit, rel_tol=0, abs_tol=1e-12)
+        }
+
+
 @dataclass
 class Record:
-    """An independent pair of measurements per compiler and environment."""
+    """A selected measurement pair per variant with optional repeat evidence."""
 
     commit: str
     board: str
@@ -344,8 +410,9 @@ class Record:
     ddr_mhz: float
     measurements: list[Measurement] = field(default_factory=list)
     complete: bool = False
+    repetitions: dict[str, Repetitions] | None = None
 
-    def add(
+    def measure(
         self,
         variant: str,
         report: CoreMarkReport,
@@ -372,6 +439,17 @@ class Record:
             coremark_per_mhz=report.iterations / seconds / self.cpu_mhz,
         )
         measurement.check(self.cpu_mhz)
+        return measurement
+
+    def add(
+        self,
+        variant: str,
+        report: CoreMarkReport,
+        hashes: dict[str, str],
+        extra_flags: str,
+    ) -> Measurement:
+        """Add one verified measurement to the record."""
+        measurement = self.measure(variant, report, hashes, extra_flags)
         self.measurements.append(measurement)
         return measurement
 
@@ -397,6 +475,20 @@ class Record:
             )
         for measurement in self.measurements:
             measurement.check(self.cpu_mhz)
+        if self.repetitions is not None:
+            if set(self.repetitions) != set(VARIANTS):
+                raise ValueError("expected repeat evidence for each CoreMark variant")
+            for variant, repeats in self.repetitions.items():
+                _, selected = repeats.select(variant)
+                for run in repeats.runs:
+                    for measurement in run.values():
+                        measurement.check(self.cpu_mhz)
+                if any(selected[d] != pairs[variant, d] for d in CRCS):
+                    raise ValueError(
+                        f"{variant} record disagrees with the selected run"
+                    )
+                if repeats.unstable(variant):
+                    raise ValueError(f"{variant} has unstable CoreMark measurements")
         if len({gcc_version(m.compiler) for m in self.measurements}) != 1:
             raise ValueError("CoreMark measurements use different GCC versions")
         for variant in VARIANTS:
@@ -427,13 +519,36 @@ class Record:
         """Only a complete, consistent record can supply baselines."""
         data = json.loads(path.read_text())
         data["measurements"] = [Measurement(**row) for row in data["measurements"]]
+        spreads = {}
+        if "repetitions" in data:
+            evidence = data["repetitions"]
+            if not isinstance(evidence, dict):
+                raise ValueError("expected CoreMark repeat evidence by variant")
+            data["repetitions"] = {
+                variant: Repetitions(
+                    [
+                        {d: Measurement(**m) for d, m in run.items()}
+                        for run in repeats["runs"]
+                    ]
+                )
+                for variant, repeats in evidence.items()
+            }
+            spreads = {v: repeats["spread_pct"] for v, repeats in evidence.items()}
         record = cls(**data)
         record.check_complete()
+        if record.repetitions is not None and spreads != {
+            variant: repeats.spread_pct()
+            for variant, repeats in record.repetitions.items()
+        }:
+            raise ValueError("CoreMark spreads disagree with the measured runs")
         return record
 
     def write(self, path: Path, *, success: bool) -> Path:
         """Atomically publish a complete run or replace its partial sibling."""
-        self.complete = success and len(self.measurements) == len(VARIANTS) * len(CRCS)
+        self.complete = success and (
+            self.repetitions is not None
+            or len(self.measurements) == len(VARIANTS) * len(CRCS)
+        )
         if self.complete:
             self.check_complete()
         else:
@@ -443,7 +558,13 @@ class Record:
             dir=path.parent, prefix=f".{path.name}."
         ) as work:
             temp = Path(work) / path.name
-            temp.write_text(json.dumps(asdict(self), indent=2, allow_nan=False) + "\n")
+            data = asdict(self)
+            if self.repetitions is None:
+                del data["repetitions"]
+            else:
+                for variant, repeats in self.repetitions.items():
+                    data["repetitions"][variant]["spread_pct"] = repeats.spread_pct()
+            temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
             temp.chmod(0o644)
             return temp.replace(path)
 
