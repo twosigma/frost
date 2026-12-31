@@ -5961,18 +5961,16 @@ module tomasulo_wrapper #(
       else decoded_q <= !i_translation_active && pending;
     end
 
-    // Compare the first and last bytes with the selected bounds. Whole
+    // Compare the first and last bytes with both pairs of bounds. Whole
     // blocks use their two endpoints. For an overlap, compare the block's
     // last byte against the base and its first against the top, and require
     // nonempty bounds. Both endpoints share the same canonical address bits.
     riscv_pkg::yacc_t src1_authority, authority;
     riscv_pkg::ycand_t bounds, bounds_q;
-    riscv_pkg::ybounds_t selected;
-    riscv_pkg::yspan_t span;
-    logic malformed, malformed_q, ok_q, infinite_q;
+    logic ok_q, infinite_q;
     logic [riscv_pkg::XLEN-1:0] first, last, first_q, last_q;
     logic [3:0] last_delta;
-    logic overlap_q, translated_q, range_ok;
+    logic overlap_q, translated_q;
     assign last_delta = mem_iss_is_cap ? 4'd15 : (4'd1 << o_mem_rs_issue.mem_size) - 4'd1;
     always_comb begin
       first = lq_effective_addr;
@@ -5995,17 +5993,15 @@ module tomasulo_wrapper #(
     assign src1_authority = riscv_pkg::yaccess_decode(mem_authority_cap);
 
     // Carry both corrections alongside the endpoint addresses. The
-    // shifted-address comparison selects the pair after capture. DDC
-    // supplies already selected bounds, placed in candidate zero.
+    // shifted-address comparison selects the verdict after capture.
+    // DDC supplies already selected bounds in candidate zero.
     always_comb begin
       bounds = src1_authority.cand;
-      malformed = mem_authority_drv.malformed;
 `ifdef FROST_RVY_HYBRID
       if (i_rvy_int_mode) begin
         bounds.top0 = i_rvy_ddc_acc.top;
         bounds.base0 = i_rvy_ddc_acc.base;
         bounds.a_hi = 1'b0;
-        malformed = 1'b0;
       end
 `endif
     end
@@ -6019,21 +6015,30 @@ module tomasulo_wrapper #(
       last_q <= last;
 `endif
       bounds_q <= bounds;
-      malformed_q <= malformed;
       ok_q <= authority.ok;
       infinite_q <= authority.infinite;
       overlap_q <= mem_rs_issue_is_cbo && !mem_iss_cbo_whole;
       translated_q <= i_translation_active;
     end
-    assign selected = riscv_pkg::ybounds_sel(bounds_q, malformed_q);
-    assign span = {selected.top, selected.base, ok_q, infinite_q};
-    // The R and W tests above include both permissions for an AMO.
+    // Check each correction independently, including the nonempty
+    // test for an overlapping cache block. Only the selected decision
+    // counts. A malformed source already clears authority.ok, so it
+    // fails both checks regardless of the candidate addresses.
+    function automatic logic denied(input riscv_pkg::yspan_t span);
+      logic range_ok;
 `ifdef FROST_RVY_HYBRID
-    assign range_ok = riscv_pkg::yspan_pm_ok(span, first_q, last_q, translated_q, mode_q);
+      range_ok = riscv_pkg::yspan_pm_ok(span, first_q, last_q, translated_q, mode_q);
 `else
-    assign range_ok = riscv_pkg::yspan_ok(span, first_q, last_q, translated_q);
+      range_ok = riscv_pkg::yspan_ok(span, first_q, last_q, translated_q);
 `endif
-    assign mem_range_denied = !range_ok || (overlap_q && span.top <= {1'b0, span.base});
+      denied = !range_ok || (overlap_q && span.top <= {1'b0, span.base});
+    endfunction
+    logic deny0, deny1;
+    always_comb begin
+      deny0 = denied({bounds_q.top0, bounds_q.base0, ok_q, infinite_q});
+      deny1 = denied({bounds_q.top1, bounds_q.base1, ok_q, infinite_q});
+    end
+    assign mem_range_denied = bounds_q.a_hi ? deny1 : deny0;
     assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
         (decoded_q && mem_range_denied);
     // Only the faults already known at issue feed the bypass and S0.
@@ -6075,8 +6080,14 @@ module tomasulo_wrapper #(
 `else
     assign mem_iss_auth_ok = mem_iss_cap_auth_ok;
 `endif
+    // Compare the answer with checking the decoded bounds directly,
+    // even when an earlier permission check already refused the access.
+    riscv_pkg::yspan_t check_span_q;
     logic check_translation_q, check_failed_q, check_expected_q;
     always_ff @(posedge i_clk) begin
+      check_span_q <= {authority.top, authority.base, authority.ok, authority.infinite};
+      if (sc_check_armed && i_rst_n && (decoded_q || check_translation_q))
+        p_range_correction : assert (mem_range_denied == denied(check_span_q));
       check_translation_q <= sc_check_armed && i_rst_n && !killed && dmmu_iss_valid &&
           mem_range_pending;
       check_failed_q <= mem_iss_cheri_fault;
