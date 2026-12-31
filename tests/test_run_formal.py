@@ -107,6 +107,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_route_256", "cover"): 1500,
     ("vec_fp_memory_256", "bmc"): 1500,
     ("vec_fp_memory_256", "cover"): 1500,
+    ("vec_fdivsqrt_digit", "prove"): 600,
     ("fp_leaf_ieee_equiv", "scalar64_bmc"): 3540,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r0_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r1_prove"): 600,
@@ -6453,6 +6454,13 @@ FORMAL_TARGETS = [
         "vec_sha2_dual32_equiv.sby",
         "Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fdivsqrt_digit.sby",
+        "Binary vector division and square root digit bounds at H/S/D, "
+        "including the fixed-latency steps for special results.",
+        tasks=(),
+        local_tasks=("prove",),
     ),
     FormalTarget(
         "fp_div_unit_opt_equiv.sby",
