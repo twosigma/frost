@@ -15,6 +15,7 @@
 """Tests for the CoreMark-PRO hardware timeout minimums and the sweep that uses them."""
 
 import contextlib
+import errno
 import importlib
 import importlib.util
 import json
@@ -58,6 +59,39 @@ def _load_sweep_coremark_pro() -> Any:
 
 
 sweep_coremark_pro: Any = _load_sweep_coremark_pro()
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param(b"last bytes", id="short"),
+        pytest.param(BlockingIOError(errno.EAGAIN, "no more data"), id="drained"),
+        pytest.param(OSError(errno.EIO, "console I/O error"), id="eio"),
+    ],
+)
+def test_bare_sweep_uart_read(
+    tail: bytes | OSError, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call the shared reader with the bare sweep's default handling."""
+    first = b"x" * 4096
+    pending = iter((first, tail))
+
+    def read(fd: int, size: int) -> bytes:
+        assert fd == 5 and size == 4096
+        data = next(pending)
+        if isinstance(data, OSError):
+            raise data
+        return data
+
+    monkeypatch.setattr(sweep_coremark_pro, "os", SimpleNamespace(read=read))
+    if isinstance(tail, OSError) and not isinstance(tail, BlockingIOError):
+        with pytest.raises(OSError) as raised:
+            sweep_coremark_pro.read_available(5)
+        assert raised.value is tail
+    else:
+        assert sweep_coremark_pro.read_available(5) == first + (
+            tail if isinstance(tail, bytes) else b""
+        )
 
 
 @pytest.mark.parametrize("setting", ["", "0", "1", "2"])

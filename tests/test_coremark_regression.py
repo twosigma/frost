@@ -444,7 +444,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             ]
         )
 
-    def read(fd: int) -> bytes:
+    def read(fd: int, **_options: Any) -> bytes:
         data = next(state.uart)
         if b"Total ticks" in data:
             state.now += 5.0 if state.bad == "linux-clock" else 10.0
@@ -949,6 +949,65 @@ def test_a_guest_time_limit_searches_the_unread_console(
 
 
 @pytest.mark.parametrize(
+    "message,panic",
+    [(b"Kernel panic - not syncing", True), (b"random: crng init done", False)],
+    ids=["panic", "noise"],
+)
+@pytest.mark.parametrize(
+    "read_error",
+    [
+        pytest.param(
+            TimeoutError(errno.ETIMEDOUT, "console read timed out"), id="timeout"
+        ),
+        pytest.param(OSError(errno.EIO, "console I/O error"), id="eio"),
+    ],
+)
+def test_active_coremark_console_keeps_bytes_before_read_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    message: bytes,
+    panic: bool,
+    read_error: OSError,
+) -> None:
+    """Judge and print a consumed full buffer even if the next read fails."""
+    pending = [message.ljust(4095) + b"\n"]
+
+    def read(fd: int, size: int) -> bytes:
+        assert fd == 5 and size == 4096
+        if pending:
+            return pending.pop()
+        raise read_error
+
+    uart = importlib.import_module(hw.read_available.__module__)
+    monkeypatch.setattr(uart, "os", SimpleNamespace(read=read))
+    monkeypatch.setattr(hw, "select", SimpleNamespace(select=lambda *_: ([5], [], [])))
+    monkeypatch.setattr(hw, "send_uart_probe", lambda *_: None)
+    result = hw.run_coremark_variant(
+        REPO_ROOT,
+        5,
+        "linux-o3",
+        60.0,
+        "",
+        [],
+        None,
+        hw.LinuxCoreMark("test", "a" * 64, "", "", ""),
+        _reference(),
+        _reference(),
+        None,
+        False,
+    )
+
+    timed_out = isinstance(read_error, TimeoutError) and not panic
+    assert result["status"] == ("TIMEOUT" if timed_out else "FAIL")
+    assert result.get("timed_out", False) == timed_out
+    assert message.decode() in capsys.readouterr().out
+    if panic:
+        assert result["note"] == f"performance {hw.LINUX_FAILURE_NOTE}"
+    else:
+        assert str(read_error) in result["note"]
+
+
+@pytest.mark.parametrize(
     "tail",
     [
         pytest.param([b"DEBUG: shell is idle\r\n"], id="debug"),
@@ -968,9 +1027,9 @@ def test_output_behind_the_last_guest_reply_leaves_a_pass(
     queued = list(tail)
     reply = hw.read_available
 
-    def read(fd: int) -> bytes:
+    def read(fd: int, **options: Any) -> bytes:
         try:
-            return reply(fd)
+            return reply(fd, **options)
         except StopIteration:  # the reply is used up: this is what follows it
             item = queued.pop(0) if queued else b""
             if isinstance(item, OSError):
@@ -1845,7 +1904,7 @@ def test_linux_failure_scanner_splits_across_all_borders_and_timeouts(
         else:
             pending.append(b"ps")
 
-    def read(_fd: int) -> bytes:
+    def read(_fd: int, **_options: Any) -> bytes:
         nonlocal now
         data = pending.pop(0)
         if b"Total ticks" in data:
@@ -1891,8 +1950,8 @@ def test_linux_coremark_cli_split_oops_fails_regression(
     """Split Oops across performance reply and validation read fails, never passes."""
     real_read = hw.read_available
 
-    def read_with_split(fd: int) -> bytes:
-        data = real_read(fd)
+    def read_with_split(fd: int, **options: Any) -> bytes:
+        data = real_read(fd, **options)
         if data.endswith(b"=0\n") and rig.events[-1] == "linux-pgo-performance":
             return data + b"Oo"
         if rig.events[-1] == "linux-pgo-validation":

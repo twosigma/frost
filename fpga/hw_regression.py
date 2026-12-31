@@ -3741,8 +3741,9 @@ def _debug_stage(
 def linux_failure_markers(text: str) -> list[str]:
     """Return the ``LINUX_FAILURE_MARKERS`` found in ``text``.
 
-    ``DEBUG:`` is not the kernel's ``BUG:``. Every other marker counts wherever it
-    stands: a kernel report can follow an unfinished command echo on its line.
+    Ignore ``BUG:`` immediately after ``DE`` to filter ``DEBUG:`` output. An
+    echoed ``DE`` joined to a kernel ``BUG:`` has the same bytes and is also
+    ignored. Other markers can follow an unfinished command echo on its line.
     """
     found = [marker for marker in LINUX_FAILURE_MARKERS if marker in text]
     if "BUG:" in found and not re.search(r"(?<!DE)BUG:", text):
@@ -4150,14 +4151,19 @@ def _linux_coremark_report(
     deadline = time.monotonic() + timeout
     send_uart_probe(fd, command)
     output = ""
-    while time.monotonic() < deadline:
-        if not select.select([fd], [], [], 0.2)[0]:
-            continue
-        chunk = read_available(fd).decode(errors="replace")
+
+    def receive(data: bytes) -> None:
+        nonlocal output
+        chunk = data.decode(errors="replace")
         print(chunk, end="", flush=True)
         output += chunk
         if _linux_console_scanner.feed(chunk):
             raise ValueError(LINUX_FAILURE_NOTE)
+
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], 0.2)[0]:
+            continue
+        receive(read_available(fd, on_partial=receive))
         text = console_text(output).replace("\r", "")
         timer.observe(text)
         end = re.search(rf"^{tag} exit=(\d+)\n", text, re.M)

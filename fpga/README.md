@@ -630,9 +630,12 @@ that the bound device exposes its patrol line count again.
 
 Before reporting a timeout at a Linux boot deadline after the load marker, or at a
 guest CoreMark reply deadline, the runner searches unread console output for a
-kernel failure. The search has a two-second wait budget. A kernel failure found
-there is reported as `FAIL`. A kernel failure of the new image also outranks a
-loader error; the loader's last output is still printed.
+kernel failure. The search has a two-second wait budget. During Linux CoreMark,
+the runner also checks any bytes it read before a console read error. A detected
+kernel failure gives `FAIL`. A kernel failure of the new image takes precedence
+over a loader error, and the runner prints the loader's last output.
+The scanner treats `BUG:` immediately after `DE` as `DEBUG:` output, including
+when the `DE` came from an unfinished command echo.
 
 The `debug_port` stage, which follows `hello_world`, reads `dtmcs` and
 `dmstatus` through OpenOCD (`debug/hw_debug_check.tcl`). It starts a raw DMI
