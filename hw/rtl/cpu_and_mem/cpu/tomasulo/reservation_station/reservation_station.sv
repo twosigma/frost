@@ -688,13 +688,13 @@ module reservation_station #(
   // It presents a one-shot valid when fu_ready is high; branch words may
   // come from the tag-indexed side RAM.
 
+  logic [1:0] prepare_next;
 `ifdef FROST_RVY
   // INT_RS keeps an address-changing operation resident for one extra
   // edge. The shim samples the address then checks representability.
   // Treat that edge as backpressure on just this port. The payload,
   // branch recovery and the adapter all use their ordinary hold rules.
   logic prepare_addr, prepare_addr_2;
-  logic [1:0] prepare_next;
   wire fu_ready = i_fu_ready && !prepare_addr;
   wire fu_ready_2 = i_fu_ready_2 && !prepare_addr_2;
 
@@ -703,6 +703,7 @@ module reservation_station #(
         (op != riscv_pkg::YMV);
   endfunction
 `else
+  assign prepare_next = '0;
   wire fu_ready = i_fu_ready;
   wire fu_ready_2 = i_fu_ready_2;
 `endif
@@ -2168,6 +2169,9 @@ module reservation_station #(
   // next value at the edge preserves the current guard's exact cycle while
   // keeping that guard out of the consumer selection cone. Raw exports keep
   // their original meaning for producer observation and operand capture.
+  // Qualify the data with the new packet's preparation bit. A late
+  // address choice need not join reset or flush. A held producer can
+  // qualify again on the next edge, when its tag check is available.
   if (B2B_WAKEUP && B2B_REGISTER_ADMISSION) begin : gen_b2b_registered_admission
     if (B2B_EXTERNAL_LANES) begin : gen_external
       assign b2b_admitted_bank_0 = {B2bCopies{i_b2b_lane_admitted[0]}};
@@ -2176,28 +2180,22 @@ module reservation_station #(
       for (genvar bank = 0; bank < B2bCopies; bank++) begin : gen_bank
         always_ff @(posedge i_clk) begin
           if (!i_rst_n || stage2_should_flush) b2b_admitted_bank_0[bank] <= 1'b0;
-          else b2b_admitted_bank_0[bank] <= i_b2b_allow_next &&
+          else b2b_admitted_bank_0[bank] <= i_b2b_allow_next && !prepare_next[0] &&
               (issue_fire ? (TRACK_INT_WRITEBACK_HINT && primary_issue_hint) :
                (!stage2_accept && b2b_valid_bank_0[bank]));
           if (Port1HintIsPresence) begin
             if (!i_rst_n) b2b_admitted_bank_1[bank] <= 1'b0;
-            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next && !stage2b_flush_any &&
+            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next && !prepare_next[1] &&
+                !stage2b_flush_any &&
                 ((fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
                  (!fu_ready_2 && b2b_valid_bank_1[bank]));
           end else begin
             if (!i_rst_n || stage2b_flush_any) b2b_admitted_bank_1[bank] <= 1'b0;
-            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next &&
+            else b2b_admitted_bank_1[bank] <= i_b2b_allow_next && !prepare_next[1] &&
                 (issue_fire_2 ? (TRACK_INT_WRITEBACK_HINT &&
                  b2b_lane_1_next_hint) :
                  (!stage2b_accept_any && b2b_valid_bank_1[bank]));
           end
-`ifdef FROST_RVY
-          // Do not wake a consumer on the edge that starts an
-          // address calculation. The held producer qualifies again
-          // on the next edge, when its tag check is available.
-          if (prepare_next[0]) b2b_admitted_bank_0[bank] <= 1'b0;
-          if (prepare_next[1]) b2b_admitted_bank_1[bank] <= 1'b0;
-`endif
         end
       end
 `ifndef SYNTHESIS
@@ -3630,6 +3628,9 @@ module reservation_station #(
   // Decode the extra address cycle at dispatch. Both issue ports
   // select this bit in parallel with the opcode, so producer admission
   // need not wait for a range check on the winning operation.
+  // Read three rows per LUT, then OR the six groups for a 16-row
+  // station. Pad the last group with zeros for any depth.
+  localparam int unsigned AddressGroups = (DEPTH + 2) / 3;
   logic [DEPTH-1:0] address_row;
   if (PredecodeAddress) begin : gen_address_rows
     // Use the same write condition and data choice as the opcode.
@@ -3654,7 +3655,13 @@ module reservation_station #(
       // prevents issue.
       (* keep = "true" *) logic [3:0] prepare_choice;
       for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
-        assign prepare_choice[valids] = |(address_row & age_p0_oh_choice[valids]);
+        wire [3*AddressGroups-1:0] hits =
+            (3*AddressGroups)'(address_row & age_p0_oh_choice[valids]);
+        (* keep = "true" *) logic [AddressGroups-1:0] group_hit;
+        for (genvar g = 0; g < AddressGroups; g++) begin : gen_group
+          assign group_hit[g] = |hits[3*g+:3];
+        end
+        assign prepare_choice[valids] = |group_hit;
       end
       assign prepare_next[0] = issue_fire && prepare_choice[issue_valid_case];
     end else begin : gen_live_pick
@@ -4179,10 +4186,15 @@ module reservation_station #(
       wire [3:0] issue2_b2b_mux_hi = PREPARE_ISSUE_CONTROLS ?
           coherent_issue2_b2b_hi : issue2_b2b_sel;
       for (genvar entry = 0; entry < Issue2Window; entry++) begin : gen_issue2_entry
-        assign issue2_src1_entry[entry] = src1_cdb_bypass[entry] ? i_cdb.value :
-            src1_cdb_bypass_l1[entry] ? i_cdb_2.value : src1_resident[entry];
-        assign issue2_src2_entry[entry] = src2_cdb_bypass[entry] ? i_cdb.value :
-            src2_cdb_bypass_l1[entry] ? i_cdb_2.value : src2_resident[entry];
+        // Drive the wide data muxes with the valid-qualified selects.
+        // Keep the bare tag matches local to the readiness choices.
+        (* keep = "true", max_fanout = 48 *) logic [1:0] bypass1, bypass2;
+        assign bypass1 = {src1_cdb_bypass_l1[entry], src1_cdb_bypass[entry]};
+        assign bypass2 = {src2_cdb_bypass_l1[entry], src2_cdb_bypass[entry]};
+        assign issue2_src1_entry[entry] = bypass1[0] ? i_cdb.value :
+            bypass1[1] ? i_cdb_2.value : src1_resident[entry];
+        assign issue2_src2_entry[entry] = bypass2[0] ? i_cdb.value :
+            bypass2[1] ? i_cdb_2.value : src2_resident[entry];
       end
       for (genvar group = 0; group < ReadGroups; group++) begin : gen_issue2_group
         always_comb begin
@@ -4448,7 +4460,13 @@ module reservation_station #(
         // As on port 0: read the bit with each prepared pick, choose last.
         (* keep = "true" *) logic [3:0] prepare_choice;
         for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
-          assign prepare_choice[valids] = |(address_row & age_p1_oh_choice[valids]);
+          wire [3*AddressGroups-1:0] hits =
+              (3*AddressGroups)'(address_row & age_p1_oh_choice[valids]);
+          (* keep = "true" *) logic [AddressGroups-1:0] group_hit;
+          for (genvar g = 0; g < AddressGroups; g++) begin : gen_group
+            assign group_hit[g] = |hits[3*g+:3];
+          end
+          assign prepare_choice[valids] = |group_hit;
         end
         assign prepare_next[1] = issue_fire_2 && prepare_choice[issue_valid_case];
       end else begin : gen_live_pick
