@@ -2326,7 +2326,7 @@ The device tree includes all smaller length guarantees down to `Zvl32b`.
 The X3 and VCU118 vector trees advertise V and share the extension list
 [`X3_VECTOR_EXTENSIONS`](../../../../linux/buildroot-external/board/frost/frost_boot_image.py).
 By default it includes both packed dot-product names (`Zvdot4a8i` and
-`Zvqdotq`), `Zvfbfmin`, `Zvfbfwma` and all six Zvvm extensions.
+`Zvqdotq`), `Zvfbfmin`, `Zvfbfwma` and the six implemented Zvvm extensions.
 The generator adjusts the length guarantees and filters optional names
 for the selected build and publication settings. See
 [Advertised ISA](../../../../linux/README.md#advertised-isa).

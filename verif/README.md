@@ -201,7 +201,7 @@ and `FROST_VECTOR_DOT4=1` for packed dot products. These compiler strings leave
 out the dot products (`Zvdot4a8i` 0.7) and the
 [Integrated Matrix Extension](../hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
 (`Zvvm` 0.9.0), whose specifications are still drafts. Vector builds at VLEN
-128, 256 and 512 enable all six Zvvm extensions by default.
+128, 256 and 512 enable the six implemented Zvvm extensions by default.
 
 For `FROST_VECTOR_ZVFH=0`, remove `_zvfh` from the user and GCC supervisor
 strings below. In the Clang supervisor string replace `_zvfh` with

@@ -346,7 +346,7 @@ lanes at VLEN 256 and VCU118 supports four at VLEN 512.
 Use the same switches for the build and packaging.
 
 Vector builds at VLEN 128, 256 and 512 enable all three matrix datapaths
-by default and publish all six matrix extensions. `Zvvbf16fp32mm` is
+by default and publish the six implemented matrix extensions. `Zvvbf16fp32mm` is
 independent of BF16 read-ahead. Each enabled datapath requests the upper
 `vtype` fields. Set `FROST_VECTOR_ZVVM_STATE=1` to request those fields
 with the three datapaths off. Set all four `FROST_VECTOR_ZVVM_*` switches
@@ -432,9 +432,17 @@ layout.
 By default `build.py` builds the RVY (CHERI capability) design with Zyhybrid and
 the vector unit: synthesis defines `FROST_RVY=1` and `FROST_RVY_HYBRID=1`. The
 hart leaves reset in Integer Pointer Mode, so its programs, firmware and Linux
-are the integer builds, the same as without RVY; capability code turns
+are the usual RV64 builds, the same as without RVY; capability code turns
 Capability Pointer Mode on. The vector unit checks each memory access against
 its authorising capability.
+
+FROST follows draft version 0.9.10.1 of the
+[RISC-V CHERI specification](https://github.com/riscv/riscv-cheri) with selected
+corrections through
+[`f24621e3`](https://github.com/riscv/riscv-cheri/commit/f24621e3afec059dc7a20f940e7df6a6ec6198a1).
+FROST uses bit 9 for `menvcfg.Y` and `senvcfg.Y` and follows the revised fault
+priority for tagged capability stores. With Zyhybrid, the root capability
+selects Integer Pointer Mode.
 
 The X3 defaults to CPU clock divider 1 with or without RVY. The VCU118 selects
 its default clock from the RVY and vector settings.
