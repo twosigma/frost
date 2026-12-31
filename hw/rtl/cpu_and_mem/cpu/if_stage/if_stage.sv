@@ -1956,16 +1956,36 @@ module if_stage #(
   end
   assign target_move[3:2] = '0;
 
-  // Validate the predicted position alongside the raw jump encodings.
-  // A native return also needs a zero upper halfword in this window.
-  (* keep = "true" *) logic [3:0] jump_encoding, jump_hit, pair_veto;
+  // Match a halfword in three independent parts. The six partial
+  // matches for a native return fit in a single final reduction.
+  function automatic logic [2:0] match_half(input logic [15:0] raw, input logic [15:0] pattern);
+    match_half = {
+      raw[15:10] == pattern[15:10], raw[9:5] == pattern[9:5], raw[4:0] == pattern[4:0]
+    };
+  endfunction
+
+  // Check JAL x0, C.J and C.JR ra separately from the two-halfword
+  // return. A native return must fit entirely in this window.
+  localparam logic [11:0] JalX0 = 12'h06f;
+  (* keep = "true" *) logic [3:0] jump_encoding, native_return;
+  (* keep = "true" *) logic [3:0] jump_hit, pair_veto;
   for (genvar h = 0; h < 4; h++) begin : gen_pair_jump
-    logic native_return, predicted;
-    if (h == 3) assign native_return = 1'b0;
-    else assign native_return = hw_raw[h] == 16'h8067 && hw_raw[h+1] == 16'h0;
-    assign jump_encoding[h] = hw_raw[h][11:0] == 12'h06f ||
-        {hw_raw[h][15:13], hw_raw[h][1:0]} == 5'b10101 ||
-        hw_raw[h] == 16'h8082 || native_return;
+    logic predicted;
+    (* dont_touch = "true", keep = "true" *) logic [2:0] c_jr;
+    (* dont_touch = "true", keep = "true" *) logic jal_lo, jal_hi, c_j;
+    assign jal_lo = hw_raw[h][5:0] == JalX0[5:0];
+    assign jal_hi = hw_raw[h][11:6] == JalX0[11:6];
+    assign c_j = {hw_raw[h][15:13], hw_raw[h][1:0]} == 5'b10101;
+    assign c_jr = match_half(hw_raw[h], 16'h8082);
+    assign jump_encoding[h] = (jal_lo && jal_hi) || c_j || (&c_jr);
+    if (h == 3) begin : gen_last
+      assign native_return[h] = 1'b0;
+    end else begin : gen_return
+      (* dont_touch = "true", keep = "true" *) logic [2:0] jalr_lo, jalr_hi;
+      assign jalr_lo = match_half(hw_raw[h], 16'h8067);
+      assign jalr_hi = match_half(hw_raw[h+1], 16'h0000);
+      assign native_return[h] = (&jalr_lo) && (&jalr_hi);
+    end
     assign predicted = f1_req_q.btb_taken && f1_req_q.btb_pos == 2'(h);
     assign jump_hit[h] = predicted && f1_req_valid_q && !f1_req_q.span_tail &&
         !f1_req_q.btb_is_span && !f1_req_q.btb_veto && !f1_req_q.span_veto &&
@@ -1988,7 +2008,8 @@ module if_stage #(
     res.parcel = p_raw;
     res.allows_slot2_after = p_allows_s2 ||
         (riscv_pkg::PairBranchFallthrough && !pair_veto[p_hw_idx] &&
-         (p_cond_branch || (jump_hit[p_hw_idx] && jump_encoding[p_hw_idx])));
+         (p_cond_branch || (jump_hit[p_hw_idx] &&
+                            (jump_encoding[p_hw_idx] || native_return[p_hw_idx]))));
     res.slot2_start_nonctrl = p_s2_nonctrl && !target_move[p_hw_idx];
     res.is_indirect = p_indirect;
     res.is_control = p_ctrl;
@@ -2613,7 +2634,7 @@ module if_stage #(
   logic s2_fault;
   logic s2_have_bytes;
   logic s2_valid_raw;
-  logic s2_valid;
+  (* keep = "true" *) logic s2_valid;
 
   assign s2_comp = s1_comp ? q_view_ctl[1][3] : q_view_ctl[2][3];
   assign s2_fault = s1_comp ? (q_view_ctl[1][2] || (!q_view_ctl[1][3] && q_view_ctl[2][2])) :
@@ -2635,7 +2656,6 @@ module if_stage #(
   // Keep pqueue_flush off the raw slot-2 qualifier so queue pop counts stay
   // decoupled from redirects.
   assign s2_valid_raw = f1_push_valid ? q_delivery_p.s2_valid : q_delivery_np.s2_valid;
-  assign s2_valid = !pqueue_flush && s2_valid_raw;
 
   // Build +2 (view1) and +4 (view2) expanded instructions and target sums in parallel.
   logic [31:0] s2_rvc_exp_p2;
@@ -2834,6 +2854,18 @@ module if_stage #(
   assign q_delivery_p = prepare_delivery(
       lengths_p, q_view_ctl[0][1], second_p, drain_enable, i_fetch_trap_hold
   );
+  // Decide availability and annulment in parallel with transfer
+  // recognition. Only the two pairing permissions remain per case.
+  (* keep = "true" *) logic offer_np, offer_p;
+  assign offer_np = !pqueue_flush && !i_fetch_trap_hold && !f1_push_valid &&
+      (lengths_np.pair_c || lengths_np.pair_n);
+  assign offer_p = !pqueue_flush && !i_fetch_trap_hold && f1_push_valid &&
+      (lengths_p.pair_c || lengths_p.pair_n);
+  function automatic logic permit_pair(input logic queued, input logic arriving);
+    permit_pair = (queued && q_head_ctl[0][1] && second_np) ||
+        (arriving && q_view_ctl[0][1] && second_p);
+  endfunction
+  assign s2_valid = permit_pair(offer_np, offer_p);
   assign q_drain_hot_np = q_delivery_np.drain_hot;
   assign q_drain_hot_p = q_delivery_p.drain_hot;
   // The binary observation is used by assertions, never by production updates.
@@ -2988,7 +3020,13 @@ module if_stage #(
   assign o_backing_slot2_return_by_size[1] = view1.backing_return;
   assign o_backing_slot2_target_by_size[0] = view2.backing_target;
   assign o_backing_slot2_target_by_size[1] = view1.backing_target;
-  assign o_backing_hit[1] = s2_valid && s2_same_region && s2_p.backing_hit;
+  // Qualify both arrival cases before applying the pairing permissions.
+  // This keeps the backing hit independent of the shared slot-valid signal.
+  (* keep = "true" *) logic s2_backing_match, backing_np, backing_p;
+  assign s2_backing_match = s2_same_region && s2_p.backing_hit;
+  assign backing_np = s2_backing_match && offer_np;
+  assign backing_p = s2_backing_match && offer_p;
+  assign o_backing_hit[1] = permit_pair(backing_np, backing_p);
   assign o_backing_compressed[1] = s2_p.backing_compressed;
   assign o_backing_return[1] = s1_comp ? view1.backing_return : view2.backing_return;
   assign o_backing_target[1] = s1_comp ? view1.backing_target : view2.backing_target;

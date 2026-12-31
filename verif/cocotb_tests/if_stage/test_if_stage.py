@@ -1623,6 +1623,29 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
     s2_tgt = ((backing_tgt >> tgt_bits) & ((1 << tgt_bits) - 1)) << 1
     assert s2_tgt == BRANCH_TARGET
 
+    # Hold the pair for one cycle. The same hit must now come from the
+    # queue alone, and disappear on either a trap hold or a flush.
+    assert dut.f1_push_valid.value
+    _drive_pipeline_ctrl(dut, {"stall": 1})
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_window(dut, word0=NOP_INSTR, valid=0)
+    await _settle()
+    assert not dut.f1_push_valid.value
+    assert not _read_packet(dut, slot2=True)["sel_nop"]
+    assert int(dut.o_backing_hit.value) & 2
+
+    dut.i_fetch_trap_hold.value = 1
+    await _settle()
+    assert _read_packet(dut, slot2=True)["sel_nop"]
+    assert int(dut.o_backing_hit.value) & 2 == 0
+
+    dut.i_fetch_trap_hold.value = 0
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _settle()
+    assert _read_packet(dut, slot2=True)["sel_nop"]
+    assert int(dut.o_backing_hit.value) & 2 == 0
+
 
 # =============================================================================
 # Restored Front-End-Independent Contracts & Decoupled Edge-Case Coverage
@@ -3437,6 +3460,9 @@ async def test_queued_transfer_pair_and_target_ownership(dut: Any) -> None:
             (COMPRESSED_JR_RA, 2, COMPRESSED_NOP, True),
             (CALL_RA_INSTR, 0, ADD_INSTR_A, False),
             (0x0010_8067, 0, ADD_INSTR_A, False),  # jalr x0, 1(ra)
+            (0x8000_8067, 2, ADD_INSTR_C, False),  # jalr x0, -2048(ra)
+            (0x0001_8067, 0, ADD_INSTR_B, False),  # jalr x0, 0(gp)
+            (0x8102, 0, COMPRESSED_NOP, False),  # c.jr sp
             (BRANCH_INSTR, 0, JAL_X0_INSTR, False),
             (COMPRESSED_J, 0, 0x0005_0593, False),  # mv a1, a0
             (COMPRESSED_J, 0, 0x00A0_05B3, False),  # add a1, zero, a0
