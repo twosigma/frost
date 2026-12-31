@@ -1,0 +1,8 @@
+{
+  "local-fetch-bank-selection": {
+    "description": "All four fetch_sideband_store tasks passed serially in the pinned frost image before raising the prove_direct timeout from 120 to 180 seconds. The formal runner measured elapsed seconds per task. import_formal_memory applied its margin to the cgroup samples for peak bytes.",
+    "sby_sha256": {
+      "fetch_sideband_store": "80ae1f38c66db70c0730454d123148d69cdee31d220c1f3123a7f42a7a9b9b10"
+    }
+  }
+}

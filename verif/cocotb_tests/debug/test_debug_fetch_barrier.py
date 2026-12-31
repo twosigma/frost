@@ -118,10 +118,10 @@ def _line(word: int) -> int:
     return sum(word << (32 * index) for index in range(8))
 
 
-async def _accept_fill(dut: Any) -> int:
+async def _accept_fill(dut: Any, address: int = 0x100) -> int:
     for _ in range(50):
         if int(dut.o_line_req_valid.value):
-            assert int(dut.o_line_req_addr.value) == 0x100
+            assert int(dut.o_line_req_addr.value) == address
             request_id = int(dut.o_line_req_id.value)
             await _cycle(dut, i_line_req_ready=1)
             await _cycle(dut, i_line_req_ready=0)
@@ -200,3 +200,34 @@ async def test_go_clears_cached_instructions_before_release(dut: Any) -> None:
     await _cycle(dut, i_go_taken=1)
     await _cycle(dut, i_go_taken=0, i_req_valid=0)
     await _fresh_fill(dut)
+
+
+@cocotb.test()
+async def test_normal_fetch_rows(dut: Any) -> None:
+    """Use both line parities and row bits, then replace a pair of lines."""
+    await _setup(dut)
+    for index in range(6):
+        address = 0x100 + 32 * index
+        word = 0x00100093 + (index << 20)
+        if index:
+            await _cycle(dut, i_pc=address)
+        slot = await _accept_fill(dut, address)
+        assert slot == index % 2
+        await _cycle(
+            dut,
+            i_line_resp_valid=1,
+            i_line_resp_id=slot,
+            i_line_resp_rdata=_line(word),
+        )
+        assert not int(dut.o_instr_valid.value)
+        await _cycle(dut, i_line_resp_valid=0)
+        assert int(dut.o_instr_valid.value)
+        assert int(dut.o_instr.value) == _line(word) & ((1 << 64) - 1)
+
+    # All four resident rows remain readable without another transaction.
+    for index in (3, 4, 2, 5):
+        await _cycle(dut, i_pc=0x100 + 32 * index)
+        word = 0x00100093 + (index << 20)
+        assert not int(dut.o_line_req_valid.value)
+        assert int(dut.o_instr_valid.value)
+        assert int(dut.o_instr.value) == _line(word) & ((1 << 64) - 1)

@@ -318,7 +318,15 @@ Direct-cache tag comparisons use the line bits above the entry index. A valid en
 
 Each direct-cache word uses local busy and discard copies to qualify its data and predecode write. The tag uses a separate copy. The response ID selects the eligible groups in parallel with read arbitration. Response valid and invalidation qualify the final writes on the same edge. These registers take the fill engine's next state on the same edge as the engine. Reset, invalidation, discarded responses and failed responses suppress every payload write, including writes to invalid entries.
 
-Data and predecode are stored in one bank per word position within a line. The two words of a fetch window have opposite parity, so each bank reads the line index of the word with matching parity. This also applies to windows crossing a line or translated page boundary within one memory tier. If adjacent virtual pages map to different tiers, the front end ends the window at the page boundary. The second provider fetches the next word, including any remaining halfword of an instruction. Each provider restricts fills to its own tier. Each bank has one asynchronous read address, and a fill writes every bank on the same edge.
+Data and predecode are organized by word position within a line. The two words of a fetch window have opposite parity, so each bank reads the line index of the word with matching parity. This also applies to windows crossing a line or translated page boundary within one memory tier. If adjacent virtual pages map to different tiers, the front end ends the window at the page boundary. The second provider fetches the next word, including any remaining halfword of an instruction. Each provider restricts fills to its own tier. Each bank has one asynchronous read address. A fill writes all word positions on the same edge.
+
+With 32-byte lines and at least four rows the direct Normal provider
+divides each word's data and predecode into even and odd line banks.
+Each engine drives its own half's address and checks its own ready bits.
+The response ID qualifies the half that writes. Each read uses its line
+index to select a half. This relies on adjacent
+word offsets within a page, including wrap. Only the cached provider can
+borrow the opposite engine, so it keeps the original shared address.
 
 Use Normal caching only for private or externally coordinated memory. The coherent ingress covers the separate writeback region. With the default `NORMAL_MEMORY_WRITER=0`, external data writes require CPU reset before cached data is reused. FROST's board image loaders hold the CPU in reset while replacing BRAM contents. Executable-memory changes require FENCE.I or reset before execution.
 

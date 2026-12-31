@@ -973,7 +973,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "size_select_four_way"): 60,
     ("fetch_sideband_store", "prove"): 120,
     ("fetch_sideband_store", "cover"): 120,
-    ("fetch_sideband_store", "prove_direct"): 120,
+    ("fetch_sideband_store", "prove_direct"): 180,
     ("fetch_sideband_store", "cover_direct"): 120,
     ("fetch_sideband_delivery", "prove"): 180,
     ("fetch_sideband_delivery", "cover"): 300,
@@ -16021,8 +16021,8 @@ def test_dot_and_wrap_check_counts(
 @pytest.mark.parametrize(
     ("name", "check", "witness", "assertions", "assumptions", "covers"),
     [
-        ("fetch_sideband_store", "prove", "cover", 3, 1, 3),
-        ("fetch_sideband_store", "prove_direct", "cover_direct", 3, 1, 3),
+        ("fetch_sideband_store", "prove", "cover", 4, 1, 3),
+        ("fetch_sideband_store", "prove_direct", "cover_direct", 4, 2, 3),
         ("fetch_sideband_delivery", "prove", "cover", 26, 1, 6),
         (
             "fetch_sideband_delivery",
