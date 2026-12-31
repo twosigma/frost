@@ -2380,6 +2380,8 @@ module reservation_station #(
   // counts the back-to-back lanes, for port 0. issue_alu_ready_choice holds
   // the nonbranch rows of the latter. A row's class is known from dispatch,
   // so qualify it here, beside the wakeup, rather than in the age selector.
+  // Only the age scheduler uses the precomputed nonbranch masks. Dual issue
+  // without age scheduling reads branch class directly.
   assign issue_valid_case = {issue_cdb_2_valid, issue_cdb_valid};
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice[4];
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice_b2b[4];
@@ -2409,7 +2411,8 @@ module reservation_station #(
         assign issue_ready_choice_b2b[valids][entry] = base &&
             (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
             (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
-        assign issue_alu_ready_choice[valids][entry] = base && !rs_is_branch_class[entry] &&
+        assign issue_alu_ready_choice[valids][entry] = AGE_BRANCH_SCHED && base &&
+            !rs_is_branch_class[entry] &&
             (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
             (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
         assign issue_ready_choice[valids][entry] = B2B_PORT1 ?
@@ -2431,7 +2434,7 @@ module reservation_station #(
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
       p_alu_readiness_exact :
       assert (issue_alu_ready_choice[issue_valid_case] ==
-          (entry_ready_unranked & ~rs_is_branch_class));
+          (AGE_BRANCH_SCHED ? entry_ready_unranked & ~rs_is_branch_class : '0));
     end
 `endif
 `ifndef SYNTHESIS
@@ -2443,7 +2446,7 @@ module reservation_station #(
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
       p_alu_readiness_exact :
       assert (issue_alu_ready_choice[issue_valid_case] ==
-          (entry_ready_unranked & ~rs_is_branch_class));
+          (AGE_BRANCH_SCHED ? entry_ready_unranked & ~rs_is_branch_class : '0));
     end
 `endif
 `endif
@@ -2452,7 +2455,7 @@ module reservation_station #(
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
       assign issue_ready_choice[valids] = entry_ready_port1;
       assign issue_ready_choice_b2b[valids] = entry_ready_unranked;
-      assign issue_alu_ready_choice[valids] = entry_ready_unranked & ~rs_is_branch_class;
+      assign issue_alu_ready_choice[valids] = '0;
     end
   end
 
