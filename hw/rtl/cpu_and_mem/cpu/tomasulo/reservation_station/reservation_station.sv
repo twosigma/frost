@@ -3668,7 +3668,19 @@ module reservation_station #(
       end
       assign address_row[entry] = prepare;
     end
-    assign prepare_next[0] = issue_fire && |(address_row & primary_issue_onehot[DEPTH-1:0]);
+    if (AGE_BRANCH_SCHED) begin : gen_prepared_pick
+      // Read the bit with each of the four prepared picks and choose on the
+      // live CDB valids last, so it does not wait for the loaded live mask.
+      // The old mask adds row zero only when the prepared valid bit is clear, which also
+      // prevents issue.
+      (* keep = "true" *) logic [3:0] prepare_choice;
+      for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
+        assign prepare_choice[valids] = |(address_row & age_p0_oh_choice[valids]);
+      end
+      assign prepare_next[0] = issue_fire && prepare_choice[issue_valid_case];
+    end else begin : gen_live_pick
+      assign prepare_next[0] = issue_fire && |(address_row & primary_issue_onehot[DEPTH-1:0]);
+    end
   end else begin : gen_address_decode
     assign address_row = '0;
     assign prepare_next[0] = issue_fire && needs_address(pl_op_bits);
@@ -4453,8 +4465,17 @@ module reservation_station #(
       end
 
 `ifdef FROST_RVY
-      assign prepare_next[1] = issue_fire_2 && (PredecodeAddress ?
-          |(address_row & issue_sel_2) : needs_address(pl2_op_bits));
+      if (PredecodeAddress && AGE_BRANCH_SCHED) begin : gen_prepared_pick
+        // As on port 0: read the bit with each prepared pick, choose last.
+        (* keep = "true" *) logic [3:0] prepare_choice;
+        for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
+          assign prepare_choice[valids] = |(address_row & age_p1_oh_choice[valids]);
+        end
+        assign prepare_next[1] = issue_fire_2 && prepare_choice[issue_valid_case];
+      end else begin : gen_live_pick
+        assign prepare_next[1] = issue_fire_2 && (PredecodeAddress ?
+            |(address_row & issue_sel_2) : needs_address(pl2_op_bits));
+      end
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n) begin
