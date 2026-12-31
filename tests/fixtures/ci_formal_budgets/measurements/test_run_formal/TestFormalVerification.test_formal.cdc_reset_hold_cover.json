@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cdc_reset_hold_cover]": {
+    "seconds": 5.951,
+    "source": "local-reset-handshakes",
+    "memory_peak_bytes": 279015424,
+    "memory_source": "local-reset-handshakes"
+  }
+}

@@ -812,6 +812,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_progress", "progress_cover"): 180,
     ("l2tlb", "cancel_prove"): 120,
     ("l2tlb", "cancel_cover"): 120,
+    ("cdc_reset_hold", "prove"): 360,
+    ("cdc_reset_hold", "cover"): 120,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
     ("zvkt_vtox", "move256_prove"): 120,
@@ -6618,6 +6620,12 @@ FORMAL_TARGETS = [
         "axi_cdc.sby",
         "AXI4 clock-domain crossing: staggered resets, ordering and payload preservation.",
         tasks=("prove_aw", "prove_w", "prove_b", "prove_ar", "prove_r", "cover"),
+    ),
+    FormalTarget(
+        "cdc_reset_hold.sby",
+        "Check reset overlap and release across alternating clock stops "
+        "with independent fabric, owner and power-on resets.",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "cdc_mailbox.sby",
@@ -16696,6 +16704,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "walk_select_cover",
         ],
         "l2tlb_scan": ["prove", "cover"],
+        "cdc_reset_hold": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"],
         "data_mem_response_mux": ["generic32", "generic64", "xilinx32", "xilinx64"],
@@ -23541,6 +23550,26 @@ def _check_sc_wa_overlap_cover_wrapper_port_only(text: str) -> None:
             or (tokens[i] == "(" and re.match(r"[A-Za-z_$]", tokens[i - 1]))
             for i in condition
         ), f"the condition that reads {name} may write it"
+
+
+def test_reset_hold_schedule() -> None:
+    """Require free clocks for safety and the alternating pause only for cover."""
+    target = "cdc_reset_hold"
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    model = (root / "cdc_reset_hold_formal.sv").read_text()
+    for task, witness in (("prove", 0), ("cover", 1)):
+        config = formal_task_config(target, task)
+        script = config["[script]"]
+        assert "multiclock on" in config["[options]"]
+        assert any(f"-GCOVER_MODE={witness}" in line for line in script)
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+        assert "formalff -clk2ff w:gclk %co" in script
+    assert "p_current_overlap : assert (sampled_q)" in model
+    assert "p_release_after_service : assert (!return_q[2] || !held)" in model
+    assert "if (turns_q[13]) p_requests_clear : assert (local_requests == 0)" in model
+    assert "if (peer_q[6] && rose[Side])" in model
+    assert "fabric_next || owner_samples[1] || owner_hold[n]" in model
+    assert "c_restart : cover (paired_q && released && !por)" in model
 
 
 def test_publication_drivers() -> None:
