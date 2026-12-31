@@ -28,12 +28,12 @@
 # defined as well, so a source can enter capability pointer mode first under
 # ".ifdef FROST_PURECAP_HYBRID".
 #
-# Point FROST_RVY_LLVM at the compiler's install prefix. The ELF is converted
-# by GNU objcopy, as in purecap.mk.
+# FROST_RVY_LLVM names the compiler's install prefix, as the Docker image sets
+# it. The ELF is converted by GNU objcopy, as in purecap.mk.
 
 ifeq ($(strip $(FROST_RVY_LLVM)),)
 ifneq ($(MAKECMDGOALS),clean)
-$(error FROST_PURECAP=1 needs FROST_RVY_LLVM set to the RVY LLVM install prefix)
+$(error FROST_PURECAP=1 needs FROST_RVY_LLVM set to the RVY LLVM install prefix, as the Docker image does)
 endif
 endif
 ifneq ($(MEM_CONFIG),bram)
@@ -41,7 +41,7 @@ $(error FROST_PURECAP=1 supports MEM_CONFIG=bram only)
 endif
 
 # Any GNU objcopy that reads 64-bit RISC-V ELF files.
-FROST_PURECAP_OBJCOPY ?= riscv64-unknown-elf-objcopy
+FROST_PURECAP_OBJCOPY ?= $(if $(strip $(RISCV_PREFIX)),$(RISCV_PREFIX)objcopy,riscv64-unknown-elf-objcopy)
 
 # The program's integer architecture with RV64Y as its base and capability
 # levels (Zylg): rv64ia_zicsr becomes rv64ya_zicsr_zylg.

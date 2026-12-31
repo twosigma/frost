@@ -14,7 +14,8 @@
 
 # Builds the hybrid stress program (stress.S) for FROST.
 #
-# Usage: make PROFILE=hybrid SEED=<n> ITERS=<n> FROST_RVY_LLVM=<prefix>
+# Usage: make PROFILE=hybrid SEED=<n> ITERS=<n>
+# (the Docker image sets FROST_RVY_LLVM to the RVY LLVM's install prefix)
 #
 #   PROFILE = hybrid     RVY with Zyhybrid: the whole program
 #             hybridcap  the capability-mode subset on the hybrid build
@@ -41,7 +42,7 @@ BREAK      ?= 0
 
 ifeq ($(strip $(FROST_RVY_LLVM)),)
 ifneq ($(MAKECMDGOALS),clean)
-$(error set FROST_RVY_LLVM to the RVY LLVM install prefix)
+$(error set FROST_RVY_LLVM to the RVY LLVM install prefix, as the Docker image does)
 endif
 endif
 
@@ -61,7 +62,7 @@ else
 $(error PROFILE must be one of: hybrid, hybridcap, purecap (got '$(PROFILE)'))
 endif
 
-FROST_PURECAP_OBJCOPY ?= riscv64-unknown-elf-objcopy
+FROST_PURECAP_OBJCOPY ?= $(if $(strip $(RISCV_PREFIX)),$(RISCV_PREFIX)objcopy,riscv64-unknown-elf-objcopy)
 CC      := $(FROST_RVY_LLVM)/bin/clang --target=riscv64-unknown-elf
 OBJCOPY := $(FROST_PURECAP_OBJCOPY)
 OBJDUMP := $(FROST_RVY_LLVM)/bin/llvm-objdump

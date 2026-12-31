@@ -16,11 +16,12 @@ docker build -t frost .
 ./scripts/frost.py cocotb hello_world
 ```
 
-The first image build compiles GCC, Verilator, Yosys, QEMU, Spike, and other
-tools from source and can take a while. `doctor` checks Docker, the image,
-submodules, file ownership, and the cache without modifying the checkout. It
-reports when a Dockerfile change calls for a rebuild. The simulation command
-builds the program and prints `Frost: Hello, world!` from the simulated UART.
+The first image build compiles GCC, Verilator, Yosys, QEMU, Spike, the
+[RVY compiler](#rvy-compiler) and other tools from source and can take a while.
+`doctor` checks Docker, the image, submodules, file ownership, and the cache
+without modifying the checkout. It reports when a Dockerfile change calls for a
+rebuild. The simulation command builds the program and prints
+`Frost: Hello, world!` from the simulated UART.
 
 Run this Python-only check of the wrapper from the repository root.
 
@@ -49,6 +50,7 @@ dependencies.
 | | Node.js / npm | 26.12.1 / 12.2.1 |
 | **Compiler** | Native GCC / G++ | 16.2.0 |
 | | Clang / clang-tidy / clang-format | 23.1.4 |
+| | [RVY compiler](#rvy-compiler) (Clang and LLD) | LLVM 20 fork at `0fe2e9c432335ff4f98ce92d5e92cc083d1becd0` |
 | | RISC-V GCC for bare metal, OpenSBI and Linux (Bootlin musl) | 16.2.0 (2026.08-1 bleeding-edge) |
 | | pip / setuptools / wheel | 26.2.2 / 84.2.1 / 0.48.0 |
 | **Build** | CMake / Meson / Ninja | 4.4.4 / 1.12.1 / 1.13.2 |
@@ -123,7 +125,10 @@ lists items without running item setup.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
-to the container. `FROST_CI_PROFILE` selects a registered architectural build
+to the container. An empty `FROST_RVY_LLVM` is forwarded. To select a custom
+[RVY compiler](#rvy-compiler) inside the container, set its path at or under
+`/workspace`. The wrapper uses the image's setting for other host paths.
+`FROST_CI_PROFILE` selects a registered architectural build
 profile from `tests/ci_config.py` (defaulting unset/blank to the active Tier-0
 profile; see
 [multi-configuration tiered CI](../tests/README.md#multi-configuration-tiered-ci)).
@@ -213,15 +218,34 @@ in DDR. Its boot stub and stack use on-chip memory. See the
 
 ## RVY compiler
 
-The image's GCC and Clang cannot compile C for capability pointers. Both reject
-the `l64pc128` ABI and the `zylg` extension. The commands below build a compiler
-that accepts them, from the
-[CHERI Alliance LLVM fork that Capabilities Limited maintains](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project).
-They use commit `0fe2e9c43233` of its branch `rvy-0910-upstream`. The fork has no
-binary release.
+The normal image builds the
+[CHERI Alliance LLVM fork maintained by Capabilities Limited](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project)
+from commit `0fe2e9c43233` of `rvy-0910-upstream`. The installation at
+`/opt/rvy-llvm` contains Clang, LLD, LLVM binary tools and compiler-rt builtins
+for `l64pc128` and `l64pc128d`. The image sets `FROST_RVY_LLVM` to that
+directory. The release Clang is the `clang` on `PATH`.
 
-Git ignores `downloads/`, and the container sees it under `/workspace`. Fetch
-the source there:
+Set `FROST_PURECAP=1` to compile Hello World with capability pointers for the
+purecap simulation.
+
+```bash
+FROST_PURECAP=1 FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1 \
+  ./scripts/frost.py cocotb hello_world
+```
+
+The [RVY directed programs](../sw/apps/rvy_directed) use the installed compiler
+and select their program ABI by profile. Use the hardware configuration for
+the selected profile.
+
+`FROST_PURECAP=1` uses the BRAM memory configuration, which runs the program
+from on-chip memory. The compiler generates scalar code for capability
+pointers.
+
+### Building it outside the image
+
+Install the compiler on the host for native builds of capability programs,
+including those built by the FPGA tools. With Git, CMake, Ninja, Python 3 and
+a C++ compiler, fetch the source into the ignored `downloads/` directory.
 
 ```bash
 git init -q downloads/rvy-llvm/src
@@ -231,62 +255,39 @@ git -C downloads/rvy-llvm/src fetch --depth 1 \
 git -C downloads/rvy-llvm/src checkout -q FETCH_HEAD
 ```
 
-Open a shell in the image with `./scripts/frost.py shell` and build Clang, LLD
-and the binary tools:
+Build Clang, LLD, the binary tools and compiler-rt's builtins, then export the
+install directory.
 
 ```bash
-cd /workspace/downloads/rvy-llvm
+cd downloads/rvy-llvm
 cmake -G Ninja -S src/llvm -B build \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_TARGETS_TO_BUILD=RISCV \
   -DLLVM_DEFAULT_TARGET_TRIPLE=riscv64-unknown-elf \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_PARALLEL_LINK_JOBS=2 \
   -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;lld;llvm-ar;llvm-nm;llvm-objcopy;llvm-objdump;llvm-ranlib;llvm-size;llvm-strip"
 cmake --build build --target install-distribution
-```
 
-On four CPUs this takes about 35 minutes. The source, the build tree and the
-install need 4 GB of disk.
-
-C programs also link compiler-rt's builtins. Build them in the same shell with
-the new compiler:
-
-```bash
 tools=$PWD/install/bin
-flags="-march=rv64ymac_zicsr_zifencei_zylg -mabi=l64pc128 -mno-relax -ffreestanding -fno-stack-protector -O2"
-cmake -G Ninja -S src/compiler-rt/lib/builtins -B build-builtins \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Generic \
-  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_RUNTIMES_BUILD=ON \
-  -DCMAKE_INSTALL_PREFIX="$PWD/install/lib/rvy-builtins/rv64ymac-l64pc128" \
-  -DCMAKE_C_COMPILER="$tools/clang" -DCMAKE_ASM_COMPILER="$tools/clang" \
-  -DCMAKE_AR="$tools/llvm-ar" -DCMAKE_RANLIB="$tools/llvm-ranlib" -DCMAKE_NM="$tools/llvm-nm" \
-  -DCMAKE_C_COMPILER_TARGET=riscv64-unknown-elf -DCMAKE_ASM_COMPILER_TARGET=riscv64-unknown-elf \
-  -DCMAKE_C_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags" \
-  -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BAREMETAL_BUILD=ON \
-  -DCOMPILER_RT_OS_DIR=baremetal -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
-  -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF \
-  -DCOMPILER_RT_INCLUDE_TESTS=OFF
-cmake --build build-builtins --target install
+for abi in rv64ymac:l64pc128 rv64ymafdc:l64pc128d; do
+  flags="-march=${abi%:*}_zicsr_zifencei_zylg -mabi=${abi#*:} -mno-relax -ffreestanding -fno-stack-protector -O2"
+  cmake -G Ninja -S src/compiler-rt/lib/builtins -B "build-${abi%:*}" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Generic \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_RUNTIMES_BUILD=ON \
+    -DCMAKE_INSTALL_PREFIX="$PWD/install/lib/rvy-builtins/${abi%:*}-${abi#*:}" \
+    -DCMAKE_C_COMPILER="$tools/clang" -DCMAKE_ASM_COMPILER="$tools/clang" \
+    -DCMAKE_AR="$tools/llvm-ar" -DCMAKE_RANLIB="$tools/llvm-ranlib" -DCMAKE_NM="$tools/llvm-nm" \
+    -DCMAKE_C_COMPILER_TARGET=riscv64-unknown-elf -DCMAKE_ASM_COMPILER_TARGET=riscv64-unknown-elf \
+    -DCMAKE_C_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags" \
+    -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+    -DCOMPILER_RT_OS_DIR=baremetal -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
+    -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF \
+    -DCOMPILER_RT_INCLUDE_TESTS=OFF
+  cmake --build "build-${abi%:*}" --target install
+done
+export FROST_RVY_LLVM=$PWD/install
+cd ../..
 ```
-
-This command, run outside that shell, compiles Hello World for capability
-pointers and simulates it on the purecap-only design. `FROST_RVY_LLVM` is the
-install directory as the container sees it:
-
-```bash
-FROST_RVY_LLVM=/workspace/downloads/rvy-llvm/install FROST_PURECAP=1 \
-FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1 \
-  ./scripts/frost.py cocotb hello_world
-```
-
-The assembly programs in [`sw/apps/rvy_directed`](../sw/apps/rvy_directed) need
-the same variables without `FROST_PURECAP`, and no builtins. For example,
-`rvy_directed_traps` provokes capability faults on fetches, loads and stores.
-
-`FROST_PURECAP=1` works only with the default memory configuration
-(`MEM_CONFIG=bram`), which runs programs from on-chip memory. The compiler
-cannot generate vector code for capability pointers.
 
 ## Maintaining the image
 
@@ -323,6 +324,12 @@ the language lockfiles consistent. Some constraints that are easy to break:
   Go code needs a C compiler for its TestFloat cases, which the build stage
   installs. After an update, run
   `./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --pattern '^vadd\.vv$'`.
+- The [RVY compiler](#rvy-compiler) builds in its own stage, `rvy_llvm`, from
+  the commit in `RVY_LLVM_VERSION`. The install contains the tools named in
+  `LLVM_DISTRIBUTION_COMPONENTS`. The stage verifies the pinned Clang revision
+  and the tool entry points. After an update, run
+  `./scripts/frost.py run python3 -m pytest -q tests/test_fpga_rvy_build.py`,
+  which compiles the purecap programs, and the RVY directed programs.
 - QuickCheckVEngine builds in its own stage with Ubuntu's GHC, which must
   report `GHC_VERSION`; `QCVENGINE_HACKAGE_INDEX_STATE` fixes its Haskell
   dependencies. A Sail release can change the configuration schema or its

@@ -17,6 +17,7 @@
 """Build ordinary standalone applications in the sw/apps directory."""
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -30,9 +31,9 @@ PARAMETERIZED_APP_SKIP_REASONS = {
     "riscv_torture": "parameterized suite; use tests/test_riscv_torture.py",
 }
 
-# Built only with the RVY LLVM (FROST_RVY_LLVM); the default toolchain cannot.
+# The Docker image sets FROST_RVY_LLVM for applications that require RVY LLVM.
 PURECAP_APP_SKIP_REASONS = {
-    "cap_test": "RVY purecap only; build with FROST_RVY_LLVM set",
+    "cap_test": "RVY purecap only; FROST_RVY_LLVM names no compiler",
 }
 
 LINUX_BOOT_SKIP_REASON = (
@@ -72,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
 
     discovered_app_dirs = discover_app_directories(apps_dir)
     skip_reasons = dict(PARAMETERIZED_APP_SKIP_REASONS)
-    skip_reasons.update(PURECAP_APP_SKIP_REASONS)
+    if not os.environ.get("FROST_RVY_LLVM", "").strip():
+        skip_reasons.update(PURECAP_APP_SKIP_REASONS)
     if not args.include_linux_boot:
         skip_reasons["linux_boot"] = LINUX_BOOT_SKIP_REASON
 
