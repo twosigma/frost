@@ -485,6 +485,10 @@ module coherence_l1d #(
   // the array row's, the head store record's, and the merged installs.
   logic [1:0] image_ctag_q, freeze_ctag_q, array_ctag, pending_ctag_q;
   logic [1:0] grant_store_ctag, atomic_ctag_merged;
+`ifndef FROST_RVY
+  // The array's tag port still reads the image's tags.
+  assign image_ctag_q = '0;
+`endif
   // RVY: the tags an atomic's write gives the granules it writes, held with
   // atomic_data_q: a capability atomic's (SC.Y, AMOSWAP.Y) tag on the one
   // granule it writes whole, 0 for every other atomic. The granule such a
