@@ -22,6 +22,7 @@
 `define FROST_MAINT_IMAGE(pte) {4{pte}}
 `endif
 module coherent_hart_cache_formal #(
+    parameter bit DMA_READBACK = 0,
 `ifdef COH_MAINT_PRODUCTION
     parameter bit COVER_MODE = 0,
     parameter logic [1:0] PTE_BITS = 2'd1,
@@ -100,7 +101,7 @@ module coherent_hart_cache_formal #(
 `ifdef COH_MAINT_FOUR
 `ifdef COH_MAINT_PRODUCTION
   // Three records of 32 contributors plus one scalar occupy all four records.
-  wire [6:0] store_goal = 7'd97;
+  wire [6:0] store_goal = DMA_READBACK ? 7'd2 : 7'd97;
 `else
   wire [6:0] store_goal = 7'd67;
 `endif
@@ -150,7 +151,17 @@ module coherent_hart_cache_formal #(
   logic [1:0] free_phase_q = 0;
   always_ff @(posedge i_clk) free_phase_q <= free_phase_q + 2'd1;
 `endif
-  if (COVER_MODE) begin : gen_cover_schedule
+  // Isolate the path from a full store and a byte correction through
+  // fence completion to a coherent read of the same sector. Only the
+  // issuer is scheduled. Each response channel can stall independently.
+  if (DMA_READBACK) begin : gen_dma_schedule
+    (* anyseq *) logic [6:0] service;
+    assign {imem_done, permit_lookup, permit_data, permit_update, permit_g, permit_c, permit_u} =
+        service;
+    assign start_store = cover_cycle_q >= 3;
+    assign request_fence = !fence_seen_q;
+    assign {fetch, walk, discard, read_error, fetch_sector, accept_put, finish_put} = '0;
+  end else if (COVER_MODE) begin : gen_cover_schedule
     logic before_fetch_q = 0, after_fetch_q = 0, walked_q = 0;
     logic [2:0] fetch_count_q = 0, walk_count_q = 0;
     logic fetched_q = 0, put_demand_q = 0;
@@ -551,10 +562,33 @@ module coherent_hart_cache_formal #(
       .i_line_resp_id(response_id),
       .i_line_resp_rdata(line_data)
   );
+  logic delayed_g_q, delayed_c_q, delayed_u_q;
   for (genvar source = 1; source < 3; source++) begin : gen_dma
     logic request;
     logic requester_ready;
-    if (COVER_MODE) begin : gen_cover_request
+    logic response, error;
+    logic [  3:0] id;
+    logic [255:0] data;
+    if (DMA_READBACK && source == 1) begin : gen_readback
+      logic sent_q = 0, returned_q = 0;
+      wire matches_image = !error && id == 4'(source) && data == `FROST_MAINT_IMAGE(stored_pte);
+      assign request = !rst && fence_seen_q && !sent_q;
+      always_ff @(posedge i_clk) begin
+        if (request && requester_ready) sent_q <= 1;
+        if (!rst && response) begin
+          p_dma_publication : assert (sent_q && !returned_q && matches_image);
+          c_dma_publication :
+          cover (sent_q && !returned_q && matches_image && stored_bits == 1 && stored_global &&
+              delayed_g_q && delayed_c_q && delayed_u_q);
+          returned_q <= 1;
+        end
+      end
+    end else if (DMA_READBACK) begin : gen_idle
+      assign request = 0;
+      always_ff @(posedge i_clk) begin
+        if (!rst) p_dma_idle : assert (!response);
+      end
+    end else if (COVER_MODE) begin : gen_cover_request
       logic sent_q = 0;
 `ifdef COH_MAINT_RETAINED
       assign request = 0;
@@ -592,14 +626,14 @@ module coherent_hart_cache_formal #(
         .i_req_valid(request),
         .o_req_ready(requester_ready),
         .i_req_write(1'b0),
-        .i_req_addr(AddrWidth'(32'h80000020)),
+        .i_req_addr(DMA_READBACK ? AddrWidth'(32'h80000000) : AddrWidth'(32'h80000020)),
         .i_req_data('0),
         .i_req_mask('0),
         .i_req_id(4'(source)),
-        .o_resp_valid(),
-        .o_resp_id(),
-        .o_resp_data(),
-        .o_resp_error(),
+        .o_resp_valid(response),
+        .o_resp_id(id),
+        .o_resp_data(data),
+        .o_resp_error(error),
         .o_clean_valid(),
         .o_clean_addr(),
         .i_clean_done(1'b0),
@@ -1104,7 +1138,7 @@ module coherent_hart_cache_formal #(
     end
   end
 `endif
-  logic delayed_g_q, delayed_c_q, delayed_u_q, absorbed_q;
+  logic absorbed_q;
   logic ptw_owned, ptw_tail;
   always_comb begin
     if_owned = 0;
@@ -1169,7 +1203,9 @@ module coherent_hart_cache_formal #(
 `ifdef COH_PUBLICATION_WITNESS
         // Only the finite driver holds grants until all four records fill.
         // Immediate service can drain an earlier record before the next miss.
-        assert (stores_launched_q == 97 && (!COVER_MODE || four_records_seen_q));
+        if (DMA_READBACK)
+          assert (stores_launched_q == 2);
+          else assert (stores_launched_q == 97 && (!COVER_MODE || four_records_seen_q));
 `else
         assert (four_records_seen_q && stores_launched_q == 97);
 `endif

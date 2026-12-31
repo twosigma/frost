@@ -3751,18 +3751,6 @@ jobs:
               or test_formal[coherence_l1d_reuse_
               or test_formal[vec_int_red_equiv_
               or test_formal[vec_vmu_short_
-          - shard: Core and vector serial 1
-            memory_index: 67
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[vec_fp_release_
-              or test_formal[vec_fp_pair_queue_prove]
-              or test_formal[vec_fp_pair_queue_registered_prove]
-              or test_formal[vec_mixed_mac_
-              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
-              or test_formal[vec_unit_prepare_write_port_bmc]
           - shard: Coherence system 3
             memory_index: 14
             workers: 2
@@ -3785,6 +3773,21 @@ jobs:
               or test_formal[coherence_grant_history_matrix_
               or test_formal[coherence_grant_history_pair_
               or test_formal[coherence_home_twin_home_twin_four]
+              or test_formal[coherent_hart_cache_publication_bmc]
+              or test_formal[coherent_hart_cache_publication_dma_bmc]
+              or test_formal[coherent_hart_cache_publication_dma_cover]
+          - shard: Core and vector serial 1
+            memory_index: 67
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[vec_fp_release_
+              or test_formal[vec_fp_pair_queue_prove]
+              or test_formal[vec_fp_pair_queue_registered_prove]
+              or test_formal[vec_mixed_mac_
+              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
+              or test_formal[vec_unit_prepare_write_port_bmc]
           - shard: Payload twin and retire
             memory_index: 75
             workers: 2

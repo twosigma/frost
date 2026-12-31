@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_publication_dma_cover]": {
+    "seconds": 129.486,
+    "source": "local-published-stores",
+    "memory_peak_bytes": 951492608,
+    "memory_source": "local-published-stores"
+  }
+}
