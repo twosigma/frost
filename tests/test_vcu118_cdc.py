@@ -139,9 +139,11 @@ def test_linked_constraints_reach_the_checkpoint(
         f"set board_specific_directory boards/{board}\n"
         + r"""
 set work_directory work
+set script_directory fpga/build
+set vector_enabled 1
 set synth_args {}
 foreach name {synth_design source frost_ddr::check frost_nic::check
-              report_timing_summary write_checkpoint} {
+              frost_vector_register_ram::check report_timing_summary write_checkpoint} {
     namespace eval [namespace qualifiers ::$name] {}
     proc ::$name {args} [format {puts "%s $args"} $name]
 }
@@ -164,6 +166,8 @@ proc getenv_default {name default} {return $default}
         f"source boards/{board}/{constraints}",
         f"frost_ddr::check {board} link",
         f"frost_nic::check {board} link",
+        "source fpga/build/vector_register_ram.tcl",
+        "frost_vector_register_ram::check 1",
         "report_timing_summary -file work/post_synth_timing.rpt",
         "write_checkpoint -force work/post_synth.dcp",
     ]

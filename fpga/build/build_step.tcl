@@ -1446,8 +1446,7 @@ if {$step eq "synth"} {
     if {$retiming eq "1"} {
         lappend synth_args -global_retiming on
     }
-    # build.py --cpu-clock-div exports FROST_CPU_CLK_DIV as the board's CPU_CLK_DIV.
-    # It selects the GTY or MMCM clock division and the software clock frequency.
+    set vector_enabled 0
     if {$board_name eq "x3"} {
         set normal_fetch_lines [getenv_default FROST_NORMAL_FETCH_LINES 256]
         if {$normal_fetch_lines ni {256 512}} {
@@ -1458,15 +1457,17 @@ if {$step eq "synth"} {
         }
         # build.py --no-vector exports FROST_VECTOR=0. The board top includes
         # the vector unit by default.
-        set x3_vector [getenv_default FROST_VECTOR 1]
-        if {$x3_vector ni {0 1}} {
-            error "FROST_VECTOR must be 0 or 1 (got '$x3_vector')"
+        set vector_enabled [getenv_default FROST_VECTOR 1]
+        if {$vector_enabled ni {0 1}} {
+            error "FROST_VECTOR must be 0 or 1 (got '$vector_enabled')"
         }
-        if {$x3_vector eq "0"} {
+        if {!$vector_enabled} {
             lappend synth_args -generic VECTOR=0 -generic VECTOR_ADVERTISE=0
             puts "X3 vector unit omitted (VECTOR=0, VECTOR_ADVERTISE=0)"
         }
     }
+    # build.py --cpu-clock-div exports FROST_CPU_CLK_DIV as the board's CPU_CLK_DIV.
+    # It selects the GTY or MMCM clock division and the software clock frequency.
     set cpu_clk_div [getenv_default FROST_CPU_CLK_DIV 1]
     if {$cpu_clk_div ne "1"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div
@@ -1507,7 +1508,8 @@ if {$step eq "synth"} {
         if {$misaligned_hw eq "0"} {
             lappend synth_args -generic MISALIGNED_HW=0
         }
-        if {[vcu118_vector_enabled] eq "1"} {
+        set vector_enabled [vcu118_vector_enabled]
+        if {$vector_enabled} {
             set vector_clock_hz $vcu118_cpu_clk_hz
             if {$vector_clock_hz eq ""} {
                 set clock_file [open [file join $script_directory .. common vcu118_vector_cpu_clock_hz.txt] r]
@@ -1530,8 +1532,7 @@ if {$step eq "synth"} {
     # build.py resolves the board default and omits this generic on scalar builds.
     set fp_lanes [getenv_default FROST_VECTOR_FP_LANES ""]
     if {$fp_lanes ne ""} {
-        if {($board_name eq "x3" && !$x3_vector) ||
-            ($board_name eq "vcu118" && ![vcu118_vector_enabled])} {
+        if {!$vector_enabled} {
             error "FROST_VECTOR_FP_LANES requires the vector unit"
         }
         if {$fp_lanes ni {2 4} ||
@@ -1588,6 +1589,8 @@ if {$step eq "synth"} {
         frost_ddr::check $board_name link
         frost_nic::check $board_name link
     }
+    source [file join $script_directory vector_register_ram.tcl]
+    frost_vector_register_ram::check $vector_enabled
 
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1"} {
         frost_insert_fetch_ila main_clock [getenv_default FROST_DEBUG_ILA_DEPTH 4096]
