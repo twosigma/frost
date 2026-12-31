@@ -16,6 +16,7 @@
 """CoreMark build, report and regression checks without a serial device."""
 
 from dataclasses import replace
+import errno
 import hashlib
 import importlib
 import json
@@ -875,7 +876,90 @@ def test_dead_console_deadline(
             timeout,
             20000,
         )
-    assert now == expected
+    # The last read of the console waits for one more quiet gap.
+    assert now == expected + 1
+
+
+@pytest.mark.parametrize(
+    "unread,error,message",
+    [
+        pytest.param(
+            b"Kernel panic - not syncing\r\n", ValueError, "Linux failure", id="panic"
+        ),
+        pytest.param(
+            b"random: crng init done\r\n", TimeoutError, "no exit status", id="noise"
+        ),
+    ],
+)
+def test_a_guest_time_limit_searches_the_unread_console(
+    monkeypatch: pytest.MonkeyPatch,
+    unread: bytes,
+    error: type[Exception],
+    message: str,
+) -> None:
+    """A kernel failure unread when the guest wait ends is not a time-out."""
+    now = 0.0
+    pending = [unread]
+
+    def select(
+        readers: list[int], _write: list[int], _error: list[int], timeout: float
+    ) -> tuple[list[int], list[int], list[int]]:
+        nonlocal now
+        # The bytes become readable only once the limit has passed.
+        if now >= 6.0 and pending:
+            return readers, [], []
+        now += timeout
+        return [], [], []
+
+    monkeypatch.setattr(hw, "select", SimpleNamespace(select=select))
+    monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(hw, "send_uart_probe", lambda *a: None)
+    monkeypatch.setattr(hw, "os", SimpleNamespace(read=lambda *a: pending.pop(0)))
+    binary = hw.LinuxCoreMark("test", "a" * 64, "", "", "")
+    with pytest.raises(error, match=message):
+        hw._linux_coremark_report(-1, binary, "validation", 6.0, 20000)
+    assert not pending
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param([b"DEBUG: shell is idle\r\n"], id="debug"),
+        pytest.param([b"\x1b]0;root@DEBUG: ~\x07"], id="title"),
+        pytest.param([b"Oo", b"ps: illegal instruction"], id="split-oops"),
+        pytest.param([OSError(errno.EIO, "I/O error")], id="eio"),
+        pytest.param([TimeoutError(errno.ETIMEDOUT, "timed out")], id="etimedout"),
+    ],
+)
+def test_output_behind_the_last_guest_reply_leaves_a_pass(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tail: list[bytes | OSError],
+) -> None:
+    """A passing run reads nothing after its last reply."""
+    queued = list(tail)
+    reply = hw.read_available
+
+    def read(fd: int) -> bytes:
+        try:
+            return reply(fd)
+        except StopIteration:  # the reply is used up: this is what follows it
+            item = queued.pop(0) if queued else b""
+            if isinstance(item, OSError):
+                raise item from None
+            return item
+
+    monkeypatch.setattr(hw, "read_available", read)
+    monkeypatch.setattr(
+        hw,
+        "scan_unread_console",
+        lambda _fd: pytest.fail("read after a pass"),
+        raising=False,
+    )
+    assert rig.run("coremark") == 0
+    assert "coremark-linux-o3-rvc: PASS" in capsys.readouterr().out
+    assert queued == tail
 
 
 def test_interrupt_preserves_finished_data(rig: SimpleNamespace) -> None:

@@ -621,6 +621,12 @@ debugfs scrub self-test and requires its pass line and counters. With
 one-second waits, then reloads the module at the daily default and checks
 that the bound device exposes its patrol line count again.
 
+Before reporting a timeout at a Linux boot deadline after the load marker, or at a
+guest CoreMark reply deadline, the runner searches unread console output for a
+kernel failure. The search has a two-second wait budget. A kernel failure found
+there is reported as `FAIL`. A kernel failure of the new image also outranks a
+loader error; the loader's last output is still printed.
+
 The `debug_port` stage, which follows `hello_world`, reads `dtmcs` and
 `dmstatus` through OpenOCD (`debug/hw_debug_check.tcl`). It starts a raw DMI
 read and issues `dmihardreset` before collecting the response. It checks the

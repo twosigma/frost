@@ -2907,10 +2907,6 @@ def linux_stage(
             f"isa_expect must be one of {LINUX_ISA_EXPECT_CHOICES}, got {isa_expect!r}"
         )
     run_id = secrets.token_hex(4) if isa_run_id is None else isa_run_id
-    failure_markers = LINUX_FAILURE_MARKERS + (
-        LINUX_TOKEN_FAIL,
-        LINUX_NET_TOKEN_FAIL,
-    )
     # Debian's initramfs does not run this tree's init scripts. Require the
     # driver's own probe message before login.
     boot_lines = ((LINUX_DRIVER_LINE, re.compile(re.escape(LINUX_DRIVER_LINE))),)
@@ -2922,7 +2918,11 @@ def linux_stage(
 
     def lx_reasons(serial_buf: str) -> list[str]:
         """Return every terminal failure the output shows, most specific first."""
-        hit = [m for m in failure_markers if m in serial_buf]
+        hit = linux_failure_markers(serial_buf) + [
+            token
+            for token in (LINUX_TOKEN_FAIL, LINUX_NET_TOKEN_FAIL)
+            if token in serial_buf
+        ]
         counter_fail = LINUX_COUNTER_FAIL_RE.search(serial_buf)
         if counter_fail:
             hit.append(counter_fail.group(0).strip())
@@ -3738,6 +3738,18 @@ def _debug_stage(
     )
 
 
+def linux_failure_markers(text: str) -> list[str]:
+    """Return the ``LINUX_FAILURE_MARKERS`` found in ``text``.
+
+    ``DEBUG:`` is not the kernel's ``BUG:``. Every other marker counts wherever it
+    stands: a kernel report can follow an unfinished command echo on its line.
+    """
+    found = [marker for marker in LINUX_FAILURE_MARKERS if marker in text]
+    if "BUG:" in found and not re.search(r"(?<!DE)BUG:", text):
+        found.remove("BUG:")
+    return found
+
+
 class LinuxFailureScanner:
     """Track failure markers split across reads of one Linux console."""
 
@@ -3755,7 +3767,7 @@ class LinuxFailureScanner:
         """Search ``chunk`` joined to the unfinished line after escape removal."""
         raw = self._pending + chunk
         cleaned = console_text(raw)
-        if any(marker in cleaned for marker in LINUX_FAILURE_MARKERS):
+        if linux_failure_markers(cleaned):
             self.matched = True
         self._pending = raw.rpartition("\n")[2]
         return self.matched
@@ -3765,6 +3777,45 @@ _linux_console_scanner = LinuxFailureScanner()
 
 
 LINUX_FAILURE_NOTE = "Linux failure while running CoreMark"
+
+# Limits of the last read of the console when a Linux time limit has ended.
+LINUX_LAST_READ_S = 2.0
+LINUX_LAST_READ_QUIET_S = 0.2
+LINUX_LAST_READ_BYTES = 1 << 16
+
+
+def scan_unread_console(serial_fd: int) -> bool:
+    """Search the unread console output for a kernel failure.
+
+    Call this only when a time limit has ended. It stops at the first kernel
+    failure, after ``LINUX_LAST_READ_QUIET_S`` of silence, or after
+    ``LINUX_LAST_READ_S`` or ``LINUX_LAST_READ_BYTES``. Each piece is searched
+    before the next read, so a read error loses nothing already read. Return
+    True if the console has shown a kernel failure.
+    """
+    deadline = time.monotonic() + LINUX_LAST_READ_S
+    left = LINUX_LAST_READ_BYTES
+    while left > 0 and not _linux_console_scanner.matched:
+        wait = min(deadline - time.monotonic(), LINUX_LAST_READ_QUIET_S)
+        if wait <= 0:
+            break
+        try:
+            if not select.select([serial_fd], [], [], wait)[0]:
+                break
+            data = os.read(serial_fd, min(left, 4096))
+        except BlockingIOError:
+            continue
+        except OSError as error:
+            print(f"\nLinux console read failed: {error}", flush=True)
+            break
+        if not data:
+            break
+        left -= len(data)
+        chunk = data.decode("utf-8", errors="replace")
+        _linux_console_scanner.feed(chunk)
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+    return _linux_console_scanner.matched
 
 
 def finish_line(
@@ -3869,6 +3920,8 @@ def run_uart_stage(
     without the sentinel ends the capture immediately.
     ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
+    Before reporting TIMEOUT after the Linux load marker, the runner searches
+    unread console output for a kernel failure.
     """
     scanner = _linux_console_scanner if stage.app == LINUX_STAGE else None
     if scanner is not None:
@@ -4036,12 +4089,24 @@ def run_uart_stage(
         status = "TIMEOUT"
         note = f"no terminal UART output within {timeout_s:.0f}s"
 
+    # Once the new image has started, a kernel failure outranks a time-out and a
+    # loader error. A time limit can leave the kernel's report still unread.
+    if scanner is not None and program_started and status in ("TIMEOUT", "LOAD_FAIL"):
+        if status == "TIMEOUT":
+            scan_unread_console(serial_fd)
+            elapsed = time.monotonic() - start
+        if scanner.matched:
+            status = "FAIL"
+            loader_note = f"; {note}" if loader_failure else ""
+            note = f"Linux failure marker on console{loader_note}"
+
     result: dict[str, Any] = {
         "stage": stage.app,
         "status": status,
         "elapsed": elapsed,
         "note": note,
         "loader_exit": proc.returncode,
+        "loader_failure": loader_failure,
         "loader_tail": list(loader_tail),
     }
     if timer is not None:
@@ -4113,6 +4178,8 @@ def _linux_coremark_report(
             )
         # GCC's __VERSION__ omits the target and therefore the C library.
         return replace(report, compiler=f"{report.compiler} ({binary.compiler_target})")
+    if scan_unread_console(fd):
+        raise ValueError(LINUX_FAILURE_NOTE)
     raise TimeoutError(f"no exit status from {binary.name} after {timeout:g}s")
 
 
@@ -5217,9 +5284,11 @@ def _main() -> int:
                 f"time={result['elapsed']:.1f}s{note}",
                 flush=True,
             )
-            if result["status"] in ("LOAD_FAIL", "TIMEOUT") and result.get(
-                "loader_tail"
-            ):
+            # A kernel failure can be the verdict of a run whose loader failed too.
+            load_failed = result["status"] in ("LOAD_FAIL", "TIMEOUT") or result.get(
+                "loader_failure"
+            )
+            if load_failed and result.get("loader_tail"):
                 print("loader tail:", flush=True)
                 print("\n".join(result["loader_tail"]), flush=True)
 
