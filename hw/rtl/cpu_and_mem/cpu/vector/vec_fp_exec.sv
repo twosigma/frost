@@ -336,8 +336,6 @@ module vec_fp_exec #(
   localparam int unsigned MaxGroupBeats = MaxGroupElems / MinBeatLanes;
   localparam int unsigned BeatIdxBits = $clog2(MaxGroupBeats);
   localparam int unsigned LaneShiftBase = (LANES >= 2) ? 1 : 0;
-  localparam int unsigned SkipChunks = MaxSkipElems / 8;
-  localparam int unsigned SkipChunkBits = $clog2(SkipChunks);
   localparam int unsigned W2BeatBits = (BeatIdxBits > 1) ? (BeatIdxBits - 1) : 1;
   localparam int unsigned W3BeatBits = (BeatIdxBits > 2) ? (BeatIdxBits - 2) : 1;
   logic [4:0] tag_head_q, tag_tail_q, tag_head_next;
@@ -397,7 +395,14 @@ module vec_fp_exec #(
   assign next_slot = last_slot + 2'd1;
   assign next_block = idx_q[15:2] + 14'd1;
   assign following_idx = (&last_slot) ? {next_block, 2'b00} : {idx_q[15:2], next_slot};
-  assign block_done = {next_block, 2'b00} >= limit_q;
+  // A block advance can reach a limit at the start of the next block.
+  // Test that adjacency without waiting for next_block. Adding one
+  // toggles bit zero. Each higher bit toggles exactly when the bit
+  // below changes from one to zero. At wrap only limit zero is done.
+  wire adjacent_block = (idx_q[2] != limit_q[2]) &&
+      ((idx_q[15:3] ^ limit_q[15:3]) == (idx_q[14:2] & ~limit_q[14:2]));
+  assign block_done = (!(&idx_q[15:2]) && idx_q[15:2] >= limit_q[15:2]) ||
+      (adjacent_block && limit_q[1:0] == 0);
   assign slot_done = idx_q[15:2] > limit_q[15:2] ||
       (idx_q[15:2] == limit_q[15:2] && next_slot >= limit_q[1:0]);
   assign following_done = (&last_slot) ? block_done : slot_done;
@@ -822,33 +827,22 @@ module vec_fp_exec #(
       });
     end
   endfunction
-  // Factorized zero-carry range mask over [idx_q, limit_q) at SNAP: 8-element
-  // coarse blocks + 3-bit offsets mask v0 to active body elements only.
-  logic [MaxSkipElems-1:0] snap_eff;
+  // PRE (direct reads) or PRE2 (registered reads) supplies both ends
+  // of the snapshot interval. Neither index changes on entry to SNAP.
+  // Qualify all eight possible register groups before the mask arrives.
+  // limit_fits_skip_d bounds a skipping stream to MaxSkipElems. Keep
+  // the extra limit bit for a stream that fills all eight groups.
+  logic [MaxSkipElems-1:0] snap_range_q;
+  always_ff @(posedge i_clk) begin
+    if (state == PRE || state == PRE2) begin
+      for (int e = 0; e < MaxSkipElems; e++)
+      snap_range_q[e] <= (idx_q <= 16'(e)) && (16'(e) < 16'(limit_q[MaxSkipBits:0]));
+    end
+  end
+  wire [MaxSkipElems-1:0] snap_eff = i_rdata[3][MaxSkipElems-1:0] & snap_range_q;
   logic [MaxSkipElems/MinBeatLanes-1:0] snap_beats;
   always_comb begin
-    logic [SkipChunks-1:0] blk_gt_lo, blk_eq_lo, blk_lt_hi, blk_eq_hi;
-    logic [7:0] off_ge_lo, off_lt_hi;
-    logic lo_ge_max;
     logic [MaxGroupBeats-1:0] snap_g0_beats2;
-    lo_ge_max = |idx_q[15:MaxSkipBits];
-    for (int c = 0; c < SkipChunks; c++) begin
-      blk_gt_lo[c] = (SkipChunkBits'(c) > idx_q[MaxSkipBits-1:3]);
-      blk_eq_lo[c] = (SkipChunkBits'(c) == idx_q[MaxSkipBits-1:3]);
-      blk_lt_hi[c] = ((SkipChunkBits + 1)'(c) < limit_q[MaxSkipBits:3]);
-      blk_eq_hi[c] = ((SkipChunkBits + 1)'(c) == limit_q[MaxSkipBits:3]);
-    end
-    for (int b = 0; b < 8; b++) begin
-      off_ge_lo[b] = (3'(b) >= idx_q[2:0]);
-      off_lt_hi[b] = (3'(b) < limit_q[2:0]);
-    end
-    for (int c = 0; c < SkipChunks; c++) begin
-      for (int b = 0; b < 8; b++) begin
-        snap_eff[8*c+b] = !lo_ge_max && i_rdata[3][8*c+b] &&
-            (blk_gt_lo[c] || (blk_eq_lo[c] && off_ge_lo[b])) &&
-            (blk_lt_hi[c] || (blk_eq_hi[c] && off_lt_hi[b]));
-      end
-    end
     for (int j = 0; j < MaxSkipElems / MinBeatLanes; j++) begin
       snap_beats[j] = |snap_eff[MinBeatLanes*j+:MinBeatLanes];
     end
@@ -2411,34 +2405,19 @@ module vec_fp_exec #(
   // beat_idx offsets ahead of SNAP/CAPTURE so direct extraction reads
   // registered offsets.
   logic [LANES-1:0][3*ByteBits-1:0] stream_offsets_q;
-  // Calculate the candidate byte offsets in parallel with forwarding. Only
-  // a direct transfer can be denied here. A masked SNAP that skips beat
-  // zero takes its lookahead even if a forwarded operand is unavailable.
-  logic retry_offsets;
-  logic [15:0] capture_next_idx;
-  always_comb begin
-    retry_offsets = 1'b0;
-    if (state == READ) begin
-      capture_next_idx = (!VRF_REG_DATA && mask_skip && read_b_found &&
-          read_b_pos > beat_in_grp) ? read_first_elem : beat_idx;
-    end else if (state == READ2) begin
-      capture_next_idx = (VRF_REG_DATA && mask_skip && read_b_found &&
-          read_b_pos > beat_in_grp) ? read_first_elem : beat_idx;
-    end else if (state == SNAP) begin
-      if (snap_direct) begin
-        capture_next_idx = mask_skip ? snap_la_elem : following_idx;
-        if (operands_ready) retry_offsets = 1'b0;
-        else retry_offsets = 1'b1;
-      end else if (mask_skip && first_snapshot_q && snap_group_active[0] && !snap_b0_active)
-        capture_next_idx = snap_la_elem;
-      else capture_next_idx = beat_idx;
-    end else if (state == CAPTURE) begin
-      capture_next_idx = mask_skip ? la_beat_elem : following_idx;
-      retry_offsets = !capture_to_stream;
-    end else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(beat_width - 16'd1);
-    else if (state == EXTRACT) capture_next_idx = mask_skip ? la_beat_elem : following_idx;
-    else capture_next_idx = mask_skip ? la_beat_elem : (following_idx + beat_width);
-  end
+  // Prepare the byte offsets in parallel with forwarding and select
+  // them at the register. At SNAP a masked stream takes the
+  // lookahead on a direct launch or when it skips an inactive first
+  // beat in group zero. A denied active beat retries its own offsets.
+  wire use_snap_lookahead = state == SNAP && mask_skip && (snap_to_stream ||
+      (first_snapshot_q && snap_group_active[0] && !snap_b0_active));
+  wire use_read_first = ((VRF_REG_DATA && state == READ2) ||
+      (!VRF_REG_DATA && state == READ)) && mask_skip && read_b_found && read_b_pos > beat_in_grp;
+  // element_offsets_lane aligns the base for WAIT_RESULT as well.
+  wire use_following =
+      snap_to_stream || capture_to_stream || state == EXTRACT || state == WAIT_RESULT;
+  wire use_lookahead = mask_skip && (state == STREAM || state == EXTRACT || capture_to_stream);
+  wire [15:0] after_beat = following_idx + beat_width;
   logic [LANES-1:0][ByteBits-1:0] pre_ei;
   always_comb begin
     for (int l = 0; l < LANES; l++) begin
@@ -2492,8 +2471,12 @@ module vec_fp_exec #(
                  (state == EXTRACT && (!stream_q || operands_ready)) ||
                  (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
-        stream_offsets_q[l] <= retry_offsets ? element_offsets_lane(beat_idx, l) :
-            element_offsets_lane(capture_next_idx, l);
+        if (use_snap_lookahead) stream_offsets_q[l] <= element_offsets_lane(snap_la_elem, l);
+        else if (use_read_first) stream_offsets_q[l] <= element_offsets_lane(read_first_elem, l);
+        else if (use_lookahead) stream_offsets_q[l] <= element_offsets_lane(la_beat_elem, l);
+        else if (state == STREAM) stream_offsets_q[l] <= element_offsets_lane(after_beat, l);
+        else if (use_following) stream_offsets_q[l] <= element_offsets_lane(following_idx, l);
+        else stream_offsets_q[l] <= element_offsets_lane(beat_idx, l);
       end
     end
     // When operands_ready is low, SNAP/CAPTURE enter EXTRACT, EXTRACT stays in
@@ -3018,6 +3001,10 @@ module vec_fp_exec #(
   // each registered verdict against the decision it replaces.
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
+      if (state == SNAP && mask_skip) begin
+        for (int e = 0; e < MaxSkipElems; e++)
+        assert (snap_range_q[e] == (idx_q <= 16'(e) && 16'(e) < limit_q));
+      end
       if (stream_if_ready) assert (local_next == EXTRACT || local_next == ADDRESS);
       assert (next_in_stream == (state_d == STREAM));
       assert (next_extract == (state_d == EXTRACT));

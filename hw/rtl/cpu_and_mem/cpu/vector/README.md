@@ -211,6 +211,11 @@ rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
 
 Initial and subsequent streamed beats share the operand extraction logic,
 whose byte offsets for the next capture are registered on the edge before it.
+Before the first mask read returns, the executor records which elements lie
+between the restart index and the exclusive limit. With mask skipping enabled,
+an empty first beat can select the next active beat's offsets in the same group.
+Forwarding disables mask skipping. A beat waiting for a forwarded operand
+keeps its own offsets for the retry.
 A stream launch reads each lane's readiness and the in-order return check from
 registers set a cycle ahead (`o_ready_next`); the lane controls change only
 before the read sequence. The end-of-instruction comparison of the element

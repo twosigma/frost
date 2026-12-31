@@ -259,16 +259,23 @@ wire [5:0] d_f6 = dut.insn_q[31:26];
 wire d_fp_ok = dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(dut.insn_q);
 wire d_is_cmp = d_fp_ok && d_f6 >= 6'h18 && d_f6 <= 6'h1f;
 wire d_is_mm = d_fp_ok && dut.insn_q[14:12] == 3'd1 && (d_f6 == 6'h05 || d_f6 == 6'h07);
-// Both copies use the same masked-beat scan. Compute each pair
-// directly from the mask at SNAP and the saved element range.
-logic [4*Bytes-1:0] snap_live;
+// The saved interval is live only at SNAP. Its upper bound includes
+// the bit for a full eight groups. Keep the mask check independent
+// by using the entire element limit for the active pairs.
+logic [4*Bytes-1:0] snap_interval, snap_live;
 logic [2*Bytes-1:0] snap_pairs;
 always_comb begin
-  for (int unsigned e = 0; e < 4 * Bytes; e++)
-  snap_live[e] = data[3][e] && e >= dut.idx_q && e < dut.limit_q;
+  for (int unsigned e = 0; e < 4 * Bytes; e++) begin
+    snap_interval[e] = e >= dut.idx_q && e < dut.limit_q[$clog2(4*Bytes):0];
+    snap_live[e] = data[3][e] && e >= dut.idx_q && e < dut.limit_q;
+  end
   for (int j = 0; j < 2 * Bytes; j++) snap_pairs[j] = snap_live[2*j] || snap_live[2*j+1];
 end
 always_comb begin
+  if (lock_en && gst == 5'd3) begin
+    p_snap_same : assert (gold.snap_range_q == dut.snap_range_q);
+    p_snap_interval : assert (dut.snap_range_q == snap_interval);
+  end
   // PRE captures the larger of the two element widths. It bounds
   // the number of pairs included in the group scan during SNAP.
   if (seen && !changed_mode && dst inside {5'd2, 5'd3} && dut.mask_skip_q)
