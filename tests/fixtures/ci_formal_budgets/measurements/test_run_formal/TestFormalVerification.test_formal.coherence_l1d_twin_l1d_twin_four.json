@@ -1,13 +1,27 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_four]": {
-    "seconds": 497.506,
-    "source": "local-formal-cpu",
-    "memory_peak_bytes": 3617366016,
+    "source": "local-l1d-four-way-load",
+    "seconds": 771,
     "observations": [
+      {
+        "seconds": 497.506,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3617366016
+      },
       {
         "seconds": 538.749,
         "source": "local-cache-paths",
         "memory_peak_bytes": 2402713600
+      },
+      {
+        "seconds": 339.879,
+        "sby_seconds": 292,
+        "source": "local-l1d-store-write-pins",
+        "memory_peak_bytes": 2910208000
+      },
+      {
+        "source": "local-l1d-four-way-load",
+        "seconds": 495
       }
     ]
   }
