@@ -350,10 +350,17 @@ def _native_argument_parser(*, exit_on_error: bool = True) -> argparse.ArgumentP
     return parser
 
 
+def _cocotb_information_only(arguments: Sequence[str]) -> bool:
+    """Identify standalone requests handled before the cocotb runner starts a test."""
+    return len(arguments) == 1 and arguments[0] in ("--list-tests", "--help", "-h")
+
+
 def workflow_command(workflow: str, arguments: Sequence[str]) -> list[str]:
     """Return the in-container command for a named workflow."""
     args = list(arguments)
     if workflow == "cocotb":
+        if _cocotb_information_only(args):
+            return ["python3", "tests/test_run_cocotb.py", *args]
         return [*COCOTB_COMMAND, *args]
     if workflow == "native":
         try:
@@ -451,6 +458,12 @@ def run_streaming_command(command: Sequence[str]) -> int:
         return 127
     except KeyboardInterrupt:
         return 130
+    if result.returncode == 125:
+        print(
+            "Run `./scripts/frost.py doctor` to check Docker and the image. "
+            "Include the same `--image` option if you used one.",
+            file=sys.stderr,
+        )
     return _normalize_returncode(result.returncode)
 
 
@@ -704,6 +717,20 @@ def _concise_command_error(outcome: CommandOutcome) -> str:
     return (lines[-1] if lines else f"exit {outcome.returncode}")[:300]
 
 
+def _docker_daemon_error(outcome: CommandOutcome) -> str:
+    """Keep the access error even when Docker prints a generic footer."""
+    for line in f"{outcome.stderr}\n{outcome.stdout}".splitlines():
+        if "permission denied" in line.lower():
+            return (
+                f"{line.strip()[:300]}. Select a Docker context your account can use "
+                "or ask your administrator for Docker access."
+            )
+    return (
+        f"{_concise_command_error(outcome)}. "
+        "Start Docker or check the selected Docker context."
+    )
+
+
 def submodule_diagnostic(
     repository_root: Path,
     command_runner: Callable[[Sequence[str]], CommandOutcome],
@@ -732,11 +759,16 @@ def submodule_diagnostic(
 
     if states["-"] or states["U"]:
         details: list[str] = []
-        if states["-"]:
-            details.append("uninitialized: " + ", ".join(states["-"][:5]))
         if states["U"]:
-            details.append("conflicted: " + ", ".join(states["U"][:5]))
-        return Diagnostic("FAIL", "Submodules", "; ".join(details))
+            paths = ", ".join(states["U"][:5])
+            details.append(f"conflicted: {paths}. Resolve the submodule conflicts")
+        if states["-"]:
+            paths = ", ".join(states["-"][:5])
+            details.append(
+                f"uninitialized: {paths}. "
+                "Run `git submodule update --init --recursive` from the repository root"
+            )
+        return Diagnostic("FAIL", "Submodules", ". ".join(details))
     if states["+"]:
         return Diagnostic(
             "WARN",
@@ -1009,7 +1041,7 @@ def run_doctor(
             )
         else:
             diagnostics.append(
-                Diagnostic("FAIL", "Docker daemon", _concise_command_error(outcome))
+                Diagnostic("FAIL", "Docker daemon", _docker_daemon_error(outcome))
             )
     else:
         diagnostics.append(
@@ -1351,6 +1383,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 2
 
+    environment_overrides = None
+    if args.workflow == "cocotb" and _cocotb_information_only(args.arguments):
+        environment_overrides = {"FROST_SKIP_SUBMODULE_INIT": "1"}
+
     docker_command = build_docker_command(
         container_command,
         repository_root=repository_root,
@@ -1361,6 +1397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workflow=args.workflow,
         cache_directory=cache_directory,
         interactive=args.workflow == "shell",
+        environment_overrides=environment_overrides,
     )
     return run_streaming_command(docker_command)
 

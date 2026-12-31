@@ -2257,7 +2257,9 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps                              # 
 ./scripts/frost.py pytest -m "cocotb_real_program and not coremark_pro"       # applications except CoreMark-PRO
 ```
 
-The `cocotb` and `pytest` shortcuts clean `tests/` first. With pytest, `-k`
+The `cocotb` and `pytest` shortcuts clean `tests/` before running a test.
+Standalone `cocotb --list-tests` and `cocotb --help` also work in a checkout
+with uninitialized submodules and keep test output. With pytest, `-k`
 and `-m` select registry targets. For `--testcase`, quote the function regex
 in the shell, for example `--testcase '(test_first|test_second)'`.
 The runner appends `$` before setting `COCOTB_TEST_FILTER`.
