@@ -5696,6 +5696,56 @@ def test_loader_matrix_profiles(tmp_path: Path) -> None:
         flags({"EXTRA_CFLAGS": "-DFROST_VECTOR_ZVVM_TILE=0"})
 
 
+def test_board_builds_pass_the_matrix_switches_to_programs_that_read_them(
+    tmp_path: Path,
+) -> None:
+    """A board build gives each such program the switches, as simulation does.
+
+    The loader and the simulation runner both build from zvvm.ZVVM_STATE_APPS. A
+    program whose expected values follow the switches but is missing there
+    passes in simulation and fails on a board.
+    """
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    reading = {
+        source.parent.name
+        for source in (ROOT / "sw/apps").glob("*/*.[ch]")
+        if source.parent.name != "vec_common"
+        and any(
+            text in source.read_text(encoding="utf-8", errors="replace")
+            for text in ("vt_expected_vtype(", "FROST_VECTOR_ZVVM_")
+        )
+    }
+    assert {
+        "vec_alloc_fault_test",
+        "vec_cfg_recovery_test",
+        "vec_csr_order_test",
+    } <= reading
+    assert reading <= loader.ZVVM_STATE_APPS
+
+    def defines(app: str, environment: dict[str, str]) -> set[str]:
+        make_vars = loader.vector_app_make_vars(
+            app, "x3", environment=environment, project_root=tmp_path
+        )
+        flags = make_vars.get("EXTRA_CFLAGS", "").split()
+        return {flag for flag in flags if "FROST_VECTOR_ZVVM" in flag}
+
+    off = {key: "0" for key in loader.MATRIX_SWITCHES}
+    for app in sorted(reading):
+        assert defines(app, {}) == {f"-D{key}=1" for key in loader.MATRIX_SWITCHES}, app
+        if app not in loader.MATRIX_TEST_APPS:
+            assert defines(app, off) == set(), app
+
+    # A program without a width setting keeps the caller's.
+    for app in ("vec_alloc_fault_test", "vec_smoke"):
+        make_vars = loader.vector_app_make_vars(
+            app,
+            "x3",
+            environment={"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
+            project_root=tmp_path,
+        )
+        assert "-DVEC_VLEN=128" in make_vars["EXTRA_CFLAGS"].split(), app
+
+
 @pytest.mark.parametrize("segment", [False, True], ids=["section", "segment"])
 @pytest.mark.parametrize("offset", [1, 4], ids=["short-byte", "short-word"])
 def test_prebuilt_ddr_extent(tmp_path: Path, segment: bool, offset: int) -> None:

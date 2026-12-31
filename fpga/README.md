@@ -339,6 +339,14 @@ to `0` for the base vector configuration. An explicit `1` requires a vector
 unit. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
 for the device tree names, packaging override and ISA probe.
 
+Some bare-metal vector programs read `vtype` back or probe reserved words, so
+their expected values depend on these switches. They are listed in
+`ZVVM_STATE_APPS` in `common/zvvm.py`, and the Python loader compiles them for
+the image's switches: a VCU118 image with recorded metadata supplies its own,
+and otherwise the loader reads `FROST_VECTOR_ZVVM_*` from the environment with
+the defaults above. For an image built with other values, set the same
+variables when loading.
+
 The Python loader and regression CLI offer `vec_bf16_test` on
 X3 only. Simulation also supports `VLEN=512`. Direct Tcl loading uses the
 supplied image and application name. The caller selects the matching width.

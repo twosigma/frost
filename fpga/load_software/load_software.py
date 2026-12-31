@@ -53,6 +53,7 @@ from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from zvvm import (  # noqa: E402
     SWITCHES as MATRIX_SWITCHES,
+    ZVVM_STATE_APPS,
     Profile as MatrixProfile,
     recorded_switches,
 )
@@ -220,19 +221,11 @@ VEC_VLEN_APPS = frozenset(
     }
 )
 VEC_ADVERTISE_APPS = frozenset({"vec_state_test"})
-# The CSR checks and reserved-word probes depend on the effective build.
-MATRIX_APPS = frozenset(
-    {
-        "vec_bf16_test",
-        "vec_matrix_test",
-        "vec_mem_reserved_forms_test",
-        "vec_state_test",
-        "vec_tile_lsu_test",
-        "vec_vsetvl_test",
-        "vec_vstart_reload_test",
-        "vec_vtype_handoff_test",
-    }
-)
+# Programs whose checks follow the matrix switches: vtype readback and
+# reserved-word probes. Board builds pass them the switches of the image, as
+# simulation does, from the one list in fpga/common/zvvm.py. opensbi_smoke
+# takes the same switches from the environment of its Linux build instead.
+MATRIX_APPS = ZVVM_STATE_APPS - {"opensbi_smoke"}
 
 MATRIX_TEST_APPS = frozenset({"vec_matrix_test", "vec_tile_lsu_test"})
 
@@ -861,11 +854,15 @@ def vector_app_make_vars(
 
     # The BF16 test has a fixed VLEN 256 image.
     effective_vlen, effective_advertise = resolved or (256, None)
+    # The other programs without a width setting keep their own default, or
+    # the one in EXTRA_CFLAGS.
     managed = (
-        frozenset({"VEC_VLEN", "VEC_ADVERTISE"})
-        if effective_advertise is not None
-        else frozenset({"VEC_VLEN"})
+        frozenset({"VEC_VLEN"})
+        if resolved is not None or app_name == "vec_bf16_test"
+        else frozenset()
     )
+    if effective_advertise is not None:
+        managed = managed.union({"VEC_ADVERTISE"})
     if app_name in MATRIX_APPS:
         managed = managed.union(MATRIX_SWITCHES)
     inherited = environment.get("EXTRA_CFLAGS", "")
