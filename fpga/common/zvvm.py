@@ -51,7 +51,8 @@ BF16_FORMS = frozenset({"vfwmmacc.vv"})
 VILL = 1 << 63
 
 
-# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_*.
+# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_*. The
+# simulation runner and the board loader both pass the switches to these.
 ZVVM_STATE_APPS = frozenset(
     {
         "vec_vsetvl_test",
