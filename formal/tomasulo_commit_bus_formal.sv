@@ -137,6 +137,7 @@ module tomasulo_commit_bus_formal #(
       .i_rob_checkpoint_valid(1'b0),
       .i_rob_entry_epoch('0),
       .i_translation_active(1'b0),
+      .i_queue_translation_active('0),
       .i_csr_translation_flush_req(1'b0),
       .i_vmem_quiet(1'b1),
       .i_priv(riscv_pkg::PrivM),

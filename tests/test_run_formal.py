@@ -13815,6 +13815,21 @@ CSR_VECTOR_PRESAT_TASK = ("csr_file", "vector_presat_bmc")
 CSR_VECTOR_PRESAT_DEPTH = 20
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
+    **{
+        target: frozenset({"free_undefined.ys", "queue_translation.ys"})
+        for target in (
+            "rs_mem_cooldown",
+            "sq_early_sq_copy",
+            "tomasulo_memory_boundary",
+            "tomasulo_translation",
+            "tomasulo_wbuf",
+            "tomasulo_wbuf_fill",
+            "tomasulo_wrapper",
+            "tomasulo_write_route",
+            "w3_fence",
+            "w3_fence_min_frame",
+        )
+    },
     "store_walk_clients": frozenset(
         {"free_undefined.ys", "vec_unit_store_walk_bindings.ys"}
     ),
@@ -16222,6 +16237,17 @@ def test_scan_witness_geometry() -> None:
     assert reach.commands(directory) == expected
 
 
+def _queue_translation_connection() -> list[str]:
+    """Use the same free translation mode on every queue input."""
+    return [
+        "connect",
+        "-nomap",
+        "-set",
+        "i_queue_translation_active",
+        ",".join(["i_translation_active"] * 6),
+    ]
+
+
 def test_tomasulo_memory_boundary_fence_bounds() -> None:
     """Exclude every earlier frame under the same buffer ties as the witness."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -16234,8 +16260,13 @@ def test_tomasulo_memory_boundary_fence_bounds() -> None:
     assert ties and ties == [
         cmd for cmd in prefix.commands(directory) if cmd[0] == "connect"
     ]
+    # Every model receives the same copies of the unconstrained CSR mode.
+    # Only the fence tasks may add the buffer-specific restrictions above.
+    queue_mode = _queue_translation_connection()
+    assert ties[0] == queue_mode and len(ties) > 1
     for task in ("bmc", "bmc_integrated"):
-        assert all(cmd[0] != "connect" for cmd in source.task(task).commands(directory))
+        commands = source.task(task).commands(directory)
+        assert [cmd for cmd in commands if cmd[0] == "connect"] == [queue_mode]
 
 
 def test_recovery_diagnostic_pairs() -> None:
@@ -16258,6 +16289,9 @@ def test_recovery_diagnostic_pairs() -> None:
         assert safety.files == witness.files
         expected = witness.commands(directory)
         if name == "w3_fence":
+            assert [cmd for cmd in expected if cmd[0] == "connect"] == [
+                _queue_translation_connection()
+            ]
             # AIG lowering must follow the identical elaboration and memory mapping.
             expected[-2:-2] = [["techmap"], ["opt", "-fast", "-keepdc"]]
         assert safety.commands(directory) == expected, name
@@ -18738,7 +18772,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
         ),
-        registers=116,
+        registers=117,
         clock="i_clk",
         gold_only_free=236,
         gate_only_free=236,
@@ -18758,7 +18792,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
-        registers=134,
+        registers=135,
         clock="i_clk",
         gold_only_free=236,
         gate_only_free=236,
@@ -25180,7 +25214,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "f3a58a7f45b14ade8549f0f26b238e79bab604e5dd174e793b0fa47790aff5fe",
-            "rs_payload_twin_formal.sv": "e12c0eef096672a117d9d4ad4163299bda9d6be447d8b7d38147c8efff0bf737",
+            "rs_payload_twin_formal.sv": "f5ee755b2f957b48ddcd48993998822d58838ea2ddbb2d0f345044c2f3af3829",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (

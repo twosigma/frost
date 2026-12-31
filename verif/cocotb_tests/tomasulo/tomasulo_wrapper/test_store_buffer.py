@@ -448,7 +448,7 @@ class OrderedMemory:
         initialize_rvy_inputs(self.dut)
         await self.tb.reset_dut()
         self.dut.i_walk_req_ready.value = 1
-        self.dut.i_translation_active.value = int(self.pages is not None)
+        self.tb.set_translation_active(self.pages is not None)
         self.tb.set_fu_ready(RS_MEM, True)
 
     async def _serve(self) -> None:

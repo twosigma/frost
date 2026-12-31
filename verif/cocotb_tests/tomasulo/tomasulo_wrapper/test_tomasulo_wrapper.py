@@ -8307,7 +8307,7 @@ async def _exercise_translated_store_kill_capture(
 ) -> None:
     """Kill a translated store in DMMU S2 and check payload-only capture."""
     dut = dut_if.dut
-    dut.i_translation_active.value = 1
+    dut_if.set_translation_active(True)
 
     flush_tag = 0
     if not full_flush:
@@ -10956,7 +10956,7 @@ if RVY:
             (False, False),
         ):
             await bus.reset_dut()
-            dut.i_translation_active.value = 1
+            bus.set_translation_active(True)
             dut.i_trap_misaligned_accesses.value = 1
             bus.set_commit_hold(True)
             bus.set_fu_ready(RS_MEM, True)
@@ -11023,7 +11023,7 @@ if RVY:
             await bus.reset_dut()
             bus.set_commit_hold(True)
             bus.set_fu_ready(RS_MEM, True)
-            dut.i_translation_active.value = 1
+            bus.set_translation_active(True)
             dut.i_mmu_yrge.value = int(field == 15)
             dut.i_mmu_syrg.value = 0
             dut.i_walk_req_ready.value = 1

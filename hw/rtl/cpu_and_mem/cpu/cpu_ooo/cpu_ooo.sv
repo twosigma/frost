@@ -1064,6 +1064,7 @@ module cpu_ooo #(
   // Registered translation state from csr_file, and the data MMU's walker
   // port between the wrapper and the ptw below.
   logic csr_translation_active, csr_mmu_sum, csr_mmu_mxr, csr_mmu_eff_priv_u;
+  logic [5:0] csr_queue_translation_active;
   // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered with them.
   logic csr_mmu_yrge, csr_mmu_uyrg, csr_mmu_syrg;
   riscv_pkg::pm_mode_t csr_mmu_pm_mode;
@@ -3543,6 +3544,7 @@ module cpu_ooo #(
       .i_fence_i_sync_done(i_fence_i_sync_done),
       .o_fence_i_sync_req(o_fence_i_sync_req),
       .i_translation_active(csr_translation_active),
+      .i_queue_translation_active(csr_queue_translation_active),
       .i_mmu_sum(csr_mmu_sum),
       .i_mmu_mxr(csr_mmu_mxr),
       .i_mmu_eff_priv_u(csr_mmu_eff_priv_u),
@@ -6087,6 +6089,16 @@ module cpu_ooo #(
     assign rvy_link_hi = '0;
   end
 
+`ifndef SYNTHESIS
+  // Compare through writes, traps and returns, including the full-flush cycle.
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self) begin
+      p_queue_translation_matches :
+      assert (csr_queue_translation_active == {6{csr_translation_active}});
+    end
+  end
+`endif
+
   csr_file #(
       .XLEN(XLEN),
       .COMMIT_EXCLUDES_CONTROL_TAKE(1'b1),
@@ -6217,6 +6229,7 @@ module cpu_ooo #(
       .o_mmu_asid(csr_mmu_asid),
       .o_fetch_asid(csr_fetch_asid),
       .o_translation_active(csr_translation_active),
+      .o_queue_translation_active(csr_queue_translation_active),
       .o_mmu_sum(csr_mmu_sum),
       .o_mmu_mxr(csr_mmu_mxr),
       .o_mmu_eff_priv_u(csr_mmu_eff_priv_u),

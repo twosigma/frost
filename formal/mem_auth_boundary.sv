@@ -98,6 +98,7 @@ module mem_auth_boundary #(
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
       .i_translation_active(i_translation_active),
+      .i_queue_translation_active({6{i_translation_active}}),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
       .i_flush_all(i_flush_all),
       .i_flush_en(i_flush_en),

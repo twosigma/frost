@@ -412,6 +412,8 @@ module tomasulo_coherent_cut_test_harness #(
   // The single-pulse profiling events for the HPM counters (wrapper .*); the
   // harness leaves them unread.
   logic [63:0] o_perf_event_pulse_q;
+  // The CSR file supplies identical data-mode bits to all queue readers.
+  wire [5:0] i_queue_translation_active = {6{i_translation_active}};
   // The station copies of the repair requests and the recovery hold
   // (wrapper .*) equal the generic inputs, as dispatch drives them.
   logic [riscv_pkg::RepairCopies-1:0][5:0] i_station_bypass_valid;

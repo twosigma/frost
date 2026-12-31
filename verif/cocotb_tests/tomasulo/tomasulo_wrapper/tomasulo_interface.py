@@ -275,8 +275,8 @@ class TomasuloInterface:
         cut_harness = (
             getattr(dut, "_name", None) == "tomasulo_coherent_cut_test_harness"
         )
-        # The coherent-cut harness derives station copies from the generic inputs.
-        self._drive_station_copy_ports = not cut_harness
+        # The harness derives station and translation copies from the generic inputs.
+        self._drive_copy_ports = not cut_harness
         # It also ties off the CMO, vector-invalidate and mstatus.VS inputs.
         self._drive_cmo_vector_ports = not cut_harness
         self.external_reads = True
@@ -302,6 +302,12 @@ class TomasuloInterface:
     def clock(self) -> Any:
         """Return clock signal."""
         return self.dut.i_clk
+
+    def set_translation_active(self, active: bool) -> None:
+        """Drive the CSR data mode and its queue copies on the same edge."""
+        self.dut.i_translation_active.value = int(active)
+        if self._drive_copy_ports:
+            self.dut.i_queue_translation_active.value = 0b111111 if active else 0
 
     async def reset_dut(self, cycles: int = 5) -> None:
         """Reset the DUT and init all inputs."""
@@ -715,7 +721,7 @@ class TomasuloInterface:
             self.dut.i_mstatus_vs_off.value = 1  # mstatus.VS Off
         # Data translation off: the data MMU stays on its combinational bypass
         # paths, and the CSR translation-invalidate pulse stays low.
-        self.dut.i_translation_active.value = 0
+        self.set_translation_active(False)
         self.dut.i_mmu_sum.value = 0
         self.dut.i_mmu_mxr.value = 0
         self.dut.i_mmu_eff_priv_u.value = 0
@@ -747,7 +753,7 @@ class TomasuloInterface:
         self.dut.i_flush_all.value = 0
         self.dut.i_flush_after_head_commit.value = 0
         self.dut.i_backend_recovery_hold.value = 0
-        if self._drive_station_copy_ports:
+        if self._drive_copy_ports:
             self.dut.i_station_backend_recovery_hold.value = 0
         self.dut.i_early_recovery_flush.value = 0
         self.dut.i_early_recovery_en.value = 0
@@ -1177,7 +1183,7 @@ class TomasuloInterface:
         i_bypass_valid_N/tag_N. The wrapper checks equality after reset, so
         direct wrapper tests mirror each generic write into all copies.
         """
-        if not self._drive_station_copy_ports:
+        if not self._drive_copy_ports:
             return
         tag_width = len(self.dut.i_bypass_tag_1)
         copies = len(self.dut.i_station_bypass_valid) // 6

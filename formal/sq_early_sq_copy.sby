@@ -36,6 +36,7 @@ prove_integrated: delete -output tomasulo_wrapper/o_*
 prove_integrated: hierarchy -top tomasulo_wrapper
 ~prove_integrated: hierarchy -top sq_early_addr_pipeline
 script free_undefined.ys
+prove_integrated: script queue_translation.ys
 flatten
 prove_integrated: setundef -undriven -anyseq
 opt
@@ -54,3 +55,4 @@ select -assert-none t:$check r:FLAVOR=assume %i
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
 free_undefined.ys
+queue_translation.ys

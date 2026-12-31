@@ -399,6 +399,8 @@ module csr_file #(
     // status, privilege) is followed by a full flush whose refetch outlasts
     // the delay, so memory operations cannot mix old and new state.
     output logic o_translation_active,  // satp Sv39 && effective data priv < M
+    // Data-mode copies for the address and payload muxes in tomasulo_wrapper.
+    output logic [5:0] o_queue_translation_active,
     output logic o_mmu_sum,
     output logic o_mmu_mxr,
     output logic o_mmu_eff_priv_u,  // effective data privilege == U
@@ -2642,6 +2644,9 @@ module csr_file #(
   assign eff_data_priv = mstatus_mprv ? mstatus_mpp : priv_q;
 
   logic translation_active_q, mmu_sum_q, mmu_mxr_q, mmu_eff_priv_u_q;
+  logic data_translation_active;
+  assign data_translation_active = satp_mode_sv39 && (eff_data_priv != riscv_pkg::PrivM);
+  (* dont_touch = "true" *) logic [5:0] queue_translation_active_q;
   riscv_pkg::pm_mode_t mmu_pm_mode_q;
   // RVY: Capability Pointer Mode ignores PMM. The mode registered here meets
   // the pointer mode's own register (rvy_pcc), so the two change together.
@@ -2655,13 +2660,15 @@ module csr_file #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       translation_active_q <= 1'b0;
+      queue_translation_active_q <= '0;
       mmu_sum_q <= 1'b0;
       mmu_mxr_q <= 1'b0;
       mmu_eff_priv_u_q <= 1'b0;
       mmu_pm_mode_q <= riscv_pkg::EnvcfgPmmOff;
       mmu_asid_q <= '0;
     end else begin
-      translation_active_q <= satp_mode_sv39 && (eff_data_priv != riscv_pkg::PrivM);
+      translation_active_q <= data_translation_active;
+      queue_translation_active_q <= {6{data_translation_active}};
       mmu_sum_q <= mstatus_sum;
       mmu_mxr_q <= mstatus_mxr;
       mmu_eff_priv_u_q <= (eff_data_priv == riscv_pkg::PrivU);
@@ -2676,6 +2683,7 @@ module csr_file #(
     end
   end
   assign o_translation_active = translation_active_q;
+  assign o_queue_translation_active = queue_translation_active_q;
   assign o_mmu_sum = mmu_sum_q;
   assign o_mmu_mxr = mmu_mxr_q;
   assign o_mmu_eff_priv_u = mmu_eff_priv_u_q;

@@ -193,6 +193,8 @@ unrelated results free. The model assumes the reset sequence, legal
 serializing classes, a live partial cut or recovery after a mispredicted
 head, and router acknowledgement, credit and error rules. Translation,
 flushes, interrupts and external completions have no witness-only ties.
+Both checks and the first-frame search use one unconstrained translation
+mode for the MMU and all six queue inputs, as the CSR file does.
 
 A reset-sampled tag watches an accepted fence in either allocation slot
 behind a nonempty buffer. A partial cut preserves the cut itself and older
