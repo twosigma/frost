@@ -19,10 +19,11 @@
 // port-1 window of half the entries, four issue-tag banks, two exported lane
 // copies, and the two ALU shims that compute its forwarded results. STATION 1
 // is the memory station and STATION 2 the multiply station; each reads the
-// integer station's lanes and their words from free inputs. Every other
-// station input, including early-wakeup admission, is free. The standalone
-// assumptions and RS_B2B_WAKEUP_PROOF environment constrain these inputs.
-// That block in reservation_station.sv holds the checks.
+// integer station's lanes and their words from free inputs. The guard
+// is free. The registered variants mask lane validity with that guard.
+// The standalone assumptions and RS_B2B_WAKEUP_PROOF environment apply.
+// The station holds the capture checks. The registered MEM and MUL tasks
+// also check the row matches through four observation ports after flattening.
 module rs_b2b_wakeup_formal #(
     parameter int unsigned DEPTH = 8,
     parameter int unsigned STATION = 0,
@@ -58,6 +59,10 @@ module rs_b2b_wakeup_formal #(
     input logic i_flush_en,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
+    input logic [DEPTH-1:0] match1_0,
+    input logic [DEPTH-1:0] match1_1,
+    input logic [DEPTH-1:0] match2_0,
+    input logic [DEPTH-1:0] match2_1,
     input logic i_flush_all
 );
   localparam int unsigned Banks = 4;
@@ -230,6 +235,7 @@ module rs_b2b_wakeup_formal #(
         .DIVIDE_ISSUE_GATE(!Mem),
         .B2B_WAKEUP(1'b1),
         .B2B_EXTERNAL_LANES(1'b1),
+        .B2B_REGISTER_ADMISSION(REGISTER_ADMISSION),
         .FORMAL_STANDALONE_ENV(1'b1)
     ) u_rs (
         .i_clk(i_clk),
@@ -275,6 +281,9 @@ module rs_b2b_wakeup_formal #(
         .i_b2b_value(i_word_0),
         .i_b2b_value_2(i_word_1),
         .i_b2b_lane_valid(i_lane_valid),
+        // rs_b2b_admission16 checks this equality on the producer.
+        // The exported bits already include the current guard.
+        .i_b2b_lane_admitted(i_lane_valid & {2{i_b2b_allow}}),
         .i_b2b_lane_tag(i_lane_tag),
         .o_b2b_lane_valid(),
         .o_b2b_lane_admitted(),
@@ -316,5 +325,19 @@ module rs_b2b_wakeup_formal #(
         .o_head_query_rs_ready(),
         .o_perf_two_ready_one_issued()
     );
+
+    if (REGISTER_ADMISSION) begin : gen_admitted
+      // Check the actual row matches, including rows that lose selection.
+      // Word capture alone would miss a consumer woken by a blocked lane.
+      always @(posedge i_clk) begin
+        if (i_rst_n) begin
+          p_b2b_ext_admitted_0 :
+          assert (!(|(match1_0 | match2_0)) || (i_lane_valid[0] && i_b2b_allow));
+          p_b2b_ext_admitted_1 :
+          assert (!(|(match1_1 | match2_1)) || (i_lane_valid[1] && i_b2b_allow));
+          c_b2b_ext_blocked : cover ((|i_lane_valid) && !i_b2b_allow);
+        end
+      end
+    end
   end
 endmodule

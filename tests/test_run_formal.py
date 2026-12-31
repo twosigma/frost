@@ -5389,7 +5389,8 @@ FORMAL_TARGETS = [
         "rs_b2b_wakeup.sby",
         "Back-to-back wakeup: INT_RS with both ALU shims (lane copies, one wakeup per woken source, "
         "the forwarded word taken by every consumer and by the unit), and MEM_RS and MUL_RS "
-        "on INT_RS's lanes (one wakeup per woken source, the captured word)",
+        "on INT_RS's lanes (one wakeup per woken source, the captured word). "
+        "Local registered variants check lane admission on every row.",
         tasks=(
             "bmc",
             "cover",
@@ -5399,6 +5400,12 @@ FORMAL_TARGETS = [
             "mem_cover",
             "mul_bmc",
             "mul_cover",
+        ),
+        local_tasks=(
+            "mem_registered_bmc",
+            "mem_registered_cover",
+            "mul_registered_bmc",
+            "mul_registered_cover",
         ),
     ),
     FormalTarget(
@@ -11739,6 +11746,10 @@ SBY_TASKS = [
         "mul_cover",
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
+    ("mem_registered_bmc", "MEM station wakeup and capture with registered admission"),
+    ("mem_registered_cover", "MEM station blocked and admitted producer lanes"),
+    ("mul_registered_bmc", "MUL station wakeup and capture with registered admission"),
+    ("mul_registered_cover", "MUL station blocked and admitted producer lanes"),
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     (
         "wbuf_bmc",
