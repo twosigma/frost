@@ -16,11 +16,7 @@
 
 module coherent_rs_payload_formal #(
     parameter int unsigned ADDR_WIDTH = 4,
-`ifdef FROST_RVY
     parameter int unsigned DATA_WIDTH = riscv_pkg::ValW,
-`else
-    parameter int unsigned DATA_WIDTH = 7,
-`endif
     localparam int unsigned DEPTH = 1 << ADDR_WIDTH
 ) (
     input logic i_clk,

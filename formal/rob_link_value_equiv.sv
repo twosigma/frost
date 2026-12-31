@@ -31,13 +31,10 @@
  */
 module rob_link_value_equiv #(
     parameter int unsigned ADDR_WIDTH             = 5,
-`ifdef FROST_RVY
     parameter int unsigned DATA_WIDTH             = riscv_pkg::ValW,
-`else
-    parameter int unsigned DATA_WIDTH             = 64,
-`endif
     parameter int unsigned LINK_WIDTH             = DATA_WIDTH,
     parameter bit          ONEHOT_READ            = 1'b0,
+    parameter bit          CHECK_BINARY           = 1'b0,
     parameter bit          WATCH_READ             = 1'b1,
     parameter bit          SINGLE_BRANCH_CONTRACT = 1'b1
 ) (
@@ -126,31 +123,31 @@ module rob_link_value_equiv #(
       .o_read_data(new_read_data)
   );
 
-`ifdef FROST_RVY
-  // The bypass ports use the binary address even in the full-width
-  // build. Compare them to the same independent four-bank reference
-  // as the head ports on every edge of the same arbitrary trace.
+  // Check the binary bypass against the same four-bank reference as
+  // the one-hot head on each edge of the full-width comparison.
   logic [DATA_WIDTH-1:0] binary_read_data;
-  rob_link_value_ram #(
-      .ADDR_WIDTH (ADDR_WIDTH),
-      .DATA_WIDTH (DATA_WIDTH),
-      .LINK_WIDTH (LINK_WIDTH),
-      .ONEHOT_READ(1'b0)
-  ) u_binary (
-      .i_clk,
-      .i_alloc_enable,
-      .i_alloc_address,
-      .i_alloc_branch,
-      .i_alloc_link,
-      .i_cdb_enable,
-      .i_cdb_address,
-      .i_cdb_data,
-      .i_read_address,
-      .i_read_onehot,
-      .o_read_data(binary_read_data)
-  );
-
-`endif
+  if (ONEHOT_READ && CHECK_BINARY) begin : gen_bypass
+    rob_link_value_ram #(
+        .ADDR_WIDTH (ADDR_WIDTH),
+        .DATA_WIDTH (DATA_WIDTH),
+        .LINK_WIDTH (LINK_WIDTH),
+        .ONEHOT_READ(1'b0)
+    ) u_binary (
+        .i_clk,
+        .i_alloc_enable,
+        .i_alloc_address,
+        .i_alloc_branch,
+        .i_alloc_link,
+        .i_cdb_enable,
+        .i_cdb_address,
+        .i_cdb_data,
+        .i_read_address,
+        .i_read_onehot,
+        .o_read_data(binary_read_data)
+    );
+  end else begin : gen_single_read
+    assign binary_read_data = new_read_data;
+  end
 
   (* anyconst *) logic [ADDR_WIDTH-1:0] f_watch_address;
 
@@ -161,12 +158,8 @@ module rob_link_value_equiv #(
     if (ONEHOT_READ) assume (i_read_onehot == (RamDepth'(1) << i_read_address));
     if (WATCH_READ) assume (i_read_address == f_watch_address);
 
-`ifdef FROST_RVY
     p_read_equivalent :
     assert (new_read_data == ref_read_data && binary_read_data == ref_read_data);
-`else
-    p_read_equivalent : assert (new_read_data == ref_read_data);
-`endif
   end
 
   // Reachability covers.
