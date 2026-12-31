@@ -32,7 +32,7 @@ Two settings make the run fit simulation and both are set here:
   the packer's default, 0x8100_0000, is U-Boot's pre-console
   buffer, which U-Boot overwrites before dram_init reads the tree.
 
-A capability design (--purecap or --hybrid) keeps the capability tags of DDR
+The default Zyhybrid and explicit purecap-only designs keep the tags of DDR
 in a table at the top of the DDR aperture, far above the dense model's
 default 64 MiB. These runs build the sparse DDR model (FROST_WIDE_DDR_TEST)
 with the VCU118's 2 GiB aperture (FROST_DDR_CAPACITY_LOG2_BYTES=31), and
@@ -41,9 +41,10 @@ with the VCU118's 2 GiB aperture (FROST_DDR_CAPACITY_LOG2_BYTES=31), and
 --purecap replaces the packer's integer stub by purecap_ddr_boot_shim.S
 (assembled with the RVY LLVM) and builds the design with FROST_RVY=1. Without
 --hybrid the tree is packed again with the extensions of the purecap build.
---hybrid keeps the integer stub and images and builds the Zyhybrid design
-(FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in Integer Pointer
-Mode; the run prints the SHA-256 of both images. --purecap --hybrid boots the
+With no options or --hybrid, the integer stub and images use the Zyhybrid
+design, which leaves reset in Integer Pointer Mode. Set FROST_RVY=0 to run
+integer images without RVY. The run prints the SHA-256 of both images.
+--purecap --hybrid boots the
 purecap images of FROST_PURECAP_HYBRID=1 on the Zyhybrid design: the stub is the
 integer one, and OpenSBI switches to Capability Pointer Mode itself. --app
 preloads one more image in the slot after the tree (the packer's initramfs
@@ -78,6 +79,12 @@ from pathlib import Path
 from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tests"))
+try:
+    from sim_rvy import HYBRID_DEFINES, resolve_rvy_args, rvy_enabled
+finally:
+    sys.path.pop(0)
+
 PACKER = ROOT / "linux/buildroot-external/board/frost/frost_boot_image.py"
 NATIVE = ROOT / "hw" / "sim" / "native"
 PURECAP_SHIM = NATIVE / "purecap_ddr_boot_shim.S"
@@ -114,9 +121,12 @@ def design_defines(purecap: bool, hybrid: bool) -> str:
     """Return the Verilator arguments of the design the run boots."""
     design = f"-GCLK_FREQ_HZ={SIM_CLK_HZ}"
     if hybrid:
-        design += f" +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1 {RVY_DDR}"
+        design = " ".join((design, *HYBRID_DEFINES))
     elif purecap:
-        design += f" +define+FROST_RVY=1 {RVY_DDR}"
+        design += " +define+FROST_RVY=1"
+    design = resolve_rvy_args(design, os.environ)
+    if rvy_enabled(design):
+        design += f" {RVY_DDR}"
     return design
 
 
@@ -309,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--hybrid",
         action="store_true",
-        help="Zyhybrid design, integer stub; with --purecap, the purecap images "
+        help="Zyhybrid design by default (FROST_RVY=0 disables RVY). "
+        "With --purecap, use an integer stub and the purecap images "
         "built with FROST_PURECAP_HYBRID=1",
     )
     parser.add_argument("--llvm", help="RVY LLVM install prefix (with --purecap)")
@@ -322,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         type=lambda text: int(text, 0),
         default=0x400_0000,
         help="DDR model size and the tree's memory size (default 64 MiB); below "
-        "the tag table with --purecap or --hybrid",
+        "the tag table whenever RVY is enabled",
     )
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
@@ -332,7 +343,11 @@ def main(argv: list[str] | None = None) -> int:
         "--cross", default="riscv64-linux-", help="integer stub toolchain"
     )
     args = parser.parse_args(argv)
-    if args.purecap or args.hybrid:
+    try:
+        design = design_defines(args.purecap, args.hybrid)
+    except ValueError as error:
+        parser.error(str(error))
+    if rvy_enabled(design):
         limit = load_packer().RVY_MEM_LIMITS["vcu118"]
         if args.ddr_bytes > limit:
             parser.error(
@@ -384,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         "--model",
         "FROST U-Boot boot lane" + (" (purecap)" if args.purecap else ""),
     ]
-    if args.purecap and args.hybrid:
+    if args.hybrid or (not args.purecap and rvy_enabled(design)):
         pack.append("--rvy-hybrid")
     if app is not None:
         pack += ["--initrd", str(app)]
@@ -404,7 +419,6 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
-    design = design_defines(args.purecap, args.hybrid)
     sim_build = out / "sim_build"
     run(
         [

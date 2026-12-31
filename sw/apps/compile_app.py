@@ -64,9 +64,9 @@ APP_TIMEOUTS_SECONDS: dict[str, tuple[int, int]] = {
 RVY_LLVM_VARIABLE = "FROST_RVY_LLVM"
 
 
-def rvy_llvm_prefix(repository_root: Path) -> str | None:
+def rvy_llvm_prefix() -> str | None:
     """Return the RVY LLVM install prefix, or None when there is no compiler."""
-    candidate = os.environ.get(RVY_LLVM_VARIABLE, "")
+    candidate = os.environ.get(RVY_LLVM_VARIABLE, "/opt/rvy-llvm")
     if candidate and os.access(Path(candidate) / "bin" / "clang", os.X_OK):
         return candidate
     return None
@@ -121,16 +121,15 @@ def compile_app(
         clean_first: Run ``make clean`` first. Cocotb and the CLI enable this.
             Direct incremental builds rely instead on the build-config stamp
             that common.mk keeps.
-        simulation_memory: Explicit simulator overrides, including the PMA
-            width when using full-width sparse DDR.
+        simulation_memory: Resolved RVY and tag settings, memory overrides
+            and the PMA width when using full-width sparse DDR.
         opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
         matrix_switches: Resolved hardware options for the image and device tree.
         native: Take vector parameters and matrix switches from the native model.
         purecap: Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)
             instead of the default integer build.
-        hybrid: With ``purecap``, build for the Zyhybrid design
-            (FROST_PURECAP_HYBRID=1): the start-up code enters capability
-            pointer mode first.
+        hybrid: Select the Zyhybrid design for a caller without a resolved
+            simulation profile. Purecap startup enters Capability Pointer Mode.
 
     Returns:
         Whether compilation succeeded.
@@ -176,9 +175,32 @@ def compile_app(
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(apps_dir.parents[1])
 
-    # FROST_PURECAP=1 in the environment selects the purecap build as well.
-    if purecap or env.get("FROST_PURECAP") == "1":
-        llvm_prefix = rvy_llvm_prefix(apps_dir.parents[1])
+    # The simulated hardware determines predecode, CSR features and tag
+    # storage for either ABI. Registry settings take priority over the shell.
+    memory = simulation_memory or {}
+    if hybrid:
+        env.update(FROST_RVY="1", FROST_RVY_HYBRID="1")
+    for key in (
+        "FROST_RVY",
+        "FROST_RVY_HYBRID",
+        "FROST_RVY_EXTERNAL_TAGS",
+        "DDR_MODEL_BYTES",
+        "SIM_MEM_SIZE_BYTES",
+        "ENABLE_CACHED_TIER",
+    ):
+        if key in memory:
+            env[key] = str(memory[key])
+    rvy_hybrid = env.get("FROST_RVY") == "1" and env.get("FROST_RVY_HYBRID") == "1"
+
+    # Directed programs select the compiler in their own Makefiles. Its
+    # presence alone leaves ordinary programs on the integer ABI.
+    llvm_prefix = rvy_llvm_prefix()
+    if llvm_prefix:
+        env[RVY_LLVM_VARIABLE] = llvm_prefix
+    if purecap or env.get("FROST_PURECAP") == "1" or app_name == "cap_test":
+        if env.get("FROST_RVY") == "0":
+            print(f"Error: {app_name} needs RVY for the purecap ABI", file=sys.stderr)
+            return False
         if llvm_prefix is None:
             print(
                 f"Error: the purecap build of {app_name} needs the RVY LLVM: set "
@@ -187,12 +209,13 @@ def compile_app(
             )
             return False
         env["FROST_PURECAP"] = "1"
-        env[RVY_LLVM_VARIABLE] = llvm_prefix
         # The image is still converted by GNU objcopy (purecap.mk); use the
         # integer toolchain's.
         env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
-        if hybrid:
+        if rvy_hybrid:
             env["FROST_PURECAP_HYBRID"] = "1"
+        elif "FROST_RVY_HYBRID" in memory:
+            env.pop("FROST_PURECAP_HYBRID", None)
 
     if app_name in APP_SIM_SETTINGS:
         for key, value in APP_SIM_SETTINGS[app_name].items():
@@ -202,10 +225,6 @@ def compile_app(
 
     # The dense DDR model masks addresses by size - 1. Bound common
     # linkers (including heap and stack) to the memory actually present.
-    memory = simulation_memory or {}
-    for key in ("DDR_MODEL_BYTES", "SIM_MEM_SIZE_BYTES", "ENABLE_CACHED_TIER"):
-        if key in memory:
-            env[key] = str(memory[key])
     try:
         model_bytes = int(env.get("DDR_MODEL_BYTES", "67108864"), 0)
         bram_bytes = int(env.get("SIM_MEM_SIZE_BYTES", "262144"), 0)
@@ -213,6 +232,7 @@ def compile_app(
             bits = memory["sparse_capacity_bits"]
             if not 30 <= bits <= 37:
                 raise ValueError("sparse DDR capacity must use 30..37 address bits")
+            env["FROST_DDR_CAPACITY_LOG2_BYTES"] = str(bits)
             model_bytes = 1 << bits
         elif (
             model_bytes <= 0
@@ -253,15 +273,11 @@ def compile_app(
             if opensbi_vector:
                 env["FROST_LINUX_VECTOR"] = "1"
                 env["FROST_LINUX_VLEN"] = "256"  # Fixed by the X3 device tree.
-        # The tree names the design that is simulated, never one exported for
-        # load_software.py, and a hybrid design's memory ends below its
-        # capability tag table.
-        rvy_hybrid = hybrid or (
-            env.get("FROST_RVY") == "1" and env.get("FROST_RVY_HYBRID") == "1"
-        )
+        # The ISA follows the hardware. Only internal tags reserve DDR.
         env.pop("FROST_LINUX_RVY_HYBRID", None)
         if rvy_hybrid:
             env["FROST_LINUX_RVY_HYBRID"] = "1"
+        if rvy_hybrid and env.get("FROST_RVY_EXTERNAL_TAGS") != "1":
             sys.path.insert(0, str(apps_dir.parent / "common"))
             try:
                 ddr_layout = import_module("ddr_layout")
@@ -406,11 +422,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # Native stage-app exports the same arguments it passes to Verilator.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+    try:
+        from sim_rvy import simulation_rvy_settings
+
+        memory = simulation_rvy_settings(
+            os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""), os.environ
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    finally:
+        sys.path.pop(0)
+
     success = compile_app(
         args.app_name,
         verbose=args.verbose,
         mem_config=args.mem_config,
         clean_first=True,
+        simulation_memory=memory,
         native=args.native,
         purecap=args.purecap,
     )

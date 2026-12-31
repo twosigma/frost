@@ -54,6 +54,7 @@ AS      := $(FROST_RVY_LLVM)/bin/clang --target=riscv64-unknown-elf -c -x assemb
            -mno-relax -Wa,--defsym,FROST_PURECAP=1
 FROST_PURECAP_HYBRID ?= 0
 ifeq ($(FROST_PURECAP_HYBRID),1)
+ARCH    := $(ARCH)_zyhybrid
 AS      += -Wa,--defsym,FROST_PURECAP_HYBRID=1
 else ifneq ($(FROST_PURECAP_HYBRID),0)
 $(error FROST_PURECAP_HYBRID must be 0 or 1)

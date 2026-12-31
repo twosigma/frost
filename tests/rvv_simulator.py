@@ -188,9 +188,13 @@ class VectorSimulator:
         )
         args = self.env.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
         if backend == "native":
-            if any(not arg.startswith("-G") for arg in args):
+            from sim_rvy import HYBRID_DEFINES
+
+            switches = {arg for arg in args if not arg.startswith("-G")}
+            if switches and switches != set(HYBRID_DEFINES):
                 raise ValueError(
-                    "native vector builds accept only -G parameter overrides"
+                    "native vector builds accept only -G parameter overrides "
+                    "and the hybrid RVY pair"
                 )
             if self.env.get("FROST_RANDOM_START") == "1" or self.env.get(
                 "FROST_CPU_PERIOD_PS"

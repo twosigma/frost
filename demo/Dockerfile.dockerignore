@@ -11,6 +11,7 @@
 !hw/sim/sim_assertions.cpp
 !hw/sim/fix_verilator_mtask_ids.py
 !hw/sim/rvy_options.mk
+!tests/sim_rvy.py
 !hw/sim/native/
 !hw/sim/native/**
 hw/sim/native/sim_build/

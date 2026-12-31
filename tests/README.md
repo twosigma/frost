@@ -2154,11 +2154,12 @@ the `addi` instructions that replace them each retire once, even with a
 delayed instruction fill and a slice write overlapping the rewrite. It also
 runs an indirect jump from the program buffer until ITTAGE hits on it, and
 checks that no ITTAGE or backing-BTB hit reaches PD in Debug Mode.
-`debug_rvy_test` is for an RVY build (`FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1`).
-It halts the hart and, by abstract commands over JTAG, reads and writes an
+`./scripts/frost.py cocotb debug_rvy_test` selects the purecap build of
+Hello World so its startup code sets the program counter capability permissions.
+The bench halts the hart and uses abstract commands over JTAG to read and write an
 integer register as a capability (128 bits, and 128 bits with the capability
 tag), `dpc`, `dscratch0`, `drootc` and `mscratch`, checking address, metadata
-and tag. Without RVY it has nothing to check.
+and tag. This bench requires RVY.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -3062,12 +3063,14 @@ The test checks the bytes received by the ROM and the first firmware
 retirement in either slot. It checks the address, data and byte enables of
 each FSBL probe and restore before checking the three clear ranges.
 The marker occupies the last DDR block, outside both probe passes and
-the cleared regions. The stand-ins check the images with CPU loads, write
-back a marker and a changed entry word, request SYSRESET, and check
-the reload. If the core retries a U-Boot load after a cache flush, the
-monitor checks that it retires at the same PC without a machine trap
-save. Bad OpenSBI bounds must halt before copying. A bad CRC must halt
-after the copy, fence and readback, before the DTB or U-Boot copy.
+the cleared regions. The `vcu118_boot_chain` entry selects external tags
+so that the marker at `0xffffffc0` stays accessible. The stand-ins check
+the images with CPU loads, write back a marker and a changed entry word,
+request SYSRESET, and check the reload. If the core retries a U-Boot load
+after a cache flush, the monitor checks that it retires at the same PC
+without a machine trap save. Bad OpenSBI bounds must halt before copying.
+A bad CRC must halt after the copy, fence and readback, before the DTB
+or U-Boot copy.
 
 The fast test in [test_vcu118_flash.py](test_vcu118_flash.py) compares
 the bench's expectations with SPI control writes from both boot stages,
@@ -3627,7 +3630,9 @@ of DDR timing. To vary cocotb stimulus while keeping DDR fixed, set
 The `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
 corresponding `vec_perf_bench_shapes_v*` entries, along with `vec_util_matrix`,
 pin default initialization and fixed memory settings for comparable
-cycle counts. Their registry settings override the job's randomization.
+cycle counts. These entries and both `bf16_legacy_vec_perf_bench_shapes_v*`
+variants force `FROST_RVY=0` to match the recorded cycle counts, even if the
+shell sets it to `1`. Their registry settings override the job's randomization.
 
 The paired vector and FP shape validators also accept saved UART output
 with `tests/vector_perf.py check-log` and `tests/vector_perf_shapes.py check-log`.
@@ -6646,10 +6651,13 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine. DII disables fast-BTB steering, masks
-backing-BTB hits, ITTAGE hits and cold returns in PD, and omits the cached
-instruction provider. Bimodal and tagged direction predictions can still redirect through
-PD. These comparisons check retirement and recovery. The separate
+provides Sail and the engine. The reference requires the default hybrid
+RVY core. The RVFI platform stores tags alongside DDR data in both the
+injected and real-memory configurations. The entire DDR aperture is addressable.
+DII disables fast-BTB steering, masks backing-BTB hits, ITTAGE hits and cold
+returns in PD, and omits the cached instruction provider. Bimodal and tagged
+direction predictions can still redirect through PD. These comparisons
+check retirement and recovery. The separate
 `rvfi_memory` cocotb entry runs the same timer alias and interrupt program as
 `clint_test` from real DDR in the fixture, with prediction enabled. It
 requires the selected 64-line direct provider, nonzero cached fills and
@@ -7926,6 +7934,21 @@ duplicate record keys across files. No shared index or merge driver is needed.
 ## Environment and output
 
 `scripts/frost.py` forwards `COCOTB_*` and `FROST_*` variables by name.
+Simulations default to RVY with `Zyhybrid`. The core starts in integer pointer
+mode. Ordinary programs use the integer ABI. For example, these commands run
+Hello World with integer pointers, with capability pointers on the same core,
+and with integer pointers on a core without RVY.
+
+```bash
+./scripts/frost.py cocotb hello_world
+FROST_PURECAP=1 ./scripts/frost.py cocotb hello_world
+FROST_RVY=0 ./scripts/frost.py cocotb hello_world
+```
+
+With `FROST_RVY` unset, explicit RVY defines select the hardware unless the
+test fixes its own configuration. Conflicting defines are rejected. Other
+options such as `-GVECTOR=1` work with either setting.
+
 The simulation shortcuts also inherit these host settings when set.
 
 - `cocotb` and `pytest` pass `OPT_FAST`, `OPT_SLOW`, `OPT_GLOBAL` and
@@ -7945,6 +7968,8 @@ settings to the tool directly, as in
 | `COCOTB_RANDOM_SEED` | Cocotb stimulus seed. The CLI's `--random-seed` sets it and supplies a DDR timing seed when `FROST_DDR_MODEL_SEED` is unset. |
 | `FROST_BOUNDARY_NEGATIVE` | Set to the directed case name in the boundary log (for example `mask`) to inject a result mismatch. |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
+| `FROST_RVY` | Simulated hardware. `1` (default) defines both `FROST_RVY=1` and `FROST_RVY_HYBRID=1` for Verilator. `0` omits both defines. |
+| `FROST_PURECAP` | Program ABI. `0` (default) uses integer pointers. `1` builds a capability program using the [RVY compiler](../docs/tooling.md#rvy-compiler) in the image. This requires RVY and `bram`. |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
 | `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. It also seeds the cocotb AXI traffic, response timing, and reordering, and cocotb itself unless `COCOTB_RANDOM_SEED` or `RANDOM_SEED` is set. Cache harnesses keep their compiled timing triple. |
@@ -8820,11 +8845,16 @@ DMA program checks every word in the last usable cache line and verifies
 rejection at the raw DDR end and at an invalid address that aliases a low
 address. The NIC program checks both halves of the RX and TX ring bases,
 verifies rejection of out-of-width writes, and changes RX while checking that
-TX retains its base. On a design with the capability tag table the usable
-memory ends below the table, at the top of DDR
-([ddr_layout.h](../sw/common/ddr_layout.h)).
+TX retains its base.
 
-For 2 GiB starting at `0x80000000`, the exclusive end is `0x100000000`.
+The internal tag table reserves the top 1/128 of DDR
+([ddr_layout.h](../sw/common/ddr_layout.h)). For 2 GiB starting at
+`0x80000000`, usable memory ends at `0xff000000` and raw DDR ends at
+`0x100000000` (both exclusive). Whole-SoC tests above 2 GiB and
+`fetch_prefetch_physical_limit_carry`, which probes the last page of the
+2 GiB aperture, automatically use external tags. With external tags or RVY
+disabled, the full aperture is usable.
+
 Use the exact registry keys to run the 2 GiB cases locally.
 
 ```bash
@@ -10621,11 +10651,14 @@ coverage across every architecture:
 
 - **Tier 0 (default full CI, every push to `main` and `run-ci` PR):** Runs the
   full simulation, coverage, synthesis, formal, and Linux matrices on the
-  single enabled Tier-0 profile (`non-rvy` initially). `FROST_CI_PROFILE` is
-  left unset on Tier-0 jobs so Tier-0 reuse keys and shared simulator model
-  caches remain independent of secondary tiers.
+  single enabled Tier-0 profile, `rvy-hybrid`. Regular simulations use the
+  default hybrid RVY core and integer ABI without extra Verilator flags or
+  environment settings. Tier-0 jobs leave `FROST_CI_PROFILE` unset so reuse
+  keys and shared simulator model caches remain independent of secondary tiers.
 - **Tier 1 (secondary regression, downstream of `plan-configs` in `ci.yml`):**
-  When an enabled Tier-1 profile is present (for example `rvy-hybrid`),
+  The `non-rvy` profile sets `FROST_RVY=0` and stays disabled. The default
+  TestRIG reference requires RVY. To run an individual simulation without RVY,
+  [set `FROST_RVY=0`](#environment-and-output). When a Tier-1 profile is enabled,
   `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
   DDR program matrix (`29` strictly scalar rows when `supports_vector=False`,
   `30` when `supports_vector=True`, plain without coverage), four scalar
@@ -10662,10 +10695,10 @@ coverage across every architecture:
 - **Tier 2 (purecap elaboration + weekly regression):** On every push and
   `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
   (`tests/slang_frontend.py --top <elab_top> --define ...`) and a Verilator
-  compile check for each enabled Tier-2 `rv64y_purecap` profile. In the initial
-  rollout, weekly `test-purecap-weekly` runs strict elaboration, Verilator
-  compile, and 100 generic TestRIG cases; full purecap CHERI toolchain and
-  software/unit suites will be enabled once the purecap toolchain lands.
+  compile check for each enabled Tier-2 `rv64y_purecap` profile. The weekly
+  `test-purecap-weekly` job specifies strict elaboration, Verilator compilation
+  and 100 generic TestRIG cases. The purecap profile is disabled. The
+  [RVY compiler](../docs/tooling.md#rvy-compiler) is available in the common image.
 - **Tier 3 (weekly / manual full sweep):** `.github/workflows/multi-config-weekly.yml`
   (Wednesday 03:41 UTC) invokes the standalone reusable workflow
   `.github/workflows/multi-config-sweep.yml`, which plans via

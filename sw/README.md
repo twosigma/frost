@@ -23,7 +23,14 @@ also compiles its initial BRAM program. To build by hand, run the
 ```
 
 `compile_app.py` always cleans first and builds the simulation variant
-(CoreMark, for example, runs one iteration). `build_all_apps.py` cleans and
+(CoreMark, for example, runs one iteration). The simulation defaults to RVY
+with Zyhybrid and starts in Integer Pointer Mode. Ordinary programs keep the
+integer ABI. Use `--purecap` for a compatible bare-metal BRAM program such as
+`rv64_amo_test`. Its startup switches to Capability Pointer Mode. `cap_test`
+always uses the purecap ABI. To build for a simulation without RVY, run
+`FROST_RVY=0 ./scripts/frost.py run python3 sw/apps/compile_app.py hello_world`.
+
+`build_all_apps.py` cleans and
 builds every app directory with a Makefile except the parameterized
 compliance and torture suites, which have their own
 [test runners](../tests/README.md), and `linux_boot`, whose first build

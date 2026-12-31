@@ -1017,9 +1017,9 @@ def test_rvy_links_end_below_the_tag_table(
 
 @pytest.mark.parametrize("hybrid", ("", "0", "1", "2"))
 def test_purecap_assembly_names_the_hybrid_design(hybrid: str) -> None:
-    """FROST_PURECAP_HYBRID=1 defines the assembler symbol of the same name."""
+    """Enable YMODESWY and its reset path together in a hybrid build."""
     command = ["make", "--no-print-directory"]
-    command += ["--eval", 'print-as: ; @echo "$(AS)"', "print-as"]
+    command += ["--eval", 'print-as: ; @echo "$(AS) $(ARCH)"', "print-as"]
     command += ["FROST_PURECAP=1", "FROST_RVY_LLVM=/none"]
     if hybrid:
         command.append(f"FROST_PURECAP_HYBRID={hybrid}")
@@ -1039,6 +1039,7 @@ def test_purecap_assembly_names_the_hybrid_design(hybrid: str) -> None:
     flags = result.stdout.split()
     assert "-Wa,--defsym,FROST_PURECAP=1" in flags
     assert ("-Wa,--defsym,FROST_PURECAP_HYBRID=1" in flags) == (hybrid == "1")
+    assert flags[-1].endswith("_zyhybrid") == (hybrid == "1")
 
 
 def test_rvy_link_bound_on_the_whole_2g_bank() -> None:
@@ -1176,6 +1177,7 @@ _Static_assert(FROST_DDR_RAW_END == {0x80000000 + (1 << bits):#x}ul, "raw end");
         ("svpbmt_test", "main.c", 31, ("- 0x2000ul", "- 0x200000ul", "- 8ul")),
         ("pm_test", "main.c", 31, (";",)),
         ("vec_ldst", "main.c", 31, (";", "- 3 * 8 - 4")),
+        ("vec_tile_lsu_test", "main.c", 30, ("- (unsigned long) (3u * m_e32 * 4u)",)),
     ],
 )
 def test_memory_end_probes_use_the_data_end(

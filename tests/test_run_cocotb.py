@@ -59,6 +59,7 @@ import suite_guard
 
 from cocotb_report import OptionalCasesSkippedError, check_cocotb_report
 from coverage_report import record_run
+from sim_rvy import resolve_rvy_args, simulation_rvy_settings
 from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
@@ -164,21 +165,11 @@ class CocotbRunConfig:
     hybrid_incompatible_reason: str = ""
 
 
-HYBRID_INCOMPATIBLE_WIDE_DDR = (
-    "DDR capacity above 2 GiB exceeds the internal RVY tag table limit "
-    "(512 KiB..2 GiB). Run without RVY or define FROST_RVY_EXTERNAL_TAGS=1 "
-    "in Verilator and match it in software."
-)
-HYBRID_INCOMPATIBLE_TAG_TABLE_PROBE = (
-    "Probe page sits at the top of 2 GiB DDR inside the internal RVY tag "
-    "table. Run without RVY or define FROST_RVY_EXTERNAL_TAGS=1 in "
-    "Verilator and match it in software."
-)
-HYBRID_INCOMPATIBLE_PURECAP_STARTUP = (
-    "On hybrid hardware debug_rvy_test needs purecap hello_world startup to "
-    "set PCC permissions. Set FROST_PURECAP=1 and point FROST_RVY_LLVM at the "
-    "RVY LLVM installation."
-)
+# Wide apertures and raw DDR probes overlap the internal tag reservation.
+# Select the behavioral sideband in the DUT and use the full aperture in firmware.
+_EXTERNAL_TAG_ARGS = ("+define+FROST_RVY_EXTERNAL_TAGS=1",)
+_EXTERNAL_TAG_ENV = (("FROST_RVY_EXTERNAL_TAGS", "1"),)
+
 HYBRID_INCOMPATIBLE_PURECAP_DIRECTED = (
     "This directed lane requires purecap-only hardware."
 )
@@ -198,8 +189,8 @@ def rvy_design_profile(verilator_args: Iterable[str]) -> str:
     for argument in verilator_args:
         if argument.startswith("+define+"):
             definitions = argument.split("+")[2:]
-        elif argument.startswith("-D"):
-            definitions = [argument[2:]]
+        elif argument.startswith(("-D", "--D")):
+            definitions = [argument.lstrip("-")[1:]]
         else:
             continue
         for definition in definitions:
@@ -991,15 +982,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                     f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"
                     + (" -DFROST_PA_CHECK_BOUNDARY" if 31 <= bits <= 35 else ""),
                 ),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
             ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
-            ),
         )
         for bits in range(30, 38)
     },
@@ -1013,15 +1003,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Sv39 fetch of distinct low and last usable page code at {1 << (bits - 30)} GiB"
             ),
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
-            ),
         )
         for bits in range(30, 38)
     },
@@ -1035,15 +1026,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR data edge"
             ),
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
-            ),
         )
         for bits in range(30, 38)
     },
@@ -1054,15 +1046,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_nic_mmio_test",
             description=f"Full-top NIC RX/TX base register readback at {1 << (bits - 30)} GiB",
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
-            ),
         )
         for bits in range(30, 38)
     },
@@ -1074,13 +1067,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=f"Full-top high-DDR coherent NIC packet loopback at {1 << (bits - 30)} GiB",
             required_cases=("test_real_program",),
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
-            ),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
         )
         for bits in range(30, 38)
@@ -1150,6 +1144,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_CPU_PERIOD_PS", "1500"),
             ("FROST_L2_CACHE_BYTES", "4194304"),
             ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=36"),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "--assert",
@@ -1158,8 +1153,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "full_line_test_board": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1175,6 +1170,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "8000000"),
             ("FROST_CPU_PERIOD_PS", "1500"),
             ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=36"),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "--assert",
@@ -1183,8 +1179,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "dma_torture": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1750,12 +1746,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="pma_fault_test",
         description="Check fault PCs and addresses beyond the 128 GiB DDR aperture",
         include_in_pytest=False,
-        extra_env=(("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=37"),),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=37"),
+            *_EXTERNAL_TAG_ENV,
+        ),
         verilator_extra_args=(
             "-DFROST_WIDE_DDR_TEST",
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=37",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     **{
         f"pma_fault_test_{1 << (bits - 30)}g": CocotbRunConfig(
@@ -1765,13 +1764,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=f"Check fault PCs and addresses beyond the {1 << (bits - 30)} GiB DDR aperture",
             required_cases=("test_real_program",),
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
-            ),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
         )
         for bits in range(31, 37)
@@ -3474,6 +3474,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "40000000"),
             ("FROST_CPU_PERIOD_PS", "1500"),
             ("EXTRA_CFLAGS", "-DFROST_DDR_CAPACITY_LOG2_BYTES=36"),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "-DFROST_WIDE_DDR_TEST",
@@ -3481,8 +3482,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3521,6 +3522,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "EXTRA_CFLAGS",
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=36 -DCBO_PAGES_CHECK_DDR",
             ),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "--assert",
@@ -3529,8 +3531,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_board_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3553,6 +3555,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=36 -DCBO_PAGES_ALIAS=8 "
                 "-DCBO_PAGES_ROUNDS=6 -DCBO_PAGES_PT_PAGES=8",
             ),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "--assert",
@@ -3561,8 +3564,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_thrash": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3586,6 +3589,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-DCBO_PAGES_ROUNDS=4 -DCBO_PAGES_PT_PAGES=4 -DCBO_PAGES_OBJ=32ul "
                 "-DCBO_PAGES_THRASH=1",
             ),
+            *_EXTERNAL_TAG_ENV,
         ),
         verilator_extra_args=(
             "--assert",
@@ -3594,8 +3598,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_CACHE_BYTES=4194304",
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
+            *_EXTERNAL_TAG_ARGS,
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_thrash_sync": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3643,13 +3647,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             extra_env=(
                 ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),
                 ("COCOTB_MAX_CYCLES", "3000000"),
+                *(_EXTERNAL_TAG_ENV if bits > 31 else ()),
             ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
-            ),
-            hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+                *(_EXTERNAL_TAG_ARGS if bits > 31 else ()),
             ),
         )
         for bits in range(31, 38)
@@ -3762,10 +3765,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
-    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): without
-    # RVY the module has one test that says so and passes. On hybrid hardware
-    # debug_rvy_test needs purecap hello_world startup to set PCC permissions.
-    # Set FROST_PURECAP=1 and point FROST_RVY_LLVM at the RVY LLVM installation.
+    # Capability startup initializes the PCC permissions this debug test uses.
     "debug_rvy_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_rvy",
         hdl_toplevel_module="frost",
@@ -3775,7 +3775,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         include_in_pytest=False,
         rerun_after_reset=False,
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_PURECAP_STARTUP,
+        extra_env=(("FROST_PURECAP", "1"),),
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
@@ -4384,11 +4384,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="bootrom",
             description=description,
-            hybrid_incompatible_reason=(
-                "The SYSRESET marker at 0xffffffc0 lies in the internal RVY tag table."
-                if key == "vcu118_boot_chain"
-                else ""
-            ),
             include_in_pytest=False,
             nic_mac_clocks=False,
             rerun_after_reset=False,
@@ -4396,6 +4391,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ("FROST_COCOTB_MEM_CONFIG", "bram"),
                 ("FROST_CPU_PERIOD_PS", ""),
                 ("COCOTB_TEST_FILTER", "(" + "|".join(cases) + ")$"),
+                *(_EXTERNAL_TAG_ENV if key == "vcu118_boot_chain" else ()),
             ),
             verilator_extra_args=(
                 "-GENABLE_1G_ETH=1",
@@ -4403,6 +4399,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
                 # Eight divided clocks per UART bit bound the ROM's TX drain.
                 "-GCLK_FREQ_HZ=3686400",
+                *(_EXTERNAL_TAG_ARGS if key == "vcu118_boot_chain" else ()),
             ),
         )
         for key, description, cases in (
@@ -5183,6 +5180,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=(
             "+define+FROST_RVFI_MEMORY",
+            *_EXTERNAL_TAG_ARGS,
             "-GL1_CACHE_BYTES=4096",
             "-GL2_CACHE_BYTES=16384",
             str(RVFI_DII_HARNESS.with_name("frost_rvfi_platform.sv")),
@@ -5190,6 +5188,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
             ("FROST_FULL_VISIBILITY", "1"),
+            *_EXTERNAL_TAG_ENV,
         ),
     ),
     "rvfi_recorder": CocotbRunConfig(
@@ -6714,7 +6713,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
-    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): the head
+    # RVY builds only: the head
     # checks no capability without it.
     **{
         f"vec_head_mmu_rvy_v{vlen}": CocotbRunConfig(
@@ -11463,7 +11462,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=30",),
     ),
-    # RVY builds (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): with 1 GiB of
+    # RVY builds: with 1 GiB of
     # DDR the tag table lies in DDR's only gigapage, so the superpage cases'
     # gigapage needs more DDR. 4 GiB is the smallest larger DDR with the
     # Svpbmt alias that the bench's NC and IO cases use (riscv_pkg).
@@ -12389,6 +12388,8 @@ for _vlen in (128, 256, 512):
             ("FROST_RANDOM_START_SEED", ""),
             ("FROST_RANDOM_START", "0"),
             ("FROST_STARTUP_SWEEP", "0"),
+            # The recorded cycle counts are of the core without RVY.
+            ("FROST_RVY", "0"),
         ),
     )
 
@@ -12521,6 +12522,15 @@ for _name, _size in (
     ("fetch_prefetch_physical_limit_carry_4g", "4g"),
 ):
     _base_config = TEST_REGISTRY[f"pa_width_test_{_size}"]
+    if _size == "2g":
+        _base_config = replace(
+            _base_config,
+            verilator_extra_args=(
+                *_base_config.verilator_extra_args,
+                *_EXTERNAL_TAG_ARGS,
+            ),
+            extra_env=(*_base_config.extra_env, *_EXTERNAL_TAG_ENV),
+        )
     TEST_REGISTRY[_name] = replace(
         _base_config,
         python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
@@ -12535,11 +12545,6 @@ for _name, _size in (
             *_base_config.extra_env,
             ("FROST_FULL_VISIBILITY", "1"),
             ("COCOTB_TEST_FILTER", f"{_name}$"),
-        ),
-        hybrid_incompatible_reason=(
-            HYBRID_INCOMPATIBLE_TAG_TABLE_PROBE
-            if _size == "2g"
-            else _base_config.hybrid_incompatible_reason
         ),
     )
 
@@ -12663,13 +12668,14 @@ for _program in ("dma_torture", "nic_loopback", "itlb_test"):
             extra_env=(
                 *_base_config.extra_env,
                 ("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={_capacity_log2}"),
+                *_EXTERNAL_TAG_ENV,
             ),
             verilator_extra_args=(
                 *_base_config.verilator_extra_args,
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={_capacity_log2}",
+                *_EXTERNAL_TAG_ARGS,
             ),
-            hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
         )
 
 # The memory-system programs with one register stage between the hart and the
@@ -12742,9 +12748,10 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # of tests/MANIFEST and each build profile, purecap on a build with
 # FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
 # built for the hybrid design) and hybrid on the Zyhybrid build
-# (FROST_RVY=1 and FROST_RVY_HYBRID=1). Before compiling or running, each lane
-# requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
-# (check_rvy_directed_profile). Each program prints one line per check and
+# (FROST_RVY=1 and FROST_RVY_HYBRID=1). check_rvy_directed_profile compares
+# each lane with the resolved hardware before compiling or running. Hybrid
+# is the default. Use FROST_RVY=0 for rvy0 and explicit Verilator flags for
+# purecap-only hardware. Each program prints one line per check and
 # <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
 # from its banner through the verdict drain and check it again after the
 # remaining monitors finish. Builds with nonempty custom firmware flags use
@@ -12753,8 +12760,8 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # tests/MANIFEST, otherwise expected/<profile>/<program>.console.
 # sw/apps/rvy_directed/compare_console.py compares one captured UART
 # transcript; the live lane checks UART output separately for each reset.
-# The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
-# not have, so the lanes are run by name only. tests/test_rvy_directed.py
+# The image supplies RVY LLVM through FROST_RVY_LLVM. Run each directed
+# program by name with its matching profile. tests/test_rvy_directed.py
 # keeps these lists equal to the manifest and checks expected/references.json.
 RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
     "purecap": (
@@ -14243,7 +14250,9 @@ class CocotbRunner:
         for name, value in zvvm_explicit.items():
             if name in os.environ and name not in zvvm_in_args:
                 arguments = f"{arguments} -D{name}={value}".strip()
-        return arguments
+        if self.app_name == "rvy_directed":
+            _validate_rvy_directed_args("FROST_VERILATOR_EXTRA_ARGS", arguments)
+        return resolve_rvy_args(arguments, os.environ)
 
     def _zvvm_profile(self) -> ZvvmProfile:
         """Resolve the effective Zvvm Profile once from runner, env, and raw args."""
@@ -14336,24 +14345,20 @@ class CocotbRunner:
         """Return the RVY hardware profile, using strict parsing for directed lanes."""
         if self.app_name == "rvy_directed":
             return rvy_directed_design_profile(self._raw_arguments(), env=os.environ)
-        return rvy_design_profile(
-            (
-                *self.verilator_extra_args,
-                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-            )
-        )
+        return rvy_design_profile(self._raw_arguments().split())
 
     def _purecap_app_build(self) -> bool:
-        """Return whether the lane's program is built as RVY purecap code.
-
-        A design built with FROST_RVY=1 runs purecap code only, so its program
-        is built with FROST_PURECAP=1 (sw/common/purecap.mk). FROST_PURECAP in
-        the environment (0 or 1) overrides the choice.
-        """
-        override = os.environ.get("FROST_PURECAP", "").strip()
-        if override:
-            return override == "1"
-        return self._effective_rvy_profile() != "rvy0"
+        """Use integer startup on hybrid unless the program requests purecap."""
+        profile = self._effective_rvy_profile()
+        # The directed suite owns its assembler ABI and entry sequence.
+        if self.app_name == "rvy_directed":
+            return False
+        value = os.environ.get("FROST_PURECAP", "").strip()
+        if value not in ("", "0", "1"):
+            raise ValueError("FROST_PURECAP must be 0 or 1")
+        if value == "1" and profile == "rvy0":
+            raise ValueError("FROST_PURECAP=1 needs RVY hardware")
+        return value == "1" or (not value and profile == "purecap")
 
     def _hybrid_app_build(self) -> bool:
         """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).
@@ -14428,7 +14433,7 @@ class CocotbRunner:
         self._check_rvy_directed_build()
         purecap = self._purecap_app_build()
         if purecap:
-            print(f"FROST_RVY=1: building {self.app_name} as RVY purecap code")
+            print(f"FROST_PURECAP=1: building {self.app_name} as RVY purecap code")
 
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
@@ -14443,7 +14448,7 @@ class CocotbRunner:
 
             # Registry and user -G arguments override Makefile defaults and
             # environment variables. Link against the same backing as the RTL.
-            memory = {}
+            memory = simulation_rvy_settings(self._raw_arguments(), os.environ)
             sparse = False
             capacity_bits = 30
             for argument in self._verilator_extra_args_string().split():
@@ -14656,6 +14661,9 @@ class CocotbRunner:
                     verbose=True,
                     mem_config="bram",
                     clean_first=True,
+                    simulation_memory=simulation_rvy_settings(
+                        self._raw_arguments(), os.environ
+                    ),
                     purecap=purecap,
                     hybrid=purecap and self._hybrid_app_build(),
                 ):

@@ -37,11 +37,10 @@ The native simulator and flash_boot_fsbl share the following design settings.
 ENABLE_1G_ETH=1 (the boot and SPI controller), CLK_FREQ_HZ=2000000 (both
 stages drain the UART before they jump), a sparse 2 GiB DDR aperture
 (FROST_WIDE_DDR_TEST, FROST_DDR_CAPACITY_LOG2_BYTES=31: the FSBL checks words
-up to 0xC000_0000 of the VCU118's 2 GiB). --purecap adds FROST_RVY=1.
---hybrid runs the integer programs, the same bytes as without it, on the
-Zyhybrid design (FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in
-Integer Pointer Mode. The run prints the SHA-256 of every image it loads, so
-two runs can be shown to load the same ones.
+up to 0xC000_0000 of the VCU118's 2 GiB). By default the chain runs integer
+programs on the Zyhybrid design. FROST_RVY=0 runs them without RVY. The
+explicit --hybrid and --purecap options select the hybrid and purecap-only
+designs respectively. The run prints the SHA-256 of every image it loads.
 
 Run inside the FROST simulation image; the caller takes the heavy-job lock.
 """
@@ -56,6 +55,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tests"))
+try:
+    from sim_rvy import HYBRID_DEFINES, resolve_rvy_args, simulation_rvy_settings
+finally:
+    sys.path.pop(0)
+
 APPS = ROOT / "sw" / "apps"
 NATIVE = ROOT / "hw" / "sim" / "native"
 FLASH_TOOLS = ROOT / "fpga" / "flash"
@@ -100,11 +105,12 @@ def run(command: list[str], **kwargs: object) -> None:
 
 def design_defines(purecap: bool, hybrid: bool) -> tuple[str, ...]:
     """Return the Verilator arguments of the design the chain runs on."""
+    flags = DESIGN
     if purecap:
-        return DESIGN + ("+define+FROST_RVY=1",)
-    if hybrid:
-        return DESIGN + ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1")
-    return DESIGN
+        flags += ("+define+FROST_RVY=1",)
+    elif hybrid:
+        flags += HYBRID_DEFINES
+    return tuple(resolve_rvy_args(" ".join(flags), os.environ).split())
 
 
 def print_sha256(label: str, path: Path) -> None:
@@ -139,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     builds.add_argument(
         "--hybrid",
         action="store_true",
-        help="Zyhybrid design, integer programs",
+        help="Zyhybrid design with integer programs (default, FROST_RVY=0 disables RVY)",
     )
     parser.add_argument("--max-cycles", type=int, default=8_000_000)
     parser.add_argument("--threads", type=int, default=4)
@@ -147,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
         "--jobs", type=int, default=8, help="compile jobs for the model"
     )
     args = parser.parse_args(argv)
+    try:
+        design = " ".join(design_defines(args.purecap, args.hybrid))
+        memory = simulation_rvy_settings(design, os.environ)
+    except ValueError as error:
+        parser.error(str(error))
+    memory["sparse_capacity_bits"] = 31
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -159,7 +171,13 @@ def main(argv: list[str] | None = None) -> int:
         del sys.path[:2]
 
     for app in ("bootrom", *PROGRAMS.values()):
-        if not compile_app(app, verbose=True, clean_first=True, purecap=args.purecap):
+        if not compile_app(
+            app,
+            verbose=True,
+            clean_first=True,
+            purecap=args.purecap,
+            simulation_memory=memory,
+        ):
             return 2
     dtb = out / "fsbl_standin.dtb"
     run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(DEVICE_TREE)])
@@ -175,7 +193,6 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copy(APPS / "bootrom" / name, out / name)
         print_sha256(f"boot ROM {name}", out / name)
 
-    design = " ".join(design_defines(args.purecap, args.hybrid))
     sim_build = out / "sim_build"
     run(
         [

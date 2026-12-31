@@ -196,7 +196,7 @@ def _verilog_define(name: str, default: int) -> int:
 
 
 RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
-"""Whether the build selects RVY (riscv_pkg::RVY); off unless FROST_RVY=1."""
+"""Whether the resolved Verilator arguments define FROST_RVY=1."""
 
 RVY_HYBRID: Final[bool] = RVY and _verilog_define("FROST_RVY_HYBRID", 0) != 0
 """Whether the build is the hybrid RVY build (riscv_pkg::RVYHybrid).
@@ -260,8 +260,8 @@ def check_port_width(port: Any, expected: int, name: str) -> None:
     if actual != expected:
         raise AssertionError(
             f"{name} is {actual} bits in the DUT but the bench packs {expected}: "
-            f"VAL_W={VAL_W} (RVY={RVY}) does not match the build; set FROST_RVY "
-            "in FROST_VERILATOR_EXTRA_ARGS as +define+FROST_RVY=<n>"
+            f"VAL_W={VAL_W} (RVY={RVY}) does not match the build; select RVY "
+            "with FROST_RVY=0 or FROST_RVY=1"
         )
 
 

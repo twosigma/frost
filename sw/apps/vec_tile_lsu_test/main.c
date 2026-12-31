@@ -574,8 +574,8 @@ static void test_named_cases(void)
     VT_EQ(g_vstart_trap, 1ul, "case4 masked v0 load vstart preserved");
     wr_vstart(0ul);
 
-    /* Case 5: split-page vmttl.v e32/m4 at top of DDR straddling into unmapped
-     * VT_FF_END: HM_TILE_RESTART loads i=0,1,2 and faults at i=3 (vstart=3). */
+    /* Case 5 crosses the end of usable DDR, below any internal tag table.
+     * HM_TILE_RESTART loads i=0,1,2 and faults at VT_FF_END for i=3. */
     unsigned m_e32 = epr32;
     unsigned vl_c5 = 4u * m_e32;
     unsigned long base_c5 = VT_FF_END - (unsigned long) (3u * m_e32 * 4u);

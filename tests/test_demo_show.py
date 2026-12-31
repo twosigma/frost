@@ -163,7 +163,8 @@ def test_demo_docker_stages_external_inputs(tmp_path: Path) -> None:
     }
     assert REPO_ROOT / "fpga/common/zvvm.py" in modules
     native = REPO_ROOT / "hw/sim/native"
-    includes: set[Path] = set()
+    # rvy_options.mk runs this helper while Make reads the model options.
+    includes = {REPO_ROOT / "tests/sim_rvy.py"}
     for threads in (1, 4, 8):
         includes |= _makefile_inputs(
             native,
@@ -175,21 +176,23 @@ def test_demo_docker_stages_external_inputs(tmp_path: Path) -> None:
             "STATIC_RUNTIME=1",
             f"SIM_BUILD={tmp_path / 'sim_build'}",
         )
-    for app in ("hello_world", "coremark"):
+    assert REPO_ROOT / "hw/sim/rvy_options.mk" in includes
+    for app, tier, *options in (
+        ("hello_world", "bram"),
+        ("hello_world", "ddr"),
+        ("coremark", "bram"),
+        ("coremark", "ddr"),
+        ("raytrace", "bram", "RAYTRACE_SIZE=full"),
+        ("raytrace", "bram", "RAYTRACE_SIZE=small"),
+    ):
         directory = REPO_ROOT / "sw/apps" / app
-        for tier in ("bram", "ddr"):
-            # stage-app forwards ROOT and its Make assignments to compile_app.py.
-            assignments = (f"APP={app}", f"MEM_CONFIG={tier}")
-            includes |= _makefile_inputs(native, "stage-app", *assignments)
-            for goal in ("clean", ""):
-                includes |= _makefile_inputs(
-                    directory, goal, *assignments, exported_root=REPO_ROOT
-                )
-    includes |= _makefile_inputs(RAYTRACE_DIR, "clean")
-    for size in ("full", "small"):
-        includes |= _makefile_inputs(
-            RAYTRACE_DIR, "", f"RAYTRACE_SIZE={size}", "MEM_CONFIG=bram"
-        )
+        # stage-app forwards ROOT and its Make assignments to compile_app.py.
+        assignments = (f"APP={app}", f"MEM_CONFIG={tier}", *options)
+        includes |= _makefile_inputs(native, "stage-app", *assignments)
+        for goal in ("clean", ""):
+            includes |= _makefile_inputs(
+                directory, goal, *assignments, exported_root=REPO_ROOT
+            )
     filelist_inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))
     inputs = filelist_inputs | includes | modules
     for source in sorted(inputs):

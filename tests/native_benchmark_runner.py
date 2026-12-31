@@ -46,6 +46,7 @@ from native_result import (
     read_summary,
 )
 from real_program_limits import real_program_cycle_limit
+from sim_rvy import resolve_rvy_args, rvy_enabled
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_DIR = ROOT / "hw" / "sim" / "native"
@@ -256,6 +257,7 @@ ISOLATED_NATIVE_BUILD_ENV_VARS: frozenset[str] = frozenset(
         "FROST_RANDOM_START",
         "FROST_RANDOM_START_SEED",
         "FROST_RANDOM_START_VERILATOR_SEED",
+        "FROST_RVY",
         "FROST_VERILATOR_EXTRA_ARGS",
         "EXTRA_RUN_ARGS",
     }
@@ -494,10 +496,8 @@ def native_model_spec(
         env, "MISALIGNED_HW", misaligned_default
     )
 
-    tokens = [
-        *verilator_extra_args,
-        *env.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-    ]
+    raw = " ".join((*verilator_extra_args, env.get("FROST_VERILATOR_EXTRA_ARGS", "")))
+    tokens = resolve_rvy_args(raw, env).split()
     # Validate and identify runtime decimal DDR timing pins stripped under RUNTIME_DDR=1.
     runtime_ddr_pins = {
         arg.split("=", 1)[0] for arg in ddr_timing_args(" ".join(tokens))
@@ -625,6 +625,10 @@ def isolated_native_build_env(env: Mapping[str, str] | None = None) -> dict[str,
 def native_make_command(spec: Mapping[str, Any], sim_build: Path) -> list[str]:
     """Construct the exact hw/sim/native/Makefile build command for spec."""
     cxx = normalize_simulation_compiler(str(spec["cxx"]))
+    # The spec already holds the resolved defines. When they are absent,
+    # disable the Makefile default even on a producer with a different env.
+    extra = str(spec["verilator_extra_args"])
+    off = [] if rvy_enabled(extra) else ["FROST_RVY=0"]
     return [
         "make",
         "-C",
@@ -645,7 +649,8 @@ def native_make_command(spec: Mapping[str, Any], sim_build: Path) -> list[str]:
         f"MEMORY_LINK_STAGES={int(spec['memory_link_stages'])}",
         f"MISALIGNED_HW={int(spec['misaligned_hw'])}",
         f"FROST_NATIVE_CXX={cxx}",
-        f"FROST_VERILATOR_EXTRA_ARGS={spec['verilator_extra_args']}",
+        *off,
+        f"FROST_VERILATOR_EXTRA_ARGS={extra}",
     ]
 
 
