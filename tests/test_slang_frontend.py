@@ -46,6 +46,26 @@ def test_filelist_expansion_lists_each_file_once() -> None:
     assert str(slang.ROOT / "hw/rtl/frost.sv") in entries
 
 
+@pytest.mark.parametrize(
+    ("filelist", "top", "parameters"),
+    (
+        ("ex_stage/alu/alu.f", "multiplier", ()),
+        ("tomasulo/fu_shims/fu_shims.f", "int_muldiv_shim", (("VECTOR", "1"),)),
+    ),
+)
+def test_standalone_execution_filelists(
+    filelist: str, top: str, parameters: tuple[tuple[str, str], ...]
+) -> None:
+    """Execution file lists resolve their leaf modules with the CPU package."""
+    cpu = slang.ROOT / "hw/rtl/cpu_and_mem/cpu"
+    unit = slang.ReadUnit(
+        ("-DSYNTHESIS",),
+        (str(cpu / "riscv_pkg.sv"), *slang.expand_filelist(cpu / filelist)),
+    )
+    result = slang.run_case(slang.SlangCase(top, top, (unit,), parameters=parameters))
+    assert result["returncode"] == 0, result["output"]
+
+
 def test_recursive_filelist_is_an_error(tmp_path: Path) -> None:
     """A recursive source list fails instead of recursing indefinitely."""
     filelist = tmp_path / "recursive.f"
