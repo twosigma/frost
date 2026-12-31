@@ -195,8 +195,8 @@ For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
 inputs in the final write-select LUTs. For each of the first two INT_RS
 operands, three banks decode both repair channels in parallel from the
-same priority terms. MEM_RS similarly banks the two dispatch selects
-for each operand. Deferred CDB delivery takes priority, followed by
+same priority terms. MEM_RS and MUL_RS similarly bank the two dispatch
+selects for each operand. Deferred CDB delivery takes priority, followed by
 resident CDB, resident repair and dispatch writes.
 In a capability build with free-entry broadcast, the two dispatch masks
 already exclude occupied entries. Both possible slot 2 targets are
@@ -209,7 +209,10 @@ bus writes zero, including a clear capability tag. Only a qualified
 delivery sets ready. An issue on the wakeup edge takes the forwarded
 value. An uncached store response still prevents an early load from
 overriding a live broadcast or repair. The payload register enable
-does not depend on that response. The operand capture cycle is unchanged.
+does not depend on that response. In MUL_RS each bank can enable the
+first free row before slot 1 intent arrives. Only writing a second free
+row needs that intent. Recovery and single-step completion prevent a
+paired write on the same edge that they block dispatch.
 
 ### Progress under low-index reuse
 
@@ -387,7 +390,7 @@ winner mask clears no entry.
 The integer, multiply and memory stations use first-free and second-free
 one-hot masks for allocation controls and repair targets. Index zero is the
 fallback when the requested free entry is absent. Slot 2 selects its mask from
-dispatch intent. In MEM_RS each row qualifies both possible tag writes
+dispatch intent. In MEM_RS and MUL_RS each row qualifies both possible tag writes
 with capacity before applying intent. Slot 2 wins a shared row. These
 speculative writes do not make the row valid.
 
