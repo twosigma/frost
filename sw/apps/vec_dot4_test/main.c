@@ -252,57 +252,119 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
     irq_seen++;
 }
 
-/* Enabling MIE just before the dot puts a pending interrupt at its exact PC. */
+/* Enabling MIE just before the dot puts a pending interrupt at its exact PC.
+ * The vmv.x.s after it reads the accumulator, so it waits for the dot: an
+ * interrupt that arrives while the dot executes is taken at that next PC. */
+#define VMV_X_S_T1_V24 OP(0x10, 1, 24, 0, 2, 6)
 #define TIMED_DOT(word)                                                                            \
     __asm__ volatile("mv a0, %1\n"                                                                 \
                      "lla %0, 1f\n"                                                                \
                      "csrsi mstatus, 8\n"                                                          \
-                     "1: .word %2"                                                                 \
+                     "1: .word %2\n"                                                               \
+                     ".word %3"                                                                    \
                      : "=r"(pc)                                                                    \
-                     : "r"(scalar), "i"(word)                                                      \
-                     : "a0", "memory")
+                     : "r"(scalar), "i"(word), "i"(VMV_X_S_T1_V24)                                 \
+                     : "a0", "t1", "memory")
 
 /* Both tests use v24..v31 as the accumulator and the same input images. */
 #define DOT_VV VV(0x2c, 1)
 #define DOT_VX OP(0x2e, 1, 16, 10, 6, 24)
 
+/* The timer distance at which the interrupt gets past the dot depends on the
+ * memory the program runs from and on the design, so each run measures it, in
+ * mtime ticks: double the distance until an interrupt gets past the dot, then
+ * bisect. The sweep takes every distance within TIMER_SPAN of the result. All
+ * of it repeats, TIMER_TRIES times at most, while either side of the dot is
+ * unseen. The spin after each dot outlasts TIMER_LIMIT. */
+#define TIMER_LIMIT 1024u
+#define TIMER_SPAN 8u
+#define TIMER_TRIES 3u
+
+/* Interrupts taken at the dot's PC and at the next one. */
+static unsigned irq_at_dot, irq_after_dot;
+
+/* One dot with a timer interrupt set distance ticks ahead. Returns true when the
+ * interrupt was taken in front of the dot. Out of line, so that every distance
+ * meets the same code. */
+__attribute__((noinline)) static int timed_dot(unsigned vl, int vx, unsigned distance)
+{
+    load_accumulator(sentinel);
+    VT_EQ(csr_read(vstart), 0, "initial dot index");
+    uintptr_t pc;
+    unsigned long before = irq_seen;
+    set_timer_cmp(rdmtime() + distance);
+    if (vx)
+        TIMED_DOT(DOT_VX);
+    else
+        TIMED_DOT(DOT_VV);
+    for (unsigned spin = 0; spin < TIMER_LIMIT && irq_seen == before; ++spin) {
+    }
+    disable_interrupts();
+    set_timer_cmp(UINT64_MAX);
+    VT_EQ(irq_seen, before + 1, "one timer interrupt");
+    VT_EQ(irq_start, 0, "vstart on interrupt entry");
+    VT_EQ(csr_read(vstart), 0, "vstart after interrupt return");
+    int in_front = irq_pc == pc;
+    irq_at_dot += in_front;
+    irq_after_dot += irq_pc == pc + 4;
+    store_accumulator();
+    VT_EQ(count_mismatches(expected, 0, vl), 0, "one accumulation per element");
+    return in_front;
+}
+
+/* A distance that gets the interrupt past the dot while one tick less does not,
+ * or 0 if none up to TIMER_LIMIT gets it past. */
+static unsigned dot_boundary(unsigned vl, int vx)
+{
+    unsigned front = 0, past = 16;
+    while (past <= TIMER_LIMIT && timed_dot(vl, vx, past)) {
+        front = past;
+        past *= 2;
+    }
+    if (past > TIMER_LIMIT)
+        return 0;
+    while (past - front > 1) {
+        unsigned middle = front + (past - front) / 2;
+        if (timed_dot(vl, vx, middle))
+            front = middle;
+        else
+            past = middle;
+    }
+    return past;
+}
+
 static void timer_sweep(unsigned vl, int vx)
 {
-    /* Warm up with a pending MTI, then straddle the observed 95/96 tick boundary. */
-    static const unsigned offsets[] = {0, 88, 92, 93, 94, 95, 96, 97, 98, 99, 100, 112};
-    unsigned at = 0, after = 0;
+    unsigned boundary = 0;
     irq_seen = 0;
-    for (unsigned i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
-        load_accumulator(sentinel);
-        VT_EQ(csr_read(vstart), 0, "initial dot index");
-        uintptr_t pc;
-        unsigned long before = irq_seen;
-        set_timer_cmp(rdmtime() + offsets[i]);
-        if (vx)
-            TIMED_DOT(DOT_VX);
-        else
-            TIMED_DOT(DOT_VV);
-        for (unsigned spin = 0; spin < 1024 && irq_seen == before; ++spin) {
-        }
-        disable_interrupts();
-        set_timer_cmp(UINT64_MAX);
-        VT_EQ(irq_seen, before + 1, "one timer interrupt");
-        VT_EQ(irq_start, 0, "vstart on interrupt entry");
-        VT_EQ(csr_read(vstart), 0, "vstart after interrupt return");
-        at += irq_pc == pc;
-        after += irq_pc == pc + 4;
-        store_accumulator();
-        VT_EQ(count_mismatches(expected, 0, vl), 0, "one accumulation per element");
+    irq_at_dot = 0;
+    irq_after_dot = 0;
+    /* Warm up with a pending MTI. */
+    timed_dot(vl, vx, 0);
+    for (unsigned attempt = 0; attempt < TIMER_TRIES; ++attempt) {
+        boundary = dot_boundary(vl, vx);
+        if (boundary == 0)
+            continue;
+        unsigned first = boundary > TIMER_SPAN ? boundary - TIMER_SPAN : 0;
+        for (unsigned distance = first; distance <= boundary + TIMER_SPAN; ++distance)
+            timed_dot(vl, vx, distance);
+        if (irq_at_dot && irq_after_dot)
+            break;
     }
-    vt_puts(vx ? "vx irq_seen=" : "vv irq_seen=");
+    vt_puts(vx ? "vx boundary=" : "vv boundary=");
+    vt_dec(boundary);
+    vt_puts(" irq_seen=");
     vt_dec(irq_seen);
     vt_puts(" at_dot=");
-    vt_dec(at);
+    vt_dec(irq_at_dot);
     vt_puts(" next_pc=");
-    vt_dec(after);
+    vt_dec(irq_after_dot);
     vt_puts("\r\n");
-    VT_TRUE(at > 0, "interrupt at dot PC");
-    VT_TRUE(after > 0, "interrupt at next PC");
+    if (boundary == 0)
+        vt_puts("no timer distance within the limit gets the interrupt past the dot\r\n");
+    VT_TRUE(boundary != 0, "timer boundary found");
+    VT_TRUE(irq_at_dot > 0, "interrupt at dot PC");
+    VT_TRUE(irq_after_dot > 0, "interrupt at next PC");
 }
 
 static void resume_dot(unsigned total, int vx, unsigned vl, unsigned k)
