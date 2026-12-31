@@ -416,6 +416,56 @@ def test_build_main_refreshes_actual_completed_report_stage(
         assert not refreshed
 
 
+@pytest.mark.parametrize(
+    "guide_text",
+    [
+        pytest.param(None, id="no-guide"),
+        pytest.param("# FPGA\n", id="no-markers"),
+        pytest.param(
+            f"{timing_util_summary.README_UTIL_END}\n"
+            f"{timing_util_summary.README_UTIL_START}\n",
+            id="reversed-markers",
+        ),
+    ],
+)
+def test_reference_build_reports_failed_utilization_refresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    guide_text: str | None,
+) -> None:
+    """A real table-write refusal stops the build's success path."""
+    script_dir = tmp_path / "fpga/build"
+    work_dir = _sweep_input(script_dir, "opt")
+    guide = script_dir.parent / "README.md"
+    if guide_text is not None:
+        guide.write_text(guide_text)
+    monkeypatch.setattr(fpga_build, "__file__", str(script_dir / "build.py"))
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", "x3", "--start-at", "opt", "--stop-after", "opt"]
+    )
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+
+    def complete_opt(*_args: Any, **_kwargs: Any) -> tuple[bool, float, str]:
+        report_prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
+        _write_stage_utilization(work_dir, report_prefix, 42)
+        _record_stage(work_dir, report_prefix)
+        return True, -0.1, report_prefix
+
+    monkeypatch.setattr(fpga_build, "run_step", complete_opt)
+
+    with pytest.raises(SystemExit) as failure:
+        fpga_build.main()
+
+    assert failure.value.code == 1
+    captured = capsys.readouterr()
+    assert "Could not update the FPGA utilization table." in captured.err
+    assert "BUILD COMPLETE!" not in captured.out
+    assert (guide.read_text() if guide.exists() else None) == guide_text
+
+
 def test_x3_place_recipe_survives_readme_refresh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9234,16 +9284,19 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
     monkeypatch.setitem(
         sys.modules, "extract_timing_and_util_summary", timing_util_summary
     )
-    calls = []
+    calls: list[str] = []
+
+    def record_publication(*_args: Any) -> bool:
+        calls.append("publish")
+        return True
+
     monkeypatch.setattr(
         timing_util_summary,
         "collect_all_board_utilization",
         lambda *_args, **_kwargs: {"x3": {}},
     )
     monkeypatch.setattr(
-        timing_util_summary,
-        "update_readme_utilization",
-        lambda *_args: calls.append("publish"),
+        timing_util_summary, "update_readme_utilization", record_publication
     )
     incompatible_configuration = overrides is None or any(
         key in overrides
