@@ -85,8 +85,12 @@ The decoded queue also registers the branch pairing veto. ID computes it
 for both outcomes of the late stall decision. For the advancing packet,
 the first slot checks the branch encoding and jump flags alongside the PD
 illegal flag. A jump writes a link if its destination is nonzero. This
-keeps the general destination classification out of that check. Held
-packets use their own decoded flags. A stored bundle uses its own veto.
+keeps the general destination classification out of that check. The
+second slot checks only the encodings that can block pairing. It applies
+PD's illegal bit to branches, jumps and fences, and uses the same atomic
+width, base register and mode checks as ID. The core compares this veto
+with the full decoded flags even when the first slot cannot branch.
+Held packets use their own decoded flags. A stored bundle uses its own veto.
 Empty bypass uses the veto of the next ID registers, including on hold,
 reset and flush. Dispatch checks the result
 against the corresponding branch class, predicted direction, link write

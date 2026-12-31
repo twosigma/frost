@@ -683,11 +683,11 @@ module cpu_ooo #(
   riscv_pkg::ypcc_chk_t rvy_pcc_chk;
   riscv_pkg::ypcc_t rvy_save_pcc;
   logic [XLEN-1:0] rvy_save_pcc_addr;
-  logic rvy_int_mode;
+  logic rvy_int_mode, id_rvy_y_enabled_q;
 `ifdef FROST_RVY_HYBRID
   // Zyhybrid: the effective Y enable (csr_file) and its registered copy for
   // ID, and the registered commit of a YMODESW with the mode it names.
-  logic csr_rvy_y_enabled, id_rvy_y_enabled_q;
+  logic csr_rvy_y_enabled;
   logic rvy_modesw_commit, rvy_modesw_int;
   // ddc decoded for the integer-pointer-mode data access check (csr_file).
   riscv_pkg::yacc_t rvy_ddc_acc;
@@ -1602,6 +1602,8 @@ module cpu_ooo #(
     if (rst_self) id_rvy_y_enabled_q <= 1'b1;
     else id_rvy_y_enabled_q <= csr_rvy_y_enabled;
   end
+`else
+  assign id_rvy_y_enabled_q = 1'b1;
 `endif
 
   id_stage #(
@@ -2094,6 +2096,47 @@ module cpu_ooo #(
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
+      // On advance, check just the encodings that veto a pair. This
+      // avoids waiting for the general decoder's illegal flag. ID already
+      // substituted a NOP on a bubble, fetch fault, reset or flush.
+      function automatic logic second_pair_veto(input riscv_pkg::id_dispatch_ctrl_t second,
+                                                input logic advancing);
+        riscv_pkg::instr_t r;
+        logic redirect, fence_op, atomic, lrsc, swap;
+        r = second.instruction;
+        redirect = second.is_jump_and_link || second.is_jump_and_link_register ||
+            (r.opcode == riscv_pkg::OPC_BRANCH && r.funct3[2:1] != 2'b01);
+        // Exclude PAUSE. SFENCE.VMA and SINVAL.VMA require rd = x0.
+        // The two Svinval ordering fences also fix rs1 and exclude U-mode.
+        fence_op = (r.opcode == riscv_pkg::OPC_MISC_MEM && r.funct3[2:1] == 2'b00 &&
+                    32'(r) != 32'h0100000f) ||
+            (r.opcode == riscv_pkg::OPC_CSR && r.funct3 == 3'b000 && r.dest_reg == '0 &&
+             (r.funct7 == 7'b0001001 || r.funct7 == 7'b0001011 ||
+              (r.funct7 == 7'b0001100 && !id_priv_is_u_q &&
+               r.source_reg_1 == '0 && r.source_reg_2[4:1] == '0))) ||
+            (id_rvy_y_enabled_q && riscv_pkg::rvy_insn_is_ymodesw(32'(r)));
+        // Match ID's atomic flag. LR and SC also accept the narrow widths.
+        // The eight arithmetic and logical AMOs have funct5 ending in 00.
+        lrsc = (r.funct7[6:2] == 5'b00010 && r.source_reg_2 == '0) ||
+               r.funct7[6:2] == 5'b00011;
+        swap = r.funct7[6:2] == 5'b00001;
+        atomic = !riscv_pkg::RVY ? r.opcode == riscv_pkg::OPC_AMO :
+            (rvy_int_mode || r.source_reg_1 != '0) &&
+            ((r.opcode == riscv_pkg::OPC_AMO && !r.funct3[2] &&
+              (lrsc || (r.funct3[1] && (swap || r.funct7[3:2] == 2'b00)))) ||
+             (r.opcode == riscv_pkg::OPC_RVY_A && id_rvy_y_enabled_q &&
+              r.funct3 == 3'b011 && (lrsc || swap)));
+        // Only the operand classifier takes PD's illegal bit. The type
+        // decoder and atomic flags are independent of it.
+        if (advancing)
+          second_pair_veto = second.is_csr_instruction || second.is_mret || second.is_wfi ||
+              atomic || (!from_pd_to_id_2.illegal_instruction && (redirect || fence_op));
+        else
+          second_pair_veto = second.is_branch_or_jump || second.is_csr_instruction ||
+              second.is_fence || second.is_fence_i || second.is_amo_instruction ||
+              second.is_mret || second.is_wfi;
+      endfunction
+
       // Precompute the veto separately for the held and advancing ID
       // outputs, ahead of the late stall mux. Only the advancing packet
       // belongs to the current PD instruction.
@@ -2120,8 +2163,7 @@ module cpu_ooo #(
         pair_block_of = control &&
             (!riscv_pkg::PairBranchFallthrough ||
              (jump && (!first.btb_predicted_taken || has_dest)) ||
-             second.is_branch_or_jump || second.is_csr_instruction || second.is_fence ||
-             second.is_fence_i || second.is_amo_instruction || second.is_mret || second.is_wfi);
+             second_pair_veto(second, advancing));
       endfunction
 
 
@@ -2232,6 +2274,9 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
       // Compare the advancing veto with full decode even on stalled cycles.
       wire pair_go_reference = pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2, 1'b0);
+      // Check the second slot even if the first slot cannot branch.
+      wire second_veto_go = second_pair_veto(producer_ctrl_next_go_2, 1'b1);
+      wire second_veto_ref = second_pair_veto(producer_ctrl_next_go_2, 1'b0);
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
 `ifdef FORMAL
@@ -2257,6 +2302,9 @@ module cpu_ooo #(
                 {pair_go_reference, slice_next_go[SliceWidth-1]}
             )) begin
           p_queue_pair_go_exact : assert (slice_next_go[SliceWidth-1] == pair_go_reference);
+        end
+        if (reset_seen_q && !rst_self && !$isunknown({second_veto_go, second_veto_ref})) begin
+          p_queue_second_veto_exact : assert (second_veto_go == second_veto_ref);
         end
         if (reset_seen_q && !rst_self && !$isunknown(
                 {pipeline_ctrl.stall, shadow_next, shadow_next_go, shadow_next_hold}
