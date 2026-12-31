@@ -185,10 +185,14 @@ Every unused head-control entry is masked by occupancy. Compression comes from
 the raw halfword, including faulted arrivals, rather than its predecode sideband.
 
 A 16-bit thermometer and four low-count one-hot flags describe parcel occupancy.
-Each bank has its own occupancy and write permission. IF prepares separate
-one-hot drains for no arrival and an arriving window. The two registered F1
-arrival shapes index completed updates before those drains select them; one
-final selection chooses no arrival, an untaken arrival, or a taken arrival.
+Each bank has its own occupancy and write permission. IF computes the available
+instruction lengths in parallel with jump validation and target move detection.
+The first instruction's length selects the possible second start. Pairing
+permission and the available lengths then determine separate one-hot drains
+for no arrival and an arriving window. The two registered F1 arrival shapes
+index completed updates. The arrival drain selects both updates together
+with the head controls and read position. A final selection chooses no
+arrival, an untaken arrival, or a taken arrival.
 Metadata keeps its two-bank RAM, address mirrors, and bypasses. Parcel backpressure
 uses the occupancy after draining, while metadata backpressure includes the
 arrival before retirement. Empty and partial bypass still add no fetch cycle.

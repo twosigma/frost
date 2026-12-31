@@ -3440,6 +3440,10 @@ async def test_queued_transfer_pair_and_target_ownership(dut: Any) -> None:
             (0x0010_8067, 0, ADD_INSTR_A, False),  # jalr x0, 1(ra)
             (BRANCH_INSTR, 0, JAL_X0_INSTR, False),
             (COMPRESSED_J, 0, 0x0005_0593, False),  # mv a1, a0
+            (COMPRESSED_J, 0, 0x00A0_05B3, False),  # add a1, zero, a0
+            (COMPRESSED_J, 0, 0x00A5_05B3, True),  # add a1, a0, a0
+            (COMPRESSED_J, 0, 0x0405_0593, True),  # addi a1, a0, 64
+            (COMPRESSED_J, 2, 0x0005_0593, True),  # mv split across words
             (BRANCH_INSTR, 2, 0x85AA, False),  # c.mv a1, a0
         )
     ):

@@ -50,10 +50,10 @@ module frost_fetch_owner (
     output logic       o_instruction_valid,  // live-owner form
     output logic       o_f1_bypass           // single-owner F1 retirement only
 );
-  logic [1:0] provider_q;
+  (* max_fanout = 48 *) logic [1:0] provider_q;
   // Independent select copies keep drain and BTB validation input muxes local.
-  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
-  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
+  (* dont_touch = "true" *) logic [1:0] provider_ctl_q;
+  (* dont_touch = "true" *) logic [1:0] provider_btb_q;
   logic split_retarget_q;
   // The owed F1 window has waited under a split owner.
   logic split_owed_q;
