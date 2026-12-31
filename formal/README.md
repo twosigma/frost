@@ -1991,9 +1991,22 @@ the eight saved-grant class checks already proved by routing. It does not
 consume home-engine assertions. The twin lookup snapshot relates its address to
 the pending store head and requires a free victim slot. A further queue check
 proves that an owed twin has no acquired store record using its endpoint. The
-same-sector twin/writeback exclusion remains a joint assertion. The three-step
-joint proof (batched with a fresh solver) retains 92, 100, 108 assertions for
-one, two and three stages respectively, including the remaining 20 snapshot
+same-sector twin/writeback exclusion remains a joint assertion.
+
+With one link stage, the joint proof checks 94 assertions by two-step
+induction. When the home selects a grant, the registered opcode must
+match the opcode in the selected result buffer until the grant leaves.
+The buffer check excludes a same-sector writeback without an acknowledgement
+in flight for a successful SC. Without the opcode check, an arbitrary
+induction state can pair a buffered `GrantFail` with an outgoing `GrantM`
+and bypass the exclusion. A retiring write can also launch a read that
+skips lookup. Its prepared address must name the sector of the valid read
+slot used to check for store conflicts. The proof asserts both facts
+alongside the other 92 checks.
+
+With two and three link stages the joint proof uses three-step induction,
+batched with a fresh solver, for 100 and 108 assertions respectively.
+All three joint proofs include the remaining 20 snapshot
 facts, the local `p_gl_next_read_clear` overlapped-read handoff helper, the
 sixteen original interface premises and the remaining link receiver and credit
 checks. Other link checks are established by the earlier transport stages. The
