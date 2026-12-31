@@ -202,51 +202,44 @@ module rvy_csr_caps #(
         riscv_pkg::sv39_va_canonical(addr);
   endfunction
 
-  // The address-set rule: cap, whose bounds decode at old_addr, with its
-  // address replaced by new_addr. Applied here to the trap and Debug-entry
-  // saves; the CSR write applies the same rule in two stages below.
-  function automatic riscv_pkg::ypcc_t cap_set_addr(
-      input riscv_pkg::ypcc_t cap, input logic [XLEN-1:0] old_addr,
-      input logic [XLEN-1:0] new_addr, input logic vector_csr, input logic code_csr,
-      input logic translation_active);
-    logic [XLEN-1:0] base_addr, top_addr;
-    logic keep_tag;
-    base_addr = {new_addr[XLEN-1:2], 2'b00};
-    top_addr = base_addr + XLEN'(4 * HiCause);
-    keep_tag = cap.ctag && !cap.meta[riscv_pkg::YMetaCT] &&
-        riscv_pkg::yrep_set(old_addr, new_addr, cap.drv) &&
-        (!vector_csr ||
-         (riscv_pkg::yrep_set(old_addr, base_addr, cap.drv) &&
-          (!new_addr[0] || (riscv_pkg::yrep_set(old_addr, top_addr, cap.drv) &&
-                            code_addr_valid(translation_active, cap.drv, top_addr))))) &&
-        (!code_csr || code_addr_valid(translation_active, cap.drv, new_addr));
-    cap_set_addr = {cap.meta, cap.drv, keep_tag};
+  // Select a window on a 16-bit boundary with the high bits of E.
+  // In parallel its low 4 bits align R and the mask. Comparing
+  // the masked window to the shifted R compares exactly the YMW
+  // bits starting at E, including zero fill above the address.
+  localparam int unsigned MidW = riscv_pkg::YMW + 15;
+  function automatic logic below_r(input logic [MidW-1:0] group_bits, input riscv_pkg::ydrv_t d);
+    logic [MidW-1:0] mask, threshold;
+    mask = MidW'({riscv_pkg::YMW{1'b1}}) << d.e[3:0];
+    threshold = MidW'(d.r) << d.e[3:0];
+    below_r = (group_bits & mask) < threshold;
+  endfunction
+  function automatic logic [MidW-1:0] mid_group(input logic [XLEN-1:0] addr,
+                                               input riscv_pkg::ydrv_t d);
+    mid_group = MidW'(addr >> {d.e[5:4], 4'b0000});
   endfunction
 
   // riscv_pkg::yrep_set(a, b, d) in two halves, for a check whose a and d
-  // are known a cycle before b: the half that reads only a and d, and the
-  // rest. rep_fin(rep_pre(a, d), b, d) equals yrep_set(a, b, d).
+  // are known a cycle before b. Register the window and prefix of a
+  // and compare both mantissas with R together in the second half.
+  // rep_fin(rep_pre(a, d), b, d) equals yrep_set(a, b, d).
   typedef struct packed {
-    logic a_hi;
+    logic [MidW-1:0] mid;
     logic [XLEN-1:0] x;
   } rep_pre_t;
   function automatic logic [XLEN-1:0] rep_hi_mask(input riscv_pkg::ydrv_t d);
-    rep_hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(riscv_pkg::YMW));
+    rep_hi_mask = (~(XLEN'(0)) << riscv_pkg::YMW) << d.e;
   endfunction
   function automatic rep_pre_t rep_pre(input logic [XLEN-1:0] a, input riscv_pkg::ydrv_t d);
-    rep_pre_t half;
-    half.a_hi = (riscv_pkg::YMW'(a >> d.e) < d.r);
-    half.x = a & rep_hi_mask(d);
-    rep_pre = half;
+    rep_pre = {mid_group(a, d), a & rep_hi_mask(d)};
   endfunction
   function automatic logic rep_fin(input rep_pre_t pre, input logic [XLEN-1:0] b,
                                    input riscv_pkg::ydrv_t d);
     logic b_hi, same;
     logic [XLEN-1:0] p, z;
-    b_hi = (riscv_pkg::YMW'(b >> d.e) < d.r);
-    p = XLEN'(1) << (7'(d.e) + 7'(riscv_pkg::YMW));
+    b_hi = below_r(mid_group(b, d), d);
+    p = (XLEN'(1) << riscv_pkg::YMW) << d.e;
     z = b & rep_hi_mask(d);
-    if (pre.a_hi == b_hi) same = (pre.x == z);
+    if (below_r(pre.mid, d) == b_hi) same = (pre.x == z);
     else if (b_hi) same = riscv_pkg::ysum_eq(pre.x, p, z);
     else same = riscv_pkg::ysum_eq(z, p, pre.x);
     rep_fin = !d.malformed && ((d.e >= 6'd50) || same);
@@ -307,8 +300,9 @@ module rvy_csr_caps #(
   // Stage 1: the CSR state is read, and the capability this write moves, the
   // address its bounds decode at (from), the address the CSR stores (to,
   // with each class's WARL bit cleared as csr_file stores it), the largest
-  // vector, the stored address's code-pointer check, and the from half of
-  // the Representable Range checks are registered.
+  // vector, the stored address's code-pointer check and the aligned
+  // fields of the old address for the Representable Range checks are
+  // registered.
   //   - CSRRW writes the whole value: its derived fields are recomputed and
   //     its tag dropped on metadata failing integrity or derived fields that
   //     disagree. Every other form moves the CSR's current capability.
@@ -317,6 +311,18 @@ module rvy_csr_caps #(
   //   - A whole write that stores its address unchanged (not a trap vector)
   //     keeps the value as written; otherwise the address-set rule applies.
   //   - mepc, sepc and dpc: an odd written address clears the tag.
+  // Just after a save, the bank supplies the saved metadata with
+  // a zero tag. Each read path merges the checked tag separately
+  // using the same CSR address and access width as the bank lookup.
+  riscv_pkg::ypcc_t mepc_base, sepc_base, dpc_base;
+  riscv_pkg::ypcc_t saved_pcc_q, trap_pcc, debug_entry_pcc;
+  logic saved_m_q, saved_s_q, saved_d_q;
+
+  function automatic logic saved_tag(input logic m, input logic s, input logic d);
+    saved_tag = (((m && saved_m_q) || (s && saved_s_q)) && trap_pcc.ctag) ||
+        (d && saved_d_q && debug_entry_pcc.ctag);
+  endfunction
+
   riscv_pkg::ypcc_t c1_old_cap, c1_cap;
   logic [XLEN-1:0] c1_old_addr, c1_from, c1_rmw, c1_to, c1_top;
   logic c1_ylen, c1_vector, c1_code, c1_epc;
@@ -325,9 +331,9 @@ module rvy_csr_caps #(
     // The target's current capability and address (a one-hot select).
     c1_old_cap = ({riscv_pkg::YPccW{s0_hot[KMtvec]}} & mtvec_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KStvec]}} & stvec_cap_q) |
-        ({riscv_pkg::YPccW{s0_hot[KMepc]}} & mepc_cap_q) |
-        ({riscv_pkg::YPccW{s0_hot[KSepc]}} & sepc_cap_q) |
-        ({riscv_pkg::YPccW{s0_hot[KDpc]}} & dpc_cap_q) |
+        ({riscv_pkg::YPccW{s0_hot[KMepc]}} & mepc_base) |
+        ({riscv_pkg::YPccW{s0_hot[KSepc]}} & sepc_base) |
+        ({riscv_pkg::YPccW{s0_hot[KDpc]}} & dpc_base) |
         ({riscv_pkg::YPccW{s0_hot[KMscratch]}} & mscratch_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KSscratch]}} & sscratch_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KDscratch0]}} & dscratch0_cap_q) |
@@ -364,6 +370,9 @@ module rvy_csr_caps #(
     c1_cap = c1_ylen ? {s0_yval.meta, c1_val_drv,
                         s0_yval.ctag && !c1_val_drv.malformed &&
                         (riscv_pkg::ydrv(s0_yval) == c1_val_drv)} : c1_old_cap;
+    if (!c1_ylen) begin
+      c1_cap.ctag = c1_cap.ctag || saved_tag(s0_hot[KMepc], s0_hot[KSepc], s0_hot[KDpc]);
+    end
     c1_from = c1_ylen ? s0_yval.addr : c1_old_addr;
 
     unique case (s0_op[1:0])
@@ -404,8 +413,8 @@ module rvy_csr_caps #(
     s1_ta <= i_fetch_translation_active;
   end
 
-  // Stage 2 (the commit cycle): the to half of the Representable Range
-  // checks, the largest vector's address check, and the capability tag.
+  // Stage 2 (the commit cycle) completes the Representable Range
+  // checks, the largest vector's address check and the capability tag.
   riscv_pkg::ypcc_t csr_wr, vector_wr;
   logic wr_keep_tag;
   always_comb begin
@@ -425,13 +434,14 @@ module rvy_csr_caps #(
 
   // The interrupt decision selects the saved PC late. Capture it on
   // the save edge along with the source of the address change. In the
-  // first cycle of the new EPC, forward its checked tag and write that
-  // tag back unless a new save or CSR write replaces this same EPC.
-  // This gives even a read immediately after entry the checked value.
-  riscv_pkg::ypcc_t saved_pcc_q, trap_pcc, debug_entry_pcc;
+  // first cycle after entry the saved PCC supplies the metadata and
+  // checked tag. Write both back to the individual EPC unless
+  // a CSR write replaces it. Another save forwards the newer word as
+  // the previous one writes back. Only the flags need the late save
+  // decision, even when the same EPC is saved on consecutive cycles.
   riscv_pkg::ypcc_t mepc_raw_q, sepc_raw_q, dpc_raw_q;
   logic [XLEN-1:0] saved_from_q, saved_pc_q;
-  logic saved_ta_q, saved_m_q, saved_s_q, saved_d_q;
+  logic saved_ta_q;
   wire save_m = !i_storage_csr_write && !i_trap_save_s && i_trap_save_m;
   wire save_s = !i_storage_csr_write && i_trap_save_s;
   wire save_d = !i_debug_csr_write && i_trap_enter_d;
@@ -445,14 +455,25 @@ module rvy_csr_caps #(
     saved_pc_q <= i_trap_pc;
     saved_ta_q <= i_fetch_translation_active;
   end
-  assign trap_pcc = cap_set_addr(saved_pcc_q, saved_from_q, saved_pc_q, 1'b0, 1'b1, saved_ta_q);
-  assign debug_entry_pcc = cap_set_addr(
-      saved_pcc_q, saved_from_q, {saved_pc_q[XLEN-1:1], 1'b0}, 1'b0, 1'b1, saved_ta_q
-  );
+  // Use the same Representable Range check for a saved PCC. The
+  // save path has both addresses together, so use both halves here.
+  function automatic riscv_pkg::ypcc_t checked_pcc(input logic [XLEN-1:0] pc);
+    riscv_pkg::ypcc_t value;
+    value = saved_pcc_q;
+    value.ctag = saved_pcc_q.ctag && !saved_pcc_q.meta[riscv_pkg::YMetaCT] &&
+        rep_fin(rep_pre(saved_from_q, saved_pcc_q.drv), pc, saved_pcc_q.drv) &&
+        code_addr_valid(saved_ta_q, saved_pcc_q.drv, pc);
+    checked_pcc = value;
+  endfunction
+  assign trap_pcc = checked_pcc(saved_pc_q);
+  assign debug_entry_pcc = checked_pcc({saved_pc_q[XLEN-1:1], 1'b0});
   always_comb begin
-    mepc_cap_q = mepc_raw_q;
-    sepc_cap_q = sepc_raw_q;
-    dpc_cap_q = dpc_raw_q;
+    mepc_base = saved_m_q ? {saved_pcc_q.meta, saved_pcc_q.drv, 1'b0} : mepc_raw_q;
+    sepc_base = saved_s_q ? {saved_pcc_q.meta, saved_pcc_q.drv, 1'b0} : sepc_raw_q;
+    dpc_base = saved_d_q ? {saved_pcc_q.meta, saved_pcc_q.drv, 1'b0} : dpc_raw_q;
+    mepc_cap_q = mepc_base;
+    sepc_cap_q = sepc_base;
+    dpc_cap_q = dpc_base;
     if (saved_m_q) mepc_cap_q.ctag = trap_pcc.ctag;
     if (saved_s_q) sepc_cap_q.ctag = trap_pcc.ctag;
     if (saved_d_q) dpc_cap_q.ctag = debug_entry_pcc.ctag;
@@ -464,15 +485,12 @@ module rvy_csr_caps #(
       sepc_raw_q <= riscv_pkg::YPccRoot;
       dpc_raw_q <= riscv_pkg::YPccNull;
     end else begin
-      if (save_m) mepc_raw_q <= pcc;
-      else if (i_storage_csr_write && i_csr_write_intent && s1_hot[KMepc]) mepc_raw_q <= csr_wr;
-      else if (saved_m_q) mepc_raw_q.ctag <= trap_pcc.ctag;
-      if (save_s) sepc_raw_q <= pcc;
-      else if (i_storage_csr_write && i_csr_write_intent && s1_hot[KSepc]) sepc_raw_q <= csr_wr;
-      else if (saved_s_q) sepc_raw_q.ctag <= trap_pcc.ctag;
-      if (save_d) dpc_raw_q <= pcc;
-      else if (i_debug_csr_write && i_csr_write_intent && s1_hot[KDpc]) dpc_raw_q <= csr_wr;
-      else if (saved_d_q) dpc_raw_q.ctag <= debug_entry_pcc.ctag;
+      if (i_storage_csr_write && i_csr_write_intent && s1_hot[KMepc]) mepc_raw_q <= csr_wr;
+      else if (saved_m_q) mepc_raw_q <= trap_pcc;
+      if (i_storage_csr_write && i_csr_write_intent && s1_hot[KSepc]) sepc_raw_q <= csr_wr;
+      else if (saved_s_q) sepc_raw_q <= trap_pcc;
+      if (i_debug_csr_write && i_csr_write_intent && s1_hot[KDpc]) dpc_raw_q <= csr_wr;
+      else if (saved_d_q) dpc_raw_q <= debug_entry_pcc;
     end
   end
 
@@ -637,11 +655,11 @@ module rvy_csr_caps #(
       unique case (i_csr_address)
         riscv_pkg::CsrMtvec: read_cap = mtvec_cap_q;
         riscv_pkg::CsrStvec: read_cap = stvec_cap_q;
-        riscv_pkg::CsrMepc: read_cap = mepc_cap_q;
-        riscv_pkg::CsrSepc: read_cap = sepc_cap_q;
+        riscv_pkg::CsrMepc: read_cap = mepc_base;
+        riscv_pkg::CsrSepc: read_cap = sepc_base;
         riscv_pkg::CsrMscratch: read_cap = mscratch_cap_q;
         riscv_pkg::CsrSscratch: read_cap = sscratch_cap_q;
-        riscv_pkg::CsrDpc: read_cap = dpc_cap_q;
+        riscv_pkg::CsrDpc: read_cap = dpc_base;
         riscv_pkg::CsrDscratch0: read_cap = dscratch0_cap_q;
         riscv_pkg::CsrDscratch1: read_cap = dscratch1_cap_q;
         riscv_pkg::CsrMtidc: begin
@@ -680,8 +698,17 @@ module rvy_csr_caps #(
 `endif
     end
   end
+  // An address-only read must also suppress the forwarded tag.
+`ifdef FROST_RVY_HYBRID
+  wire read_epc = i_csr_read_enable && !i_int_mode;
+`else
+  wire read_epc = i_csr_read_enable;
+`endif
+  wire read_tag = read_cap.ctag || (read_epc && saved_tag(
+      i_csr_address == riscv_pkg::CsrMepc, i_csr_address == riscv_pkg::CsrSepc,
+      i_csr_address == riscv_pkg::CsrDpc));
   assign o_csr_read_value = riscv_pkg::ValW'({
-    read_cap.drv ^ riscv_pkg::YDrvZero, read_cap.ctag, read_cap.meta, read_addr
+    read_cap.drv ^ riscv_pkg::YDrvZero, read_tag, read_cap.meta, read_addr
   });
 
   assign o_mtvec_cap = mtvec_cap_q;
@@ -692,10 +719,17 @@ module rvy_csr_caps #(
 
 `ifdef FORMAL
   // Properties of the rules above, proved by formal/rvy_csr_caps.sby.
+  // Check the full saved PCC against the package address-set rule.
+  function automatic riscv_pkg::ypcc_t f_saved_pcc(input logic [XLEN-1:0] pc);
+    logic keep_tag;
+    keep_tag = pcc.ctag && !pcc.meta[riscv_pkg::YMetaCT] &&
+        riscv_pkg::yrep_set(i_pcc_addr, pc, pcc.drv) &&
+        code_addr_valid(i_fetch_translation_active, pcc.drv, pc);
+    f_saved_pcc = {pcc.meta, pcc.drv, keep_tag};
+  endfunction
   riscv_pkg::ypcc_t f_epc, f_debug_epc;
-  assign f_epc = cap_set_addr(pcc, i_pcc_addr, i_trap_pc, 1'b0, 1'b1, i_fetch_translation_active);
-  assign f_debug_epc = cap_set_addr(pcc, i_pcc_addr, {i_trap_pc[XLEN-1:1], 1'b0}, 1'b0, 1'b1,
-                                    i_fetch_translation_active);
+  assign f_epc = f_saved_pcc(i_trap_pc);
+  assign f_debug_epc = f_saved_pcc({i_trap_pc[XLEN-1:1], 1'b0});
   logic f_past_valid = 1'b0;
   always_ff @(posedge i_clk) f_past_valid <= 1'b1;
   always_ff @(posedge i_clk) if (!f_past_valid) assume (i_rst);
@@ -728,6 +762,7 @@ module rvy_csr_caps #(
 `else
   assign f_int = 1'b0;
 `endif
+  wire f_read_tag = o_csr_read_value[XLEN+riscv_pkg::YMetaW];
   logic [1:0] f_since_rst;
   logic [11:0] f_head_addr_q1, f_head_addr_q2;
   logic [2:0] f_head_op_q1, f_head_op_q2;
@@ -836,6 +871,24 @@ module rvy_csr_caps #(
 
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
+      // Both paths must see the checked EPC tag, including on the
+      // first cycle after a trap or Debug Mode entry.
+      if (i_csr_read_enable) begin
+        p_epc_read_tag :
+        assert (((i_csr_address != riscv_pkg::CsrMepc) ||
+                 (f_read_tag == (!f_int && mepc_cap_q.ctag))) &&
+                ((i_csr_address != riscv_pkg::CsrSepc) ||
+                 (f_read_tag == (!f_int && sepc_cap_q.ctag))) &&
+                ((i_csr_address != riscv_pkg::CsrDpc) ||
+                 (f_read_tag == (!f_int && dpc_cap_q.ctag))));
+      end
+      if (!c1_ylen) begin
+        p_epc_rmw_tag :
+        assert ((!s0_hot[KMepc] || (c1_cap.ctag == mepc_cap_q.ctag)) &&
+                (!s0_hot[KSepc] || (c1_cap.ctag == sepc_cap_q.ctag)) &&
+                (!s0_hot[KDpc] || (c1_cap.ctag == dpc_cap_q.ctag)));
+      end
+
       // Every capability CSR is well formed in every cycle, from reset: its
       // derived fields are those of its metadata (so a null capability's
       // cached bounds are those of zero metadata) and a tag implies integrity.
