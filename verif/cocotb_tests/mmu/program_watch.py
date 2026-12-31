@@ -326,16 +326,16 @@ class Coherence:
         if int(cluster.i_coherent_r_valid.value) and int(
             cluster.o_coherent_r_ready.value
         ):
-            from cocotb_tests.cache.test_coherence_home import unpack
+            from cocotb_tests.cache.coherence_oracle import CTAG_BITS, unpack
 
             r = unpack(
                 int(cluster.i_coherent_r.value),
-                (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
             )
             if r[4] == child & -32:
                 # ProbeData carries the whole dirty sector, possibly from
                 # a matching PutM absorbed by the probe.
-                assert r[0] == 1 and r[7] and not r[-1], r
+                assert r[0] == 1 and r[7] and not r[13], r
                 assert (r[8] >> (8 * (child & 31))) & ((1 << 64) - 1) == leaf
                 self.dirty = True
 
