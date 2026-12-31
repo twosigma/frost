@@ -840,6 +840,13 @@ integer write enables directly. Matrix execution takes the ports only
 when both executors have drained and no pair is active. Its write enable
 therefore steers the physical port without feeding the FP queue grant.
 
+Each 32-bit group of port 0 selects its data and four byte enables together.
+The first mux chooses the crypto, integer executor or group result. The
+second selects FP or matrix only when crypto is idle, giving FP priority.
+Both muxes use the same ownership rules as the write address, including a
+granted paired write. Port 1 remains available for a load or scalar move
+on the same edge. It wins if both ports write the same byte.
+
 After the paired queue has requested port 0 for 32 consecutive clocks
 without a grant, `vec_unit` stops granting issue to dots and group forms.
 The grant is registered, so an instruction that received it one clock
