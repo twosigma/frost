@@ -1,0 +1,5 @@
+{
+  "local-l1d-four-way-load": {
+    "description": "Pinned project image. The four-way comparison completed in 771 seconds under load with the same 1,215 free cells on another cache revision. A second run took 495 seconds. Retain the loaded time when sizing the allowance."
+  }
+}

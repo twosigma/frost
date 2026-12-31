@@ -1,0 +1,5 @@
+{
+  "local-l1d-store-write-pins": {
+    "description": "Pinned project image, four CPUs. Each L1D comparison uses the larger of elapsed seconds and user plus system CPU seconds for the complete formal runner and its children. The cgroup memory peak includes earlier tasks in the container."
+  }
+}

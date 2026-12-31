@@ -1,10 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_line32]": {
-    "seconds": 218.349,
-    "source": "local-cache-translation-twins",
-    "memory_peak_bytes": 12151116596,
-    "memory_source": "ci-50661477473",
+    "seconds": 368,
+    "sby_seconds": 355,
+    "source": "local-l1d-cache-port-comparisons",
     "observations": [
+      {
+        "seconds": 218.349,
+        "source": "local-cache-translation-twins",
+        "memory_peak_bytes": 12151116596,
+        "memory_source": "ci-50661477473"
+      },
       {
         "seconds": 168,
         "source": "local-store-stream-main-merge"
@@ -12,6 +17,12 @@
       {
         "seconds": 132,
         "source": "local-l1d-twin-line32"
+      },
+      {
+        "seconds": 260.543,
+        "sby_seconds": 242,
+        "source": "local-l1d-store-write-pins",
+        "memory_peak_bytes": 2910208000
       }
     ]
   }
