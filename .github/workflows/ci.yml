@@ -3092,30 +3092,6 @@ jobs:
               or test_formal[coherence_l1d_grant_line_zero_cover]
               or test_l1d_progress_rejects_planted_bug[borrowed_grant]
               or test_formal[coherence_l1d_coh_l1d_store_multi_grant_bmc]
-          - shard: Coherence system 7
-            memory_index: 18
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              (
-              test_formal[coherence_home_completions_
-              or test_formal[coherence_home_engine_
-              or test_formal[coherence_home_fast_
-              or test_formal[coherence_home_forward_
-              or test_formal[coherence_home_grant_
-              or test_formal[coherence_home_select_
-              or test_formal[coherence_home_serial_
-              or test_formal[coherence_home_twin_home_twin_addr40]
-              or test_formal[coherence_home_twin_home_twin_small]
-              or test_formal[coherence_link_
-              or test_formal[coherence_observation_
-              or test_formal[coherence_prefetch_
-              or test_formal[coherence_read_
-              or test_formal[coherence_replay_
-              or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
-              or test_formal[coherence_store_home_bmc_free_pressure]
-              ) and not (rvy or read_cap_capture)
           - shard: Frontend and fetch
             memory_index: 23
             workers: 2
@@ -3159,6 +3135,30 @@ jobs:
               or test_formal[tage_
               or test_predictor_mutations
               ) and not (rvy)
+          - shard: Coherence system 7
+            memory_index: 18
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              (
+              test_formal[coherence_home_completions_
+              or test_formal[coherence_home_engine_
+              or test_formal[coherence_home_fast_
+              or test_formal[coherence_home_forward_
+              or test_formal[coherence_home_grant_
+              or test_formal[coherence_home_select_
+              or test_formal[coherence_home_serial_
+              or test_formal[coherence_home_twin_home_twin_addr40]
+              or test_formal[coherence_home_twin_home_twin_small]
+              or test_formal[coherence_link_
+              or test_formal[coherence_observation_
+              or test_formal[coherence_prefetch_
+              or test_formal[coherence_read_
+              or test_formal[coherence_replay_
+              or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
+              or test_formal[coherence_store_home_bmc_free_pressure]
+              ) and not (rvy or read_cap_capture)
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2

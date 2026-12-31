@@ -1,0 +1,8 @@
+{
+  "local-normal-banks-return": {
+    "description": "Successful serial tasks in the pinned frost image before tuning the timeout limits. Durations use the formal runner's per-task elapsed seconds. Peak bytes use the import_formal_memory margin on cgroup samples or the previous bound if larger.",
+    "sby_sha256": {
+      "fetch_sideband_store": "93d86c76d04a389fd6adb0ebf4c33823309b9bb947196ec46d38c1e8caa0efa0"
+    }
+  }
+}

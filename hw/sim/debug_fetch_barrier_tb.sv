@@ -24,6 +24,10 @@ module debug_fetch_barrier_tb (
     output logic o_go_valid,
     output logic [31:0] o_go_addr,
     input logic [63:0] i_pc,
+    input logic i_flush,
+    input logic i_stall,
+    input logic i_retarget,
+    output logic o_served_fault0,
     output logic o_line_req_valid,
     input logic i_line_req_ready,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_line_req_addr,
@@ -64,9 +68,10 @@ module debug_fetch_barrier_tb (
       .i_fault1(1'b0),
       .i_fault1_page(1'b0),
       .i_line_after_ok(1'b0),
-      .i_retarget(1'b0),
+      .i_retarget,
+      .i_need_word1(1'b1),
       .i_fetch_replay_consume(1'b0),
-      .i_pipeline_stall(1'b0),
+      .i_pipeline_stall(i_stall),
       .o_instr,
       .o_instr_word1_ready(),
       .o_instr_sideband(),
@@ -78,7 +83,7 @@ module debug_fetch_barrier_tb (
       .o_served_last_word(),
       .o_served_prev_word(),
       .o_served_prev_word_valid(),
-      .o_served_fault0(),
+      .o_served_fault0,
       .o_served_fault0_page(),
       .o_served_fault1(),
       .o_served_fault1_page(),
@@ -97,6 +102,6 @@ module debug_fetch_barrier_tb (
       .i_line_resp_error,
       .i_line_resp_id,
       .i_line_resp_rdata,
-      .i_invalidate(o_invalidate)
+      .i_invalidate(o_invalidate || i_flush)
   );
 endmodule

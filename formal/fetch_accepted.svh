@@ -25,6 +25,15 @@ wire [LineAddrBits-1:0] demand_line = i_pa0 >> OffsetBits;
 logic [1:0] owed, fenced;
 logic [1:0][LineAddrBits-1:0] accepted_line;
 wire [1:0] take, returned;
+// An accepted ID leaves the external scoreboard on receipt. A Normal
+// direct engine still cannot be reused until its packet drains.
+logic [1:0] received_q;
+always_ff @(posedge i_clk) begin
+  if (i_rst) received_q <= 0;
+  else received_q <= returned;
+end
+wire [1:0] completing = RegisterReturn ? received_q : returned;
+wire [1:0] occupied = RegisterReturn ? (owed | received_q) : owed;
 for (genvar p = 0; p < 2; p++) begin : gen_accepted
   assign take[p] = accepted && o_line_req_id == LINE_ID_BITS'(p);
   assign returned[p] = i_line_resp_valid && i_line_resp_id == LINE_ID_BITS'(p);
@@ -34,18 +43,18 @@ for (genvar p = 0; p < 2; p++) begin : gen_accepted
       fenced[p] <= 0;
     end else begin
       if (returned[p]) assume (owed[p]);
-      if (take[p]) assert (!owed[p]);
-      assert (fill_sent_q[p] == owed[p]);
-      if (owed[p]) begin
+      if (take[p]) assert (!occupied[p]);
+      assert (fill_sent_q[p] == occupied[p]);
+      if (occupied[p]) begin
         assert (fill_busy_q[p] && fill_line_q[p] == accepted_line[p]);
         if (fenced[p]) assert (fill_discard_q[p]);
       end
-      if (returned[p] && (fenced[p] || i_invalidate)) begin
+      if (completing[p] && (fenced[p] || i_invalidate)) begin
         assert (!(|grp_install[p]));
         if (DIRECT_LOOKUP) assert (!(|direct_install) && !(|direct_err_slot_we));
       end
       owed[p]   <= (owed[p] && !returned[p]) || take[p];
-      fenced[p] <= !returned[p] && (fenced[p] || (i_invalidate && (owed[p] || take[p])));
+      fenced[p] <= !completing[p] && (fenced[p] || (i_invalidate && (owed[p] || take[p])));
       if (take[p]) accepted_line[p] <= offered_line;
     end
   end
@@ -58,7 +67,7 @@ wire good_pair = o_instr_valid && o_instr_word1_ready &&
 always_ff @(posedge i_clk) begin
   if (!i_rst) begin
     if (accepted) assert (o_line_req_id <= LINE_ID_BITS'(1));
-    c_port_fence : cover (i_line_resp_valid && fenced[resp_slot]);
+    c_port_fence : cover (i_line_resp_valid && fenced[input_slot]);
   end
 end
 
@@ -185,6 +194,11 @@ always_ff @(posedge i_clk) begin
 end
 
 if (DIRECT_LOOKUP) begin : gen_borrow_history
+`ifdef FETCH_WINDOW_CONTRACT
+  localparam bit CheckWindow = 1'b1;
+`else
+  localparam bit CheckWindow = 1'b0;
+`endif
   logic [3:0] phase;
   logic engine, fault;
   logic [LineAddrBits-1:0] prefetch, target;
@@ -201,8 +215,7 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
   // It can precede the clean prefetch reply or coincide with it.
   wire abandon = phase == 6 && fault && !accepted && i_pa_valid && demand_line == target &&
                  retarget_now && (!i_line_resp_valid || (returned[engine] && !i_line_resp_error));
-  wire moved_pc = !i_retarget && !accepted_prev_q && !i_fetch_replay_consume &&
-                  i_pc != pc_prev_q;
+  wire moved_pc = !i_retarget && !accepted_prev_q && !i_fetch_replay_consume && i_pc != pc_prev_q;
   always_ff @(posedge i_clk) begin
     if (f_error_past_valid && !i_rst && $past(!i_rst && !i_invalidate && abandon)) begin
       p_retarget_expires : assert (!owner_fault);
@@ -269,10 +282,7 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
         end
         6: begin
           if (fault) p_borrow_fault : assert (owner_fault);
-          if (accepted) phase <= 0;
-`ifdef FETCH_WINDOW_CONTRACT
-          else if (retarget_now && !returned[engine]) phase <= 0;
-`endif
+          if (accepted || (CheckWindow && retarget_now && !returned[engine])) phase <= 0;
           else if (returned[engine]) begin
             c_abandoned_error : cover (!fault && i_line_resp_error);
             c_held_fault : cover (fault && !i_line_resp_error);
@@ -293,9 +303,8 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
                   target[0], target
               ))
             phase <= 8;
-`ifdef FETCH_WINDOW_CONTRACT
-          else if (retarget_now || (ask_load && !f_error_owner(target[0], target))) phase <= 0;
-`endif
+          else if (CheckWindow && (retarget_now || (ask_load && !f_error_owner(target[0], target))))
+            phase <= 0;
           else if (accepted || demand_line != target) phase <= 0;
           else assert (owner_fault);
         end

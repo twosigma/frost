@@ -316,15 +316,27 @@ With Normal instruction caching enabled, `debug_fetch_barrier` captures each deb
 
 Direct-cache tag comparisons use the line bits above the entry index. A valid entry's low line bits equal that index because each fill writes the entry selected by its own line address. Error records compare their complete line identities.
 
-Each direct-cache word uses local busy and discard copies to qualify its data and predecode write. The tag uses a separate copy. The response ID selects the eligible groups in parallel with read arbitration. Response valid and invalidation qualify the final writes on the same edge. These registers take the fill engine's next state on the same edge as the engine. Reset, invalidation, discarded responses and failed responses suppress every payload write, including writes to invalid entries.
+Each direct-cache word has local busy and discard copies. The tag has
+a separate group. Reset, invalidation, discarded responses and failed
+responses suppress every payload write, including writes to invalid entries.
+
+The direct Normal provider captures data, predecode, physical line, slot,
+error, ownership and discard state together. Installation and release of
+the slot take one more clock, including for a fault. The other slot can
+return on the installation edge. A pipeline stall can delay publication
+without blocking either response. Invalidation before receipt, at receipt
+or at installation discards the pending fill. A redirect can abandon a
+pending fault. Resident hits, the cached provider and strict uncached
+fetches keep their original latency.
 
 Data and predecode are organized by word position within a line. The two words of a fetch window have opposite parity, so each bank reads the line index of the word with matching parity. This also applies to windows crossing a line or translated page boundary within one memory tier. If adjacent virtual pages map to different tiers, the front end ends the window at the page boundary. The second provider fetches the next word, including any remaining halfword of an instruction. Each provider restricts fills to its own tier. Each bank has one asynchronous read address. A fill writes all word positions on the same edge.
 
 With 32-byte lines and at least four rows the direct Normal provider
 divides each word's data and predecode into even and odd line banks.
 Each engine drives its own half's address and checks its own ready bits.
-The response ID qualifies the half that writes. Each read uses its line
-index to select a half. This relies on adjacent
+The saved ID selects which half writes. Its locked row address agrees
+with the saved physical line used for the shared tag and valid bit.
+Each read uses its line index to select a half. This relies on adjacent
 word offsets within a page, including wrap. Only the cached provider can
 borrow the opposite engine, so it keeps the original shared address.
 

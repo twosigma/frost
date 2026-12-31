@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_sideband_store_cover_direct]": {
-    "seconds": 21.42,
-    "source": "local-fetch-bank-selection",
-    "memory_peak_bytes": 434812928,
-    "memory_source": "local-fetch-bank-selection"
+    "seconds": 28.96,
+    "source": "local-normal-banks-return",
+    "memory_peak_bytes": 1208501044,
+    "memory_source": "local-normal-banks-return"
   }
 }
