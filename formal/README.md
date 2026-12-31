@@ -6418,6 +6418,14 @@ tiny inexact quotients. GHASH uses a zero group and the carry-less lane
 uses high bits to reach bit 126. Each witness must still traverse the
 production RTL. These stimulus choices apply only to the cover tasks.
 
+The local `vec_fdivsqrt_digit` proof checks binary restoring division
+and square root at H, S and D. Even special results take all P + 1
+steps, where P is the significand precision. A zero divisor must
+belong to a special result. Otherwise each division trial leaves less
+than one divisor before the next shift. Each root trial leaves at most
+twice the new partial root. The induction depth is six and the time
+limit is 600 seconds.
+
 The scalar divider and AES proofs use two induction frames. The divider
 proof compares single- and double-precision division against the frozen
 reference, excluding `FSQRT`, half precision, `S_SETUP` power-of-2 divisor

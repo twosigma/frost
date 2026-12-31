@@ -1,0 +1,23 @@
+[tasks]
+prove
+
+[options]
+mode prove
+depth 6
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --single-unit --top vec_fdivsqrt_digit_formal -DSYNTHESIS vec_fdivsqrt.sv vec_fdivsqrt_digit_formal.sv
+hierarchy -top vec_fdivsqrt_digit_formal
+script free_undefined.ys
+prep -top vec_fdivsqrt_digit_formal -flatten
+select -assert-count 24 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+vec_fdivsqrt_digit_formal.sv
+free_undefined.ys

@@ -2649,6 +2649,7 @@
   "vec_f2f_widen_equiv:cover": ["design 0 read 1: read_slang -DSYNTHESIS vec_f2f.sv vec_f2f_widen.sv vec_f2f_widen_equiv_formal.sv"],
   "vec_f2i_multi_equiv:cover": ["design 0 read 1: read_slang -DSYNTHESIS vec_f2i.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_f2i_multi_equiv_formal.sv"],
   "vec_f2i_multi_equiv:prove": ["design 0 read 1: read_slang -DSYNTHESIS vec_f2i.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_f2i_multi_equiv_formal.sv"],
+  "vec_fdivsqrt_digit:prove": ["design 0 read 1: read_slang -DSYNTHESIS vec_fdivsqrt.sv vec_fdivsqrt_digit_formal.sv"],
   "vec_fdivsqrt_multi_equiv:double_cover": ["design 0 read 1: read_slang -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv"],
   "vec_fdivsqrt_multi_equiv:double_prove": ["design 0 read 1: read_slang -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv"],
   "vec_fdivsqrt_multi_equiv:half_cover": ["design 0 read 1: read_slang -DSYNTHESIS vec_fdivsqrt.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fdivsqrt_multi_equiv_formal.sv"],
