@@ -4867,7 +4867,7 @@ module load_queue #(
   // Only initialize the two existing staged bits. In particular the late
   // take still selects prepared data and the empty-SQ indication elsewhere
   // retains its original meaning (including the write buffer).
-  (* keep = "true" *) wire sq_capture_clear;
+  wire sq_capture_clear;
   if (CACHE_NORMAL_MEMORY) begin : gen_sq_exclusion
     // Prepare the beat exclusions one edge early. Qualify each pre-match
     // alongside the key lookup, without waiting for the issue winner. The
@@ -4908,9 +4908,9 @@ module load_queue #(
     wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
         riscv_pkg::pma_cached_ok(i_addr_update.address);
     // Alignment is part of the pre-match. Join the beat's miss in the SQ and
-    // in the write buffer to the region checks. A refusal can arrive after
-    // all of them, so capture and storage prepare their results without it
-    // and the fault selects last. A refused address never earns an exclusion.
+    // in the write buffer to the region checks. The region and fault may
+    // arrive in either order. Keep the refusal separate for both capture
+    // and storage. A refused address never earns an exclusion.
     (* keep = "true" *) wire update_prechecked, update_refused;
     assign update_prechecked = sq_exclude_clear && wbuf_clear && !i_addr_update.is_mmio &&
         (coherent_update_class[3] || cached_load);
@@ -4940,12 +4940,12 @@ module load_queue #(
     (* keep = "true" *) wire stored_candidates_clear;
     assign stored_candidates_clear = !(|(stored_waiting & ~stored_clear_q));
     assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
-    (* keep = "true" *) wire capture_clear_accepted, capture_clear_refused;
-    assign capture_clear_accepted = i_sq_empty ||
-        (stored_candidates_clear && (!i_addr_update.valid || update_prechecked));
-    assign capture_clear_refused = i_sq_empty ||
-        (stored_candidates_clear && !i_addr_update.valid);
-    assign sq_capture_clear = update_refused ? capture_clear_refused : capture_clear_accepted;
+    // Decide the cases independent of the new address first. Either late
+    // result can then block the update in the same gate as the stage take.
+    (* keep = "true" *) wire clear_without_update;
+    assign clear_without_update = i_sq_empty || (stored_candidates_clear && !i_addr_update.valid);
+    assign sq_capture_clear = clear_without_update ||
+        (stored_candidates_clear && update_prechecked && !update_refused);
 `ifdef FROST_RVY
 `ifdef COHERENT_LQ_PARKED_PROOF
     // Check the live choice and the value each entry saves for a later pick
