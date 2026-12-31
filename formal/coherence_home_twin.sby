@@ -40,10 +40,11 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 small: select -assert-count 2 a:init
 four: select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-# SYNTHESIS drops released_q and put_incoming_sector_q, used only by o_put_busy.
+# The release mask now also clears the ordering rows. Only the put-sector
+# comparison used by o_put_busy drops out here.
 # Only the four-way home needs repinned_q for streaming retries.
-small: select -assert-count 322 t:$dff
-four: select -assert-count 515 t:$dff
+small: select -assert-count 323 t:$dff
+four: select -assert-count 516 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i
@@ -78,8 +79,8 @@ small: select -assert-count 2 a:init
 four: select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 # The primitive form must keep the same registers as the portable form.
-small: select -assert-count 322 t:$dff
-four: select -assert-count 515 t:$dff
+small: select -assert-count 323 t:$dff
+four: select -assert-count 516 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i
@@ -112,9 +113,9 @@ select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 home_twin_small: select -assert-min 4177 @blk
 home_twin_four: select -assert-min 5261 @blk
 home_twin_addr40: select -assert-min 4177 @blk
-home_twin_small: select -assert-min 65023 t:$equiv
-home_twin_four: select -assert-min 118695 t:$equiv
-home_twin_addr40: select -assert-min 67107 t:$equiv
+home_twin_small: select -assert-min 66413 t:$equiv
+home_twin_four: select -assert-min 120480 t:$equiv
+home_twin_addr40: select -assert-min 68519 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

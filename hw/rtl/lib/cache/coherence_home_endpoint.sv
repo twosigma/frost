@@ -217,10 +217,9 @@ module coherence_home_endpoint #(
   // With D_DATA_LATE the header loads on the Idle cycles as before, and the
   // write data and byte mask load on the cycle after each Idle cycle, so the
   // cycle after the accepting edge loads the accepted request's data and the
-  // next Work cycle holds it. The write data and mask bits of every slot fan
-  // out to all the engines' dispatch multiplexers and so spread over the
-  // home; their enables are registered copies of the Idle phase, 16 bits of
-  // write data or of the mask each.
+  // next Work cycle holds it. Each copy of the Idle phase enables 16 bits
+  // of data or mask in this endpoint's parallel record. The home only needs
+  // its header here and reads the dispatch payload in the completion table.
   localparam int unsigned DataCopies = 16;
   localparam int unsigned DataPart = 256 / DataCopies;
   localparam int unsigned MaskBits = 32;  // coh_d_t mask, one bit per byte of a 32-byte sector

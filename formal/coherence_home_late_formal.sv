@@ -19,6 +19,7 @@
 
 // The D packet accepted beside the fast port owns the value appearing on
 // the ordinary D port one cycle later, even when a fast header is waiting.
+// Check both the parallel endpoint record and the actual dispatch read.
 module coherence_home_late_formal (
     input logic i_clk,
     input logic i_rst,
@@ -31,10 +32,13 @@ module coherence_home_late_formal (
     input logic [343:0] i_fast_d,
     input logic [1:0] chosen,
     input logic [3:0][343:0] work,
-    input logic [3:0] live
+    input logic [3:0] live,
+    input logic dispatch_valid,
+    input logic [5:0] dispatch_tid,
+    input logic [343:0] dispatch
 );
   `FROST_COHERENCE_TYPES(32)
-  coh_d_t ordinary, fast, captured;
+  coh_d_t ordinary, fast, captured, selected;
   logic [1:0] past = '0;
   logic [1:0] slot_q, loading_q;
   logic accept_q, loading, overlap, cold, fresh, first;
@@ -43,6 +47,7 @@ module coherence_home_late_formal (
   assign ordinary = i_d;
   assign fast = i_fast_d;
   assign captured = work[slot_q];
+  assign selected = dispatch;
   always_ff @(posedge i_clk) begin
     past <= {past[0], 1'b1};
     if (!past[0]) assume (i_rst);
@@ -66,12 +71,21 @@ module coherence_home_late_formal (
     if (&past && accept_q && !i_rst) begin
       p_payload :
       assert ({captured.mask, captured.wdata} == $past({ordinary.mask, ordinary.wdata}));
+      if (dispatch_tid == 6'(slot_q)) begin
+        p_dispatch_payload :
+        assert ({selected.mask, selected.wdata} == $past({ordinary.mask, ordinary.wdata}));
+      end
       p_header :
       assert (live[slot_q] && captured.q == $past(
           ordinary.q, 2
       ) && captured.addr == $past(
           ordinary.addr, 2
       ) && captured.opcode == coherence_pkg::DMAWrite);
+      c_dispatch :
+      cover (first && dispatch_valid && dispatch_tid == 6'(slot_q) &&
+             selected.mask[31] && selected.wdata[255] != $past(
+          ordinary.wdata[255], 2
+      ));
       c_change :
       cover (first && !$past(
           i_d_valid || i_fast_valid
@@ -97,8 +111,11 @@ bind coherence_home coherence_home_late_formal late (
     .i_fast_valid,
     .o_fast_ready,
     .i_fast_d,
-    .other (i_fatal_stop || i_w_valid || i_r_valid || i_c_valid || i_mem_resp_valid),
+    .other(i_fatal_stop || i_w_valid || i_r_valid || i_c_valid || i_mem_resp_valid),
     .chosen(completions.free_slot_index),
-    .work  (completions.work),
-    .live  (completions.live)
+    .work(completions.work),
+    .live(completions.live),
+    .dispatch_valid(completions.o_work_valid),
+    .dispatch_tid(completions.o_work_tid),
+    .dispatch(completions.o_work)
 );
