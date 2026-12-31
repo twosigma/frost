@@ -5351,14 +5351,25 @@ module reservation_station #(
     end
   endfunction
 
+  // Bank the final repair gates of each integer operand. Only the first
+  // bank's decision is needed for the common write enable.
+  localparam int unsigned RepairBanks = DUAL_ISSUE ? 3 : 1;
+  localparam int unsigned RepairBits = (ValW + RepairBanks - 1) / RepairBanks;
+
   function automatic logic [ValW-1:0] indexed_write_value(
-      input logic [5:0] select, input logic [ValW-1:0] dispatch1, input logic [ValW-1:0] dispatch2,
+      input logic [3:0] select, input logic [2*RepairBanks-1:0] repair,
+      input logic [ValW-1:0] dispatch1, input logic [ValW-1:0] dispatch2,
       input logic [ValW-1:0] live0, input logic [ValW-1:0] live1, input logic [ValW-1:0] delivery1,
       input logic [ValW-1:0] delivery2);
+    logic [RepairBanks*RepairBits-1:0] mask1, mask2;
+    for (int bank = 0; bank < RepairBanks; bank++) begin
+      mask1[bank*RepairBits+:RepairBits] = {RepairBits{repair[2*bank]}};
+      mask2[bank*RepairBits+:RepairBits] = {RepairBits{repair[2*bank+1]}};
+    end
     indexed_write_value =
         ({ValW{select[0]}} & dispatch1) | ({ValW{select[1]}} & dispatch2) |
         ({ValW{select[2]}} & live0) | ({ValW{select[3]}} & live1) |
-        ({ValW{select[4]}} & delivery1) | ({ValW{select[5]}} & delivery2);
+        (mask1[ValW-1:0] & delivery1) | (mask2[ValW-1:0] & delivery2);
   endfunction
 
   localparam int unsigned EntryIndexWidth = $clog2(DEPTH);
@@ -5423,6 +5434,7 @@ module reservation_station #(
     end
 `endif
     if (ALLOC_INDEXED_REPAIR) begin : gen_enabled
+      wire [2*RepairBanks-1:0] src1_delivery_sel, src2_delivery_sel;
 `ifdef FROST_RVY
       if (BROADCAST_FREE_SOURCE_VALUES && SPECULATIVE_DATA_WRITES) begin : gen_prefill_masks
         // Check available space before slot 1 intent selects the row.
@@ -5466,9 +5478,11 @@ module reservation_station #(
           i_repair_valid_4,
           src1_cdb_pend[entry]
       );
+      assign src1_delivery_sel = {RepairBanks{indexed_src1_write_sel[entry][5:4]}};
 `endif
       assign indexed_src1_write_data[entry] = indexed_write_value(
-          indexed_src1_write_sel[entry],
+          indexed_src1_write_sel[entry][3:0],
+          src1_delivery_sel,
           dispatch_src1_stored_value,
           dispatch_src1_stored_value_2,
           i_cdb.value,
@@ -5490,9 +5504,11 @@ module reservation_station #(
           i_repair_valid_5,
           src2_cdb_pend[entry]
       );
+      assign src2_delivery_sel = {RepairBanks{indexed_src2_write_sel[entry][5:4]}};
 `endif
       assign indexed_src2_write_data[entry] = indexed_write_value(
-          indexed_src2_write_sel[entry],
+          indexed_src2_write_sel[entry][3:0],
+          src2_delivery_sel,
           dispatch_src2_stored_value,
           dispatch_src2_stored_value_2,
           i_cdb.value,
@@ -5509,6 +5525,9 @@ module reservation_station #(
         wire ready, pending, repair1, repair2;
         wire [ReorderBufferTagWidth-1:0] tag;
         wire [5:0] selected;
+        localparam int unsigned Banks = source_index == 2 ? 1 : RepairBanks;
+        (* keep = "true" *) wire [2*Banks-1:0] delivery_sel;
+        assign selected[5:4] = delivery_sel[1:0];
         wire live0 = i_cdb.valid && tag == i_cdb.tag;
         wire live1 = i_cdb_2.valid && tag == i_cdb_2.tag;
         (* keep = "true" *) wire resident_wait;
@@ -5530,6 +5549,7 @@ module reservation_station #(
           assign repair2 = i_repair_valid_4;
           assign tag = rs_src1_tag[entry];
           assign indexed_src1_write_sel[entry] = selected;
+          assign src1_delivery_sel = delivery_sel;
         end else if (source_index == 1) begin : gen_source2
           assign ready = rs_src2_ready[entry];
           assign pending = src2_cdb_pend[entry];
@@ -5537,6 +5557,7 @@ module reservation_station #(
           assign repair2 = i_repair_valid_5;
           assign tag = rs_src2_tag[entry];
           assign indexed_src2_write_sel[entry] = selected;
+          assign src2_delivery_sel = delivery_sel;
         end else begin : gen_source3
           assign ready = rs_src3_ready_q[entry];
           assign pending = src3_cdb_pend[entry];
@@ -5578,13 +5599,15 @@ module reservation_station #(
 `endif
         assign selected[2] = !pending && resident_wait && live0;
         assign selected[3] = !pending && resident_wait && !live0 && live1;
-        (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_repair1 (
-            .I0(pending1), .I1(repair1_possible), .I2(repair1), .O(selected[4])
-        );
-        (* dont_touch = "true" *) LUT5 #(.INIT(32'haaeaeaea)) u_repair2 (
-            .I0(pending2), .I1(repair2_possible), .I2(repair2),
-            .I3(repair_slot1_target_q[entry]), .I4(repair1), .O(selected[5])
-        );
+        for (genvar bank = 0; bank < Banks; bank++) begin : gen_repair_bank
+          (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_repair1 (
+              .I0(pending1), .I1(repair1_possible), .I2(repair1), .O(delivery_sel[2*bank])
+          );
+          (* dont_touch = "true" *) LUT5 #(.INIT(32'haaeaeaea)) u_repair2 (
+              .I0(pending2), .I1(repair2_possible), .I2(repair2),
+              .I3(repair_slot1_target_q[entry]), .I4(repair1), .O(delivery_sel[2*bank+1])
+          );
+        end
       end
 `endif
       if (HAS_SRC3) begin : gen_src3
@@ -5604,7 +5627,8 @@ module reservation_station #(
         );
 `endif
         assign indexed_src3_write_data[entry] = indexed_write_value(
-            indexed_src3_write_sel[entry],
+            indexed_src3_write_sel[entry][3:0],
+            {RepairBanks{indexed_src3_write_sel[entry][5:4]}},
             dispatch_src3_stored_value,
             dispatch_src3_stored_value_2,
             i_cdb.value,
