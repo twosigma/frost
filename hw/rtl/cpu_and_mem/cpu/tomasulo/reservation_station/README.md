@@ -333,9 +333,15 @@ non-branch when port 0 takes the oldest. Triple reductions share the
 presence and population checks. The station prepares the ready
 non-branches together with each ready mask, since the class is known from
 dispatch. Live CDB validity selects the prepared
-outputs. The live one-hot grant drives both operand reads, the shift
-amount and the entry clear. Its separate `MAX_FANOUT` target of 48
-allows synthesis to replicate the grant near those consumers.
+outputs. The live one-hot grant drives the first operand, the shift
+amount and the entry clear. Its `MAX_FANOUT` target of 48 allows
+synthesis to replicate the grant near those consumers.
+
+With prepared controls and Xilinx primitives, each row has a separate
+four-way select for each 32-bit slice of the second operand. The last
+select drives the high 26 bits of a capability and the nine opcode bits
+of the prefilled payload. Other fields still use the shared grant.
+Portable logic and the direct selector use that grant for both operands.
 With capabilities, each prepared pick of either port also reads its row's
 address preparation bit, so that bit does not wait for the live grant.
 Both ports read three bits per group and combine the group hits. In a

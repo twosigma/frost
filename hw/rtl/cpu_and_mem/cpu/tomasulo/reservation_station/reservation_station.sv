@@ -3706,6 +3706,12 @@ module reservation_station #(
           (ISSUE2_WINDOW == 0 || ISSUE2_WINDOW > DEPTH) ? DEPTH : ISSUE2_WINDOW;
       logic [$clog2(Issue2Window)-1:0] issue_idx_2_window;
       (* max_fanout = 48 *) logic [Issue2Window-1:0] issue_sel_2_window;
+      // The second source and the opcode read the same prepared row.
+      // Give each 32-bit slice its own final four-way selection. In the
+      // capability station the 26-bit tail can also drive the opcode.
+      localparam int unsigned GrantBits = 32;
+      localparam int unsigned GrantSlices = (ValW + GrantBits - 1) / GrantBits;
+      logic [Issue2Window-1:0] src2_grant[GrantSlices];
       logic coherent_issue2_use_imm;
       logic [ReorderBufferTagWidth-1:0] coherent_issue2_rob_tag;
       logic coherent_issue2_writes_cdb_hint;
@@ -3810,6 +3816,37 @@ module reservation_station #(
         assign any_ready_2 = valid_choice[live_case];
         assign issue_idx_2_window = index_choice[live_case];
         assign issue_sel_2_window = onehot_choice[live_case];
+        for (genvar slice = 0; slice < GrantSlices; slice++) begin : gen_src2_pick
+`ifdef FROST_XILINX_PRIMS
+          // Keep primitive outputs on a packed signal before assigning the array.
+          wire [Issue2Window-1:0] grant;
+          for (genvar row = 0; row < Issue2Window; row++) begin : gen_row
+            // I5:I4 selects one of the four prepared grants on I3:I0.
+            (* dont_touch = "true" *) LUT6 #(
+                .INIT(64'hff00_f0f0_cccc_aaaa)
+            ) u_pick (
+                .I0(onehot_choice[0][row]),
+                .I1(onehot_choice[1][row]),
+                .I2(onehot_choice[2][row]),
+                .I3(onehot_choice[3][row]),
+                .I4(live_case[0]),
+                .I5(live_case[1]),
+                .O (grant[row])
+            );
+          end
+          assign src2_grant[slice] = grant;
+`else
+          assign src2_grant[slice] = issue_sel_2_window;
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+          always @(posedge i_clk) begin
+            if (reset_seen_q && i_rst_n)
+              p_src2_grant : assert (src2_grant[slice] === issue_sel_2_window);
+          end
+`endif
+`endif
+        end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
         logic f_valid;
         logic [$clog2(Issue2Window)-1:0] f_index;
@@ -3957,6 +3994,9 @@ module reservation_station #(
 `endif
 `endif
       end else begin : gen_line_second_selector
+        for (genvar slice = 0; slice < GrantSlices; slice++) begin : gen_src2_pick
+          assign src2_grant[slice] = issue_sel_2_window;
+        end
         assign coherent_issue2_use_imm = 1'b0;
         assign coherent_issue2_rob_tag = '0;
         assign coherent_issue2_writes_cdb_hint = 1'b0;
@@ -3997,10 +4037,15 @@ module reservation_station #(
         localparam int unsigned PayloadRows = 2 ** $clog2(DEPTH);
 `ifdef FROST_RVY
         if (PrefillPayload) begin : gen_prefill_port
+          localparam int unsigned OpWidth = riscv_pkg::InstrOpWidth;
           always_comb begin
             payload_rd_data_b = '0;
-            for (int row = 0; row < DEPTH; row++)
-              payload_rd_data_b |= payload_row[row] & {PayloadWidth{issue_sel_2[row]}};
+            for (int row = 0; row < Issue2Window; row++) begin
+              payload_rd_data_b |= payload_row[row] & {
+                {OpWidth{src2_grant[GrantSlices-1][row]}},
+                {(PayloadWidth - OpWidth) {issue_sel_2[row]}}
+              };
+            end
           end
         end else begin : gen_accepted
 `endif
@@ -4185,7 +4230,11 @@ module reservation_station #(
           coherent_issue2_b2b_lo : issue2_b2b_sel;
       wire [3:0] issue2_b2b_mux_hi = PREPARE_ISSUE_CONTROLS ?
           coherent_issue2_b2b_hi : issue2_b2b_sel;
+      logic [ValW-1:0] issue2_src2_mask[Issue2Window];
       for (genvar entry = 0; entry < Issue2Window; entry++) begin : gen_issue2_entry
+        for (genvar b = 0; b < ValW; b++) begin : gen_mask
+          assign issue2_src2_mask[entry][b] = src2_grant[b/GrantBits][entry];
+        end
         // Drive the wide data muxes with the valid-qualified selects.
         // Keep the bare tag matches local to the readiness choices.
         (* keep = "true", max_fanout = 48 *) logic [1:0] bypass1, bypass2;
@@ -4202,7 +4251,7 @@ module reservation_station #(
           issue2_src2_group[group] = '0;
           for (int i = 3 * group; i < 3 * group + 3 && i < Issue2Window; i++) begin
             issue2_src1_group[group] |= issue2_src1_entry[i] & {ValW{issue_sel_2[i]}};
-            issue2_src2_group[group] |= issue2_src2_entry[i] & {ValW{issue_sel_2[i]}};
+            issue2_src2_group[group] |= issue2_src2_entry[i] & issue2_src2_mask[i];
           end
         end
       end
