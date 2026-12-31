@@ -105,6 +105,11 @@ module fetch_store_checks #(
               fetch_provider.ask_word1_pos_q == pa1[Offset:2] &&
               ((&pa0[4:2]) ||
                pa1[riscv_pkg::PhysAddrBits-1:5] == pa0[riscv_pkg::PhysAddrBits-1:5]));
+      // An owed window looks up its two lines as the registered fill candidates.
+      p_held_lines :
+      assert (fetch_provider.ask_straddle_q == &pa0[Offset-1:2] &&
+              fetch_provider.cand_line_q[pa0[Offset]] == pa0[riscv_pkg::PhysAddrBits-1:Offset] &&
+              fetch_provider.cand_line_q[pa1[Offset]] == pa1[riscv_pkg::PhysAddrBits-1:Offset]);
       // A captured request is split when its two words are in different memory
       // tiers. A faulted request is never split.
       if (fetch_provider.ask_pa_valid_q)

@@ -23,8 +23,8 @@ hierarchy -top fetch_provider
 script free_undefined.ys
 prep -top fetch_provider
 # The census includes constant-disabled checks from the other mode.
-~direct: select -assert-count 17 t:$check r:FLAVOR=assert %i
-direct: select -assert-count 31 t:$check r:FLAVOR=assert %i
+~direct: select -assert-count 18 t:$check r:FLAVOR=assert %i
+direct: select -assert-count 32 t:$check r:FLAVOR=assert %i
 ~direct: select -assert-count 8 t:$check r:FLAVOR=cover %i
 direct: select -assert-count 17 t:$check r:FLAVOR=cover %i
 

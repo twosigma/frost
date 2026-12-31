@@ -15960,12 +15960,12 @@ def test_dot_and_wrap_check_counts(
     [
         ("fetch_sideband_store", "prove", "cover", 3, 1, 3),
         ("fetch_sideband_store", "prove_direct", "cover_direct", 3, 1, 3),
-        ("fetch_sideband_delivery", "prove", "cover", 24, 1, 6),
+        ("fetch_sideband_delivery", "prove", "cover", 26, 1, 6),
         (
             "fetch_sideband_delivery",
             "prove_pair_uncached",
             "cover_pair_uncached",
-            26,
+            28,
             1,
             6,
         ),

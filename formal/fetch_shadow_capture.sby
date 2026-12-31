@@ -51,12 +51,12 @@ script free_undefined.ys
 prep -top fetch_provider
 shadow: select -assert-count 14 t:$check r:FLAVOR=assert %i
 shadow: select -assert-count 3 t:$check r:FLAVOR=cover %i
-direct: select -assert-count 23 t:$check r:FLAVOR=assert %i
+direct: select -assert-count 24 t:$check r:FLAVOR=assert %i
 direct: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
-paircached: select -assert-count 21 t:$check r:FLAVOR=assert %i
-pairdirect: select -assert-count 25 t:$check r:FLAVOR=assert %i
-pairuncached: select -assert-count 21 t:$check r:FLAVOR=assert %i
+paircached: select -assert-count 22 t:$check r:FLAVOR=assert %i
+pairdirect: select -assert-count 26 t:$check r:FLAVOR=assert %i
+pairuncached: select -assert-count 22 t:$check r:FLAVOR=assert %i
 paircached: select -assert-count 6 t:$check r:FLAVOR=assume %i
 pairdirect: select -assert-count 6 t:$check r:FLAVOR=assume %i
 pairuncached: select -assert-count 6 t:$check r:FLAVOR=assume %i

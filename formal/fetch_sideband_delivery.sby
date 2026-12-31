@@ -40,8 +40,8 @@ setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 opt_clean -purge
 prep -flatten -top frost_hart
-direct: select -assert-count 24 t:$check r:FLAVOR=assert %i
-slot: select -assert-count 26 t:$check r:FLAVOR=assert %i
+direct: select -assert-count 26 t:$check r:FLAVOR=assert %i
+slot: select -assert-count 28 t:$check r:FLAVOR=assert %i
 select -assert-count 1 t:$check r:FLAVOR=assume %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 
