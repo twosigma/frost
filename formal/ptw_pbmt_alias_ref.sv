@@ -23,15 +23,15 @@ module ptw_pbmt_alias_ref #(
   localparam int unsigned PpnLsb = riscv_pkg::Sv39PageOffsetBits;
   localparam int unsigned PpnMsb = PpnLsb + riscv_pkg::PtePpnBits - 1;
   localparam int unsigned VpnFieldBits = riscv_pkg::Sv39VpnFieldBits;
-  // An NC or IO leaf may not overlap DDR without an alias, the alias window or,
-  // at 2 GiB, the addresses between DDR and the window. Without an alias that is
-  // all of DDR. The bounds do not use PbmtFaultLimit, so a wrong value of it
-  // fails.
-  localparam logic [riscv_pkg::XLEN-1:0] RefusedBase =
-      ExpectAlias ? riscv_pkg::PbmtAliasCoverLimit : riscv_pkg::DdrBase;
+  // At 1 and 2 GiB the tag table shortens the aliased DDR range. The
+  // refused window still includes the corresponding hole above the alias.
+  // On larger maps the top 2 GiB of DDR have no alias at all.
+  localparam logic [riscv_pkg::XLEN-1:0] WindowLimit =
+      riscv_pkg::DdrCapacityLog2Bytes <= 31 ? riscv_pkg::DdrLimit : riscv_pkg::DdrCapacityBytes;
+  localparam logic [riscv_pkg::XLEN-1:0] RefusedBase = !ExpectAlias ? riscv_pkg::DdrBase :
+      WindowLimit < riscv_pkg::PmaCachedLimit ? WindowLimit : riscv_pkg::PmaCachedLimit;
   localparam logic [riscv_pkg::XLEN-1:0] RefusedEnd =
-      ExpectAlias ? riscv_pkg::PbmtAliasCoverLimit + riscv_pkg::PbmtAliasOffset :
-      riscv_pkg::DdrLimit;
+      ExpectAlias ? WindowLimit + riscv_pkg::PbmtAliasOffset : riscv_pkg::DdrLimit;
 
   wire alias_hit = riscv_pkg::pma_pbmt_alias_ok(i_addr);
   wire [1:0] pbmt = i_io ? riscv_pkg::PbmtIo : riscv_pkg::PbmtNc;
@@ -51,10 +51,10 @@ module ptw_pbmt_alias_ref #(
     // Compare half-open byte ranges at XLEN so the leaf end can be 2**56.
     wire [riscv_pkg::XLEN-1:0] leaf_end = leaf_base + LeafBytes;
     wire refused = (leaf_base < RefusedEnd) && (leaf_end > RefusedBase);
-    // An accepted DDR leaf moves to its alias. Any other leaf keeps its PPN.
-    wire in_ddr = (leaf_base >= riscv_pkg::DdrBase) && (leaf_base < riscv_pkg::DdrLimit);
-    wire [riscv_pkg::XLEN-1:0] answer =
-        (in_ddr && !refused) ? leaf_base + riscv_pkg::PbmtAliasOffset : leaf_base;
+    // The response translates the first page even when the leaf as a
+    // whole faults. A 1 GiB leaf can start below the table and reach it.
+    wire mapped = (leaf_base >= riscv_pkg::DdrBase) && (leaf_base < RefusedBase);
+    wire [riscv_pkg::XLEN-1:0] answer = mapped ? leaf_base + riscv_pkg::PbmtAliasOffset : leaf_base;
     assign leaf_matches[level] = (access_fault == refused) && (leaf_ppn == answer[PpnMsb:PpnLsb]);
     // Enabled maps fault on a leaf naming the alias window. With no alias,
     // a superpage witness must miss the range with the next smaller leaf.
@@ -76,7 +76,7 @@ module ptw_pbmt_alias_ref #(
       real_addr = i_addr;
       real_addr[riscv_pkg::PbmtAliasBit] = 1'b0;
       expected = i_addr[riscv_pkg::PbmtAliasBit] && (real_addr >= riscv_pkg::DdrBase) &&
-          (real_addr < riscv_pkg::PbmtAliasCoverLimit);
+          (real_addr < RefusedBase);
       p_alias_range_exact : assert (riscv_pkg::PbmtAliasEnabled && alias_hit == expected);
       c_nc_4k : cover (fault_witness[0] && !i_io);
       c_io_4k : cover (fault_witness[0] && i_io);
