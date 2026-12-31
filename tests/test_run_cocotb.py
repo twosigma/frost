@@ -160,6 +160,33 @@ class CocotbRunConfig:
     required_cases: tuple[str, ...] = ()
     # A per-case assignment can fill spare capacity in a unit CI job.
     unit_shard: str | None = None
+    # Record special requirements for hybrid runs with integer startup and internal tags.
+    hybrid_incompatible_reason: str = ""
+
+
+HYBRID_INCOMPATIBLE_WIDE_DDR = (
+    "DDR capacity above 2 GiB exceeds the internal RVY tag table limit "
+    "(512 KiB..2 GiB). Run without RVY or define FROST_RVY_EXTERNAL_TAGS=1 "
+    "in Verilator and match it in software."
+)
+HYBRID_INCOMPATIBLE_TAG_TABLE_PROBE = (
+    "Probe page sits at the top of 2 GiB DDR inside the internal RVY tag "
+    "table. Run without RVY or define FROST_RVY_EXTERNAL_TAGS=1 in "
+    "Verilator and match it in software."
+)
+HYBRID_INCOMPATIBLE_PUBLIC_SAIL = (
+    "Compares against the public Sail 0.16 reference model, which lacks RVY. "
+    "Run without RVY."
+)
+HYBRID_INCOMPATIBLE_PURECAP_STARTUP = (
+    "On hybrid hardware debug_rvy_test needs purecap hello_world startup to "
+    "set PCC permissions. Set FROST_PURECAP=1 and point FROST_RVY_LLVM at the "
+    "RVY LLVM installation."
+)
+HYBRID_INCOMPATIBLE_PURECAP_DIRECTED = (
+    "This directed lane requires purecap-only hardware."
+)
+HYBRID_INCOMPATIBLE_RVY0_DIRECTED = "This directed lane requires hardware without RVY."
 
 
 def rvy_design_profile(verilator_args: Iterable[str]) -> str:
@@ -974,6 +1001,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+            ),
         )
         for bits in range(30, 38)
     },
@@ -993,6 +1023,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+            ),
         )
         for bits in range(30, 38)
     },
@@ -1012,6 +1045,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+            ),
         )
         for bits in range(30, 38)
     },
@@ -1028,6 +1064,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
             required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
+            ),
         )
         for bits in range(30, 38)
     },
@@ -1043,6 +1082,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+            ),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
             ),
         )
         for bits in range(30, 38)
@@ -1121,6 +1163,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "full_line_test_board": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1145,6 +1188,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "dma_torture": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1715,6 +1759,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-DFROST_WIDE_DDR_TEST",
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=37",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     **{
         f"pma_fault_test_{1 << (bits - 30)}g": CocotbRunConfig(
@@ -1728,6 +1773,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+            ),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
             ),
         )
         for bits in range(31, 37)
@@ -3433,6 +3481,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3480,6 +3529,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_board_ddr": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3511,6 +3561,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_thrash": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3543,6 +3594,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_LATENCY_JITTER=24",
             "-GDDR_MODEL_REORDER=1",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
     ),
     "cbo_zero_pages_thrash_sync": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3594,6 +3646,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+            ),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_WIDE_DDR if bits > 31 else ""
             ),
         )
         for bits in range(31, 38)
@@ -3707,10 +3762,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): without
-    # RVY the module has one test that says so and passes. The bench makes no
-    # memory access and does not depend on the program, which an RVY build
-    # builds as purecap code: hello_world builds that way, debug_target (whose
-    # landmarks the other debug benches need) does not.
+    # RVY the module has one test that says so and passes. On hybrid hardware
+    # debug_rvy_test needs purecap hello_world startup to set PCC permissions.
+    # Set FROST_PURECAP=1 and point FROST_RVY_LLVM at the RVY LLVM installation.
     "debug_rvy_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_rvy",
         hdl_toplevel_module="frost",
@@ -3720,6 +3774,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         include_in_pytest=False,
         rerun_after_reset=False,
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_PURECAP_STARTUP,
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
@@ -4325,6 +4380,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="bootrom",
             description=description,
+            hybrid_incompatible_reason=(
+                "The SYSRESET marker at 0xffffffc0 lies in the internal RVY tag table."
+                if key == "vcu118_boot_chain"
+                else ""
+            ),
             include_in_pytest=False,
             nic_mac_clocks=False,
             rerun_after_reset=False,
@@ -5101,6 +5161,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             # unused for the sparse address range but keeps the old budget.
             "-GDDR_MODEL_BYTES=1073741824",
         ),
+        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_PUBLIC_SAIL,
     ),
     "rvfi_memory": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_memory",
@@ -12449,13 +12510,18 @@ for _name, _size in (
         app_name="fetch_prefetch_physical_limit_carry",
         description=(
             f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR"
-            + (" (not for an RVY design)" if _size == "2g" else "")
+            + (" (requires DDR without an internal tag table)" if _size == "2g" else "")
         ),
         rerun_after_reset=False,
         extra_env=(
             *_base_config.extra_env,
             ("FROST_FULL_VISIBILITY", "1"),
             ("COCOTB_TEST_FILTER", f"{_name}$"),
+        ),
+        hybrid_incompatible_reason=(
+            HYBRID_INCOMPATIBLE_TAG_TABLE_PROBE
+            if _size == "2g"
+            else _base_config.hybrid_incompatible_reason
         ),
     )
 
@@ -12585,6 +12651,7 @@ for _program in ("dma_torture", "nic_loopback", "itlb_test"):
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={_capacity_log2}",
             ),
+            hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_WIDE_DDR,
         )
 
 # The memory-system programs with one register stage between the hart and the
@@ -13254,6 +13321,11 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
                     if Path(_source).stem == "devcap"
                     else ()
                 ),
+            ),
+            hybrid_incompatible_reason=(
+                HYBRID_INCOMPATIBLE_PURECAP_DIRECTED
+                if _profile == "purecap"
+                else (HYBRID_INCOMPATIBLE_RVY0_DIRECTED if _profile == "rvy0" else "")
             ),
         )
 

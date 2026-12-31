@@ -21,6 +21,7 @@ test-rvy-hybrid on the Zyhybrid build) are checked here as well.
 import importlib.util
 import json
 import lzma
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -39,6 +40,7 @@ from test_run_cocotb import (
     RVY_DIRECTED_TAG_LANES,
     RVY_DIRECTED_VECTOR_ENV,
     TEST_REGISTRY,
+    CocotbRunConfig,
     CocotbRunner,
     check_rvy_directed_profile,
     rvy_directed_design_profile,
@@ -1207,3 +1209,244 @@ def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
     assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
     assert skip_reasons == ["FROST_RVY_LLVM is not set"]
     assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 147
+
+
+_INTERNAL_TAG_TOPLEVELS = frozenset(
+    {
+        "frost",
+        "platform_top",
+        "cpu_top",
+        "frost_rvfi_dii",
+        "frost_rvfi_platform",
+        "x3_frost",
+        "vcu118_frost",
+    }
+)
+_DDR_CAPACITY_INTERNAL_TAG_MIN = 19  # 512 KiB
+_DDR_CAPACITY_INTERNAL_TAG_MAX = 31  # 2 GiB
+_TAG_TABLE_REFUSAL_RE = re.compile(
+    r"#\s*if(?:def)?\b[^\n]*\bFROST_RVY_TAG_TABLE\b[\s\S]{0,200}?#\s*error\b"
+)
+
+
+def _rtl_defines_in_order(verilator_extra_args: tuple[str, ...]) -> dict[str, str]:
+    """Resolve final Verilator macro definitions strictly from RTL args in order.
+
+    Supports +define+A[=V]+B[=V], -DNAME[=VAL], and --DNAME[=VAL] with
+    last-definition-wins semantics, independent of software environment vars.
+    """
+    defines: dict[str, str] = {}
+    for arg in verilator_extra_args:
+        if arg.startswith("+define+"):
+            entries = arg[8:].split("+")
+        elif arg.startswith("--D"):
+            entries = [arg[3:]]
+        elif arg.startswith("-D"):
+            entries = [arg[2:]]
+        else:
+            continue
+        for entry in entries:
+            if not entry:
+                continue
+            name, sep, value = entry.partition("=")
+            defines[name] = value if sep else "1"
+    return defines
+
+
+def _rtl_external_tags_enabled(defines: dict[str, str]) -> bool:
+    """Match riscv_pkg::RvyExternalTags (`FROST_RVY_EXTERNAL_TAGS != 0)."""
+    if "FROST_RVY_EXTERNAL_TAGS" not in defines:
+        return False
+    raw = defines["FROST_RVY_EXTERNAL_TAGS"].strip()
+    if not raw:
+        return False
+    try:
+        return int(raw, 0) != 0
+    except ValueError:
+        raise AssertionError(f"Unsupported FROST_RVY_EXTERNAL_TAGS value {raw!r}")
+
+
+def _apps_refusing_tag_table() -> frozenset[str]:
+    """Return sw/apps names whose sources #error under FROST_RVY_TAG_TABLE."""
+    refusing: set[str] = set()
+    apps_dir = ROOT / "sw" / "apps"
+    for main_c in apps_dir.glob("*/main.c"):
+        if _TAG_TABLE_REFUSAL_RE.search(main_c.read_text(encoding="utf-8")):
+            refusing.add(main_c.parent.name)
+    return frozenset(refusing)
+
+
+def _hybrid_incompatibility_kinds(
+    cfg: CocotbRunConfig, tag_table_apps: frozenset[str]
+) -> set[str]:
+    """Return incompatibility classes derived strictly from cfg's own parameters."""
+    kinds: set[str] = set()
+    env = dict(cfg.extra_env)
+    rtl_defines = _rtl_defines_in_order(cfg.verilator_extra_args)
+    external_tags = _rtl_external_tags_enabled(rtl_defines)
+
+    if cfg.hdl_toplevel_module in _INTERNAL_TAG_TOPLEVELS and not external_tags:
+        cap_raw = rtl_defines.get("FROST_DDR_CAPACITY_LOG2_BYTES")
+        if cap_raw is not None:
+            cap_bits = int(cap_raw, 0)
+            if not (
+                _DDR_CAPACITY_INTERNAL_TAG_MIN
+                <= cap_bits
+                <= _DDR_CAPACITY_INTERNAL_TAG_MAX
+            ):
+                kinds.add("ddr_capacity_outside_tag_table_limits")
+
+    if cfg.app_name in tag_table_apps and not external_tags:
+        cflags = env.get("EXTRA_CFLAGS", "")
+        if cfg.app_name == "ddr_walk" and "-DDDR_WALK_SIM" in cflags:
+            pass
+        else:
+            kinds.add("app_refuses_tag_table")
+
+    if "opensbi_entry_and_sysreset" in cfg.required_cases and not external_tags:
+        kinds.add("reboot_marker_in_tag_table")
+
+    if cfg.python_test_module == "cocotb_tests.test_rvfi_dii":
+        kinds.add("public_sail_comparison")
+
+    directed_profile = env.get("RVY_DIRECTED_PROFILE", "").strip()
+    if directed_profile:
+        hw_profile = RVY_DIRECTED_HARDWARE_PROFILE.get(directed_profile)
+        if hw_profile != "hybrid":
+            kinds.add(f"directed_{directed_profile}")
+
+    if cfg.python_test_module == "cocotb_tests.debug.test_debug_rvy":
+        kinds.add("purecap_startup")
+    elif cfg.app_name == "cap_test" or (
+        env.get("FROST_PURECAP") == "1" and env.get("FROST_PURECAP_HYBRID") != "1"
+    ):
+        kinds.add("purecap_only_program")
+
+    return kinds
+
+
+def _audit_hybrid_registry(registry: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Return (missing_reason_names, unexpected_reason_names) for a registry mapping."""
+    tag_table_apps = _apps_refusing_tag_table()
+    missing: list[str] = []
+    unexpected: list[str] = []
+    for name, cfg in sorted(registry.items()):
+        kinds = _hybrid_incompatibility_kinds(cfg, tag_table_apps)
+        has_reason = bool(cfg.hybrid_incompatible_reason.strip())
+        if kinds and not has_reason:
+            missing.append(f"{name} ({', '.join(sorted(kinds))})")
+        elif has_reason and not kinds:
+            unexpected.append(name)
+    return missing, unexpected
+
+
+def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
+    """Check reason presence for the recognized patterns and exclude marked names from hybrid CI."""
+    missing, unexpected = _audit_hybrid_registry(TEST_REGISTRY)
+    assert not missing, f"missing hybrid_incompatible_reason: {missing}"
+    assert not unexpected, f"unexpected hybrid_incompatible_reason: {unexpected}"
+
+    # Verify the audit catches unmarked additions across every incompatibility class,
+    # resolves final hardware defines independently of software env, and accepts
+    # valid --DFROST_RVY_EXTERNAL_TAGS=1.
+    from dataclasses import replace
+
+    probes = {
+        "new_wide_ddr": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_test",
+            verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
+        ),
+        "wide_ddr_sw_only_ext_tags": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_test",
+            verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
+            extra_env=(("FROST_RVY_EXTERNAL_TAGS", "1"),),
+        ),
+        "wide_ddr_rtl_ext_tags_overridden_to_0": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_test",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=32",
+                "+define+FROST_RVY_EXTERNAL_TAGS=1",
+                "+define+FROST_RVY_EXTERNAL_TAGS=0",
+            ),
+        ),
+        "new_small_ddr": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="cpu_top",
+            verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=18",),
+        ),
+        "new_tag_probe": replace(
+            TEST_REGISTRY["fetch_prefetch_physical_limit_carry"],
+            hybrid_incompatible_reason="",
+        ),
+        "new_reboot_marker": replace(
+            TEST_REGISTRY["vcu118_boot_chain"], hybrid_incompatible_reason=""
+        ),
+        "new_full_ddr_walk": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_walk",
+        ),
+        "new_sail_cmp": replace(
+            TEST_REGISTRY["rvfi_dii"], hybrid_incompatible_reason=""
+        ),
+        "new_purecap_directed": replace(
+            TEST_REGISTRY["rvy_directed_yhi"], hybrid_incompatible_reason=""
+        ),
+        "new_rvy0_directed": replace(
+            TEST_REGISTRY["rvy_directed_rvy0_csr_pmm"], hybrid_incompatible_reason=""
+        ),
+        "new_debug_rvy": replace(
+            TEST_REGISTRY["debug_rvy_test"], hybrid_incompatible_reason=""
+        ),
+    }
+    probe_missing, probe_unexpected = _audit_hybrid_registry(probes)
+    assert len(probe_missing) == len(probes), probe_missing
+    assert not probe_unexpected
+
+    # Valid --DFROST_RVY_EXTERNAL_TAGS=1 allows wide DDR without internal tags.
+    ext_tags_ok = {
+        "wide_ddr_double_dash_ext_tags": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_test",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=32",
+                "--DFROST_RVY_EXTERNAL_TAGS=1",
+            ),
+        )
+    }
+    assert _audit_hybrid_registry(ext_tags_ok) == ([], [])
+
+    # Non-integer FROST_RVY_EXTERNAL_TAGS expressions must not be treated as external.
+    ext_tags_expr = {
+        "wide_ddr_expr_ext_tags": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="ddr_test",
+            verilator_extra_args=(
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=32",
+                "-DFROST_RVY_EXTERNAL_TAGS=1-1",
+            ),
+        )
+    }
+    with pytest.raises(AssertionError, match="Unsupported FROST_RVY_EXTERNAL_TAGS"):
+        _audit_hybrid_registry(ext_tags_expr)
+
+    # No entry marked hybrid-incompatible may be scheduled in test-rvy-hybrid.
+    hybrid_lanes = {
+        lane
+        for shard in rvy_ci_shards("test-rvy-hybrid")
+        for lane in shard["tests"].split()
+    }
+    marked = {
+        name
+        for name, cfg in TEST_REGISTRY.items()
+        if cfg.hybrid_incompatible_reason.strip()
+    }
+    assert hybrid_lanes.isdisjoint(marked), sorted(hybrid_lanes & marked)
