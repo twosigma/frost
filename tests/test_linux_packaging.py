@@ -49,6 +49,7 @@ SBI_PACKER = (
 )
 OPENSBI_HELPER = REPO_ROOT / "linux" / "opensbi_build.py"
 DEBIAN_KERNEL = REPO_ROOT / "linux" / "debian_kernel.py"
+UBUNTU_IMAGE = REPO_ROOT / "linux" / "ubuntu_image.py"
 CRYPTO_SELFTEST = REPO_ROOT / "linux" / "crypto_selftest.py"
 DRIVER_DIR = REPO_ROOT / "linux" / "frost-net10g"
 MEMERR_DIR = REPO_ROOT / "linux" / "frost-memerr"
@@ -8352,3 +8353,53 @@ def test_frost_stress_bounds_cow_exec_and_counter_child_waits(tmp_path: Path) ->
     )
     assert res_cstop.returncode == 1, res_cstop.stdout + res_cstop.stderr
     assert "verdict=FAIL" in res_cstop.stdout
+
+
+def _efi_zboot(payload: bytes) -> bytes:
+    """Wrap a payload in the RISC-V Ubuntu zboot header."""
+    header = bytearray(64)
+    header[:8] = b"MZ\0\0zimg"
+    struct.pack_into("<II", header, 8, len(header), len(payload))
+    header[24:32] = b"zstd\0\0\0\0"
+    return bytes(header) + payload
+
+
+def test_extract_ubuntu_zboot_image(tmp_path: Path) -> None:
+    """Publish the raw Image with its RISC-V header and preserve the inputs."""
+    if not shutil.which("zstd"):
+        pytest.skip("zstd is needed for an EFI zboot fixture")
+    raw = bytearray(256)
+    struct.pack_into("<QQ", raw, 8, 2 << 20, len(raw))
+    raw[48:60] = b"RISCV\0\0\0RSC\x05"
+    source = tmp_path / "vmlinuz"
+    destination = tmp_path / "Image"
+    zstd = subprocess.run(
+        ["zstd", "-qc"], input=raw, capture_output=True, check=True, timeout=5
+    )
+    wrapped = _efi_zboot(zstd.stdout)
+    source.write_bytes(wrapped)
+    command = [sys.executable, "-B", str(UBUNTU_IMAGE), str(source), str(destination)]
+    subprocess.run(command, check=True, timeout=10)
+    assert destination.read_bytes() == raw
+    assert (
+        subprocess.run(command, capture_output=True, timeout=10, check=False).returncode
+        == 1
+    )
+    assert source.read_bytes() == wrapped and destination.read_bytes() == raw
+
+
+def test_ubuntu_zboot_rejects_truncated_payload(tmp_path: Path) -> None:
+    """Reject a truncated EFI payload before starting its decompressor."""
+    source = tmp_path / "vmlinuz"
+    destination = tmp_path / "Image"
+    source.write_bytes(_efi_zboot(b"incomplete")[:-1])
+    result = subprocess.run(
+        [sys.executable, "-B", str(UBUNTU_IMAGE), str(source), str(destination)],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert (
+        result.returncode == 1 and b"invalid EFI zboot payload bounds" in result.stderr
+    )
+    assert not destination.exists()

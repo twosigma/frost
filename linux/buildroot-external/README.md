@@ -23,8 +23,9 @@ kernel here. At boot, the test initramfs loads both modules and runs FROST's
 userspace stress tests before the login prompt.
 
 For the boot interface, memory map, and kernel requirements, see the
-[Linux reference](../README.md). For a full Debian system, see the
-[NFS-root setup guide](../../docs/debian_nfsroot.md).
+[Linux reference](../README.md). For a full system, see the
+[Ubuntu guide](../../docs/ubuntu_nfsroot.md) or the
+[Debian guide](../../docs/debian_nfsroot.md).
 
 ## Layout
 
@@ -97,7 +98,8 @@ standalone build derives the clock from `FROST_LINUX_BOARD` (default
 ./scripts/frost.py run make -C sw/apps/linux_boot
 ```
 
-For Debian over NFS, give the export and its matching kernel and initramfs:
+For a distribution NFS root, give the export and its matching kernel and
+initramfs. The example uses Debian's raw Image. [Ubuntu setup](../../docs/ubuntu_nfsroot.md#extract-the-ubuntu-kernel-image)
 
 ```bash
 FROST_LINUX_NFSROOT=192.0.2.1:/srv/nfs/debian \
@@ -232,7 +234,7 @@ reports `counters=unavailable`; see
   `package/frost-stress/src/`, rebuild with `frost-stress-rebuild` and
   regenerate the images; the `sw/apps/linux_boot` Makefile does both
   automatically. The hardware regression builds its own static copies of
-  these programs for the Debian NFS root.
+  these programs for each configured NFS root.
 - A Buildroot output directory records absolute paths, so do not share one
   between Docker and native builds, or between checkouts. Later invocations
   reuse the `BR2_EXTERNAL` saved by the defconfig step.

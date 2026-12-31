@@ -16,14 +16,14 @@
 
 # FROST Linux
 
-FROST boots Debian 13 on the Alveo X3 and VCU118 with the unmodified riscv64 7.3
-kernel from Debian's backports. OpenSBI starts the kernel in S-mode, where it
-runs with Sv39 paging. The kernel's initramfs loads the FROST NIC driver as a
-module and mounts the root filesystem over NFS through that NIC. Without an NFS
-root, the image boots a small Buildroot test initramfs instead, which CI also
-boots under QEMU.
+Ubuntu 26.04 LTS is the main Linux on the Alveo X3. Debian 13 is the
+second option and supports scalar images. OpenSBI starts the distribution
+kernel in S-mode with Sv39 paging. The initramfs loads the FROST NIC driver
+and mounts the root filesystem over NFS. Without an NFS root the image boots
+the small Buildroot test initramfs, which CI also boots under QEMU.
 
-To set up a board, follow the [Debian setup guide](../docs/debian_nfsroot.md).
+Follow the [Ubuntu setup guide](../docs/ubuntu_nfsroot.md) or the
+[Debian setup guide](../docs/debian_nfsroot.md).
 To build the test image, see the [Buildroot tree](buildroot-external/README.md).
 
 ## Boot chain and entry state
@@ -31,9 +31,9 @@ To build the test image, see the [Buildroot tree](buildroot-external/README.md).
 ```mermaid
 flowchart LR
     BRAM[BRAM boot shim] --> SBI[OpenSBI in DDR]
-    SBI --> Kernel[Debian kernel]
+    SBI --> Kernel[Linux kernel]
     Kernel --> Init[Initramfs loads NIC]
-    Init --> Root[Debian NFS root]
+    Init --> Root[Distribution NFS root]
     Init --> Test[Buildroot test userspace]
 ```
 
@@ -196,11 +196,11 @@ A Linux `Image` ends at its header's `image_size`, which includes BSS; a raw
 payload ends with its file. Linux reserves its image up to the next 2 MiB
 boundary and drops an initramfs that overlaps a reservation, so the DTB
 starts on that boundary and the initramfs follows it. Payloads up to 14 MiB
-put the DTB at `+16 MiB` and the initramfs at `+16 MiB + 64 KiB`; the Debian
-kernel is larger, so its DTB lands on a later boundary.
+put the DTB at `+16 MiB` and the initramfs at `+16 MiB + 64 KiB`. The Ubuntu
+and Debian kernels are larger, so their DTBs land on later boundaries.
 
 By default the DTB advertises 64 MiB, the size of the simulation DDR model,
-which leaves limited room for an initramfs behind the Debian kernel. Board
+which leaves limited room for an initramfs behind a full Linux kernel. Board
 loading advertises the board's full DDR instead, and simulation uses
 `DDR_MODEL_BYTES` when it is set. The packer rejects an image that does not
 fit.
@@ -620,8 +620,8 @@ are described under [Driver modules](#driver-modules). `FROST_DEBIAN_KERNEL_CACH
 overrides the default `linux/debian-kernel` cache. Native and container
 builds can use the cache concurrently, and an incomplete entry is rebuilt.
 
-To move to a new kernel, change the pinned values in `debian_kernel.py`,
-rebuild the images, and install the same release on each board's NFS root as
+To move to a new Debian kernel, change the pinned values in `debian_kernel.py`,
+rebuild the test images, and install the same release on each Debian NFS root as
 the [Debian guide](../docs/debian_nfsroot.md#operation) describes. Then rerun
 the Linux boot checks.
 
@@ -676,12 +676,12 @@ and `FROST_MEMERR_MODULE_PASS <release>` or
 and `FROST_MEMERR_MODULE` name prebuilt modules to use instead of building
 them.
 
-For Debian NFS boots, install the NIC driver through DKMS and include it in
-Debian's initramfs, as the
+For NFS boots, install the NIC driver through DKMS and include it in
+the distribution's initramfs, as the
 [driver guide](frost-net10g/README.md#an-nfs-root-needs-the-module-in-the-initramfs)
 describes. The memory error driver is not needed to mount the root: the
-hardware regression installs and loads its own build, and a DKMS install
-([its guide](frost-memerr/README.md)) loads it at every boot.
+Linux regression uses each named root's DKMS build for the patrol
+and scrub checks. [Memory error driver guide](frost-memerr/README.md)
 
 The memory error driver queues scrubs for reported corrected-error addresses.
 Its background patrol attempts one 8-byte read per 64-byte line on online
@@ -690,10 +690,9 @@ System RAM pages and skips unreadable lines. See the
 
 ## NFS root
 
-Follow the [Debian setup guide](../docs/debian_nfsroot.md) to build and export
-a riscv64 root filesystem. Debian's kernel builds its NFS client as a module
-and has no `ip=` autoconfiguration, so it mounts the root from an initramfs
-that carries the NFS client and the
+The [Ubuntu setup guide](../docs/ubuntu_nfsroot.md) describes how to build
+and export each riscv64 root. The distribution's initramfs carries the NFS
+client and the
 [NIC driver](frost-net10g/README.md#an-nfs-root-needs-the-module-in-the-initramfs).
 The export must allow read-write access from the board without root squashing.
 
@@ -739,10 +738,11 @@ metadata, so its author must check any undeclared space, including for flash
 images. Firmware must fit below the payload at DDR + 2 MiB. The smoke linker
 also bounds the complete payload to its one mapped 2 MiB page.
 
-For Debian, pack the root's `/boot/vmlinux-<version>` with the matching
-`/boot/initrd.img-<version>`. The hardware regression requires the pinned
-release and picks the kernel and initramfs itself; see its
-[setup](../docs/debian_nfsroot.md#hardware-regression).
+Pack the raw kernel Image with the matching `/boot/initrd.img-<version>`.
+On Ubuntu use [the extracted EFI payload](../docs/ubuntu_nfsroot.md#extract-the-ubuntu-kernel-image).
+On Debian the raw file is `/boot/vmlinux-<version>`. The Linux regression
+selects the pinned pair for each configured system.
+[Regression setup](../docs/ubuntu_nfsroot.md#linux-regression)
 
 A static IP uses `<client>::<gateway>:<netmask>:<hostname>:<device>:off`, for
 example `192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off`. Each interface on
@@ -784,7 +784,7 @@ Linux boots are supported on X3 and VCU118 hardware and tested under QEMU.
 RTL simulation covers
 OpenSBI and directed bare-metal tests, but not a full Linux boot. On the
 board, the [hardware regression](../fpga/README.md#hardware-regression) boots
-Debian from its NFS root. With the NFS and image overrides unset,
+each configured system from its NFS root. With the NFS and image overrides unset,
 `fpga/linux_boot_soak.py` repeatedly boots the test image on X3 and scalar
 VCU118.
 

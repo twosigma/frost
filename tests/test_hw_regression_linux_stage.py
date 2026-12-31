@@ -4288,7 +4288,7 @@ def test_a_stale_driver_fails_the_preflight_before_any_stage(
     assert message.startswith(hw.ENV_NOT_READY)
     assert MODULE_PATH + ".xz" in message
     assert "version 0.9" in message and f"version {_driver_version()}" in message
-    assert "docs/debian_nfsroot.md" in message and "update-initramfs" in message
+    assert "docs/ubuntu_nfsroot.md" in message and "update-initramfs" in message
     tmpdir = Path(_tool_calls(tool_dir, "unmkinitramfs")[0][1])
     assert not tmpdir.exists()
 
@@ -6290,7 +6290,7 @@ def test_f2_runtime_driver_version_mismatch_or_missing_fails_immediately(
     assert not ok
     assert expected_reason in note, note
     assert hw.LINUX_DRIVER_VERSION_PATH in note
-    assert "docs/debian_nfsroot.md" in note and "update-initramfs" in note
+    assert "docs/ubuntu_nfsroot.md" in note and "update-initramfs" in note
 
 
 def test_f2_runtime_driver_version_before_login_cannot_satisfy_the_check() -> None:
@@ -8379,3 +8379,90 @@ def test_a_debug_line_is_no_kernel_failure() -> None:
     assert not scanner.feed("[    3.0] DE")
     assert not scanner.feed("BUG: split between reads\r\n")
     assert scanner.feed("DEBUG: idle, then BUG: soft lockup\r\n")
+
+
+def test_named_nfs_settings_are_independent(tmp_path: Path) -> None:
+    """Resolve each named root and default to Debian on scalar hardware."""
+    env = {
+        "FROST_LINUX_UBUNTU_NFSROOT": "192.0.2.1:/exports/ubuntu",
+        "FROST_LINUX_DEBIAN_NFSROOT": "192.0.2.1:/exports/debian",
+        "FROST_LINUX_IP": "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off",
+        "FROST_LINUX_UBUNTU_NET10G_VERSION": "1.8",
+        "FROST_LINUX_DEBIAN_MEMERR_VERSION": "1.6",
+    }
+    site = {"FROST_LINUX_UBUNTU_KERNEL": str(tmp_path / "ubuntu-image")}
+    ubuntu = hw.linux_root_from_env(env, site, system="ubuntu")
+    debian = hw.linux_root_from_env(env, site, system="debian")
+    assert ubuntu.kernel == tmp_path / "ubuntu-image"
+    assert ubuntu.release == hw.UBUNTU_RELEASE and ubuntu.system == "ubuntu"
+    assert (
+        debian.kernel == Path("/exports/debian/boot") / f"vmlinux-{hw.KERNEL_RELEASE}"
+    )
+    assert ubuntu.initrd != debian.initrd and ubuntu.net10g_version == "1.8"
+    assert debian.memerr_version == "1.6" and ubuntu.memerr_version is None
+    assert (
+        ubuntu.ip == debian.ip and hw.linux_loader_env(ubuntu)[hw.LINUX_DTB_ENV] == ""
+    )
+    assert hw.linux_system_selection((), True, env, site) == ("ubuntu", "debian")
+    assert hw.linux_system_selection((), False, env, site) == ("debian",)
+
+
+def test_existing_debian_defaults_with_named_ubuntu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the legacy kernel cache when adding a second named root."""
+    kernel = tmp_path / "cached-debian-image"
+    env = {
+        hw.LINUX_NFSROOT_ENV: "192.0.2.1:/exports/debian",
+        hw.LINUX_IP_ENV: "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off",
+    }
+    monkeypatch.setattr(hw, "kernel_image", lambda: kernel)
+    assert hw.linux_system_selection((), True, env, {}) == (None,)
+    env[hw.linux_system_var("ubuntu", hw.LINUX_NFSROOT_ENV)] = (
+        "192.0.2.1:/exports/ubuntu"
+    )
+    assert hw.linux_system_selection((), True, env, {}) == ("ubuntu", "debian")
+    debian = hw.linux_root_from_env(env, {}, system="debian")
+    assert (debian.export, debian.kernel, debian.release) == (
+        Path("/exports/debian"),
+        kernel,
+        hw.KERNEL_RELEASE,
+    )
+
+
+def test_ubuntu_stage_requires_its_kernel_and_both_driver_versions() -> None:
+    """Judge Ubuntu's banner and DKMS versions, including both memory driver loads."""
+    ubuntu = dataclasses.replace(ROOT, system="ubuntu", release=hw.UBUNTU_RELEASE)
+    linux = hw.linux_stage(
+        ubuntu, isa_run_id=ISA_RUN_ID, isa_expect="present", memerr_version="1.6"
+    )
+    transcript = (
+        FULL_TRANSCRIPT.replace(hw.KERNEL_BANNER, f"Linux version {hw.UBUNTU_RELEASE} ")
+        .replace(hw.DEBIAN_OS_NAME, "Ubuntu 26.04 LTS")
+        .replace(
+            ISA_ABSENT_ECHO + ISA_ABSENT_LINES, ISA_PRESENT_ECHO + ISA_PRESENT_LINES
+        )
+    )
+    dkms_patrol = (
+        hw.dkms_memerr_command() + "\r\r\n"
+        "FROST_MEMERR_PATROL_VERSION=1.6\r\r\n"
+        + MEMERR_LINE.removesuffix(PROMPT)
+        + f"FROST_MEMERR_VERSION=1.6\r\r\n{PROMPT}"
+    )
+    transcript = transcript.replace(MEMERR_ECHO + MEMERR_LINE, dkms_patrol)
+    ok, note = linux.judge(transcript)
+    assert ok, note
+    assert "frost_memerr 1.6" in note
+    wrong_distribution = transcript.replace(
+        "Ubuntu 26.04 LTS", "Debian GNU/Linux 13"
+    ).replace(
+        f"Linux version {hw.UBUNTU_RELEASE} ",
+        f"Linux version {hw.UBUNTU_RELEASE} (Ubuntu build) ",
+    )
+    assert not linux.judge(wrong_distribution)[0]
+    bad = transcript.replace("FROST_MEMERR_VERSION=1.6", "FROST_MEMERR_VERSION=1.5")
+    ok, note = linux.judge(bad)
+    assert not ok and "expected FROST_MEMERR_VERSION=1.6" in note
+    assert not linux.judge(transcript.replace("proto=tcp", "proto=udp"))[0]
+    panic = transcript + "\r\nKernel panic - not syncing: planted failure\r\n"
+    assert linux.failure_done(panic) and not linux.judge(panic)[0]

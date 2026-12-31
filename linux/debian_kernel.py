@@ -272,7 +272,7 @@ MEMERR_PASS_RE = re.compile(re.escape(MEMERR_PASS_LINE) + r"(?![\w.+-])")
 MODULE_INIT_SCRIPT = NET10G.init_script
 
 # Require this token in the base archive's frost_stress to check counter support.
-# fpga/hw_regression.py also reads it from the Debian root's program.
+# fpga/hw_regression.py also reads it from the NFS root's program.
 INITRAMFS_COUNTER_TOKEN = "FROST_COUNTERS"
 INITRAMFS_COUNTER_PROGRAM = "usr/bin/frost_stress"
 # Buildroot does not notice an edited package source on its own.

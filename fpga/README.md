@@ -593,16 +593,18 @@ image after a debugger crash, or when initialized DDR data must be restored.
 
 The runner selects the bare-metal checks for the target. It runs the
 debug-port check where configured, nine bare-metal CoreMark variants, all
-nine CoreMark-PRO workloads and Debian from an NFS root. The CoreMark-PRO
+nine CoreMark-PRO workloads and the configured Linux NFS roots. The CoreMark-PRO
 stage uses one performance sample per workload for regression checks. Four
-CoreMark variants run after the Debian checks in the same session. The DDR
+CoreMark variants run after each system's Linux checks. On X3 the order is
+Ubuntu, then Debian, when both are configured. The DDR
 ECC check runs last where supported.
 The cjpeg regression sample uses the loader's DDR default.
-Prepare the [Debian export](../docs/debian_nfsroot.md#hardware-regression) and
-describe it in the Git-ignored `fpga/site.env`:
+Prepare the [Linux exports](../docs/ubuntu_nfsroot.md#linux-regression) and
+describe them in the Git-ignored `fpga/site.env`.
 
 ```text
-FROST_LINUX_NFSROOT=192.0.2.1:/srv/nfs/debian
+FROST_LINUX_UBUNTU_NFSROOT=192.0.2.1:/srv/nfs/ubuntu
+FROST_LINUX_DEBIAN_NFSROOT=192.0.2.1:/srv/nfs/debian
 FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ```
 
@@ -620,23 +622,14 @@ LR/SC and AMO results in read-cached BRAM.
 Use the standalone loader and the interactive fixture procedure for the
 [ECC demand-read diagnostic](../sw/apps/x3_ue_each_ddr_read/README.md).
 
-When `linux_boot` is selected, the runner needs local access to the export,
-write access to its `usr/local/bin`, and a Linux cross compiler
-(`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian
-kernel with the matching initramfs from the export. `FROST_LINUX_KERNEL`,
-`FROST_LINUX_INITRD` and `FROST_LINUX_DTB` (or `--linux-dtb`) override the
-packed inputs. The regression adds `systemd.mask=` arguments when it
-generates the device tree. Supplied DTBs and prebuilt images use their
-existing boot arguments. Environment variables override `site.env`. Before the first
-stage the runner builds or reuses the test userspace and firmware and checks
-`dtc`, the NFS setup and any supplied DTB's header and size. A preflight failure
-exits with status 1. With `--keep-going`, other stages run and `linux_boot`
-reports `ENV_FAIL`. A supplied DTB's vector settings are checked when the
-runner reaches `linux_boot`. A mismatch stops the run there. The runner also
-builds the memory error driver (`linux/frost-memerr`) for the pinned kernel
-unless `FROST_MEMERR_MODULE` names a prebuilt module. It installs either
-module as `/usr/local/bin/frost_memerr.ko` in the export, regardless of the
-source filename. After login it loads the driver and
+When `linux_boot` is selected, the runner needs local access to each export,
+write access to its `usr/local/bin`, and a Linux cross compiler.
+`FROST_LINUX_CROSS_COMPILE` overrides discovery. The
+[NFS root guide](../docs/ubuntu_nfsroot.md#linux-regression) describes
+the kernel, initramfs, DTB and module version settings. Each named root uses
+its own DKMS packages. The unqualified Debian configuration can stage a
+separate memory error module for the pinned kernel.
+After login the runner loads the memory error driver and
 requires zero memory error counts. On X3 it requires an active ECC reader
 with an advancing, unsaturated poll count. A saturated count leaves reader
 liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
@@ -718,7 +711,8 @@ it raises, masks the cable serial case-insensitively as `<cable serial>`,
 because logs get pasted into issues.
 
 The Linux preflight also checks the version of `frost_net10g` inside the
-initramfs against `MODULE_VERSION` in `linux/frost-net10g/frost_net10g.c`. The
+initramfs. The expected version defaults to `MODULE_VERSION` in
+`linux/frost-net10g/frost_net10g.c` and can be pinned for a named root. The
 regression host requires `unmkinitramfs` (from `initramfs-tools-core`) and
 `modinfo` (from `kmod`) on `PATH`. The preflight unpacks the initramfs into a
 private temporary directory with `unmkinitramfs`, finds every regular file
@@ -728,23 +722,25 @@ always removes the temporary directory. The search descends into ordinary
 directories with these names. `unmkinitramfs` unpacks only the early section
 and the first compressed archive (the layout produced by `update-initramfs`).
 The preflight success line gives this scope. At least one copy must exist in what
-`unmkinitramfs` unpacks, and every copy must report the tree's exact version.
+`unmkinitramfs` unpacks, and every copy must report the expected version.
 Preflight fails if a tool is missing, exits nonzero, times out, or prints no
 version, multiple versions, or a version without a trailing newline. A
 module-name symbolic link or special file, an absent module, a version
 mismatch, or another error in the module check also fails preflight. The
 message names the failing check and gives the required version and rebuild
-steps in `docs/debian_nfsroot.md` step 3. A mismatch also gives the version
-found in the initramfs. Without `--keep-going`, the run
-prints that message as `ERROR: linux_boot: ...` and exits 1 before any stage;
-with `--keep-going`, the other stages run and `linux_boot` appears in the
-summary as `ENV_FAIL`.
+steps in [Build drivers and initramfs](../docs/ubuntu_nfsroot.md#build-drivers-and-initramfs).
+A mismatch also gives the version found in the initramfs. With a single
+root, preflight errors stop the run unless `--keep-going` is set. With two
+roots, a failed preflight marks that system `ENV_FAIL` and the other Linux
+stage can still run.
 
 As the authoritative check of the module actually loaded by the kernel, the
 Linux stage reads `/sys/module/frost_net10g/version` after reaching its shell
 prompt and before running the network test, and requires an exact match against
-the tree's `MODULE_VERSION`. A mismatch, missing file, or unreadable output
-fails the stage immediately with the same step 3 rebuild instructions.
+the expected version. A mismatch, missing file, or unreadable output
+fails the stage immediately with the same rebuild instructions. The named
+root checks also load `frost_memerr` and verify its module version before
+the memory patrol.
 
 The Linux stage accepts systemd `running`, or `degraded` when every failed
 unit is a `session-N.scope` with `Result=resources`. It logs the tolerated
@@ -852,27 +848,30 @@ environment and compiler options for each pair.
 ./fpga/hw_regression.py --board x3 --skip-coremark
 ```
 
-`coremark` selects the full table including the Debian boot and its checks.
+`coremark` selects the full table, including the Linux boot and checks.
 Use `--coremark-variant bram-pgo` for the on-chip check alone or
 `--coremark-variant linux-o3-rvc` for plain GCC optimization with compressed
-instructions under Debian. Repeat the option for more pairs. With `--keep-going`
+instructions under Linux. Repeat the option for more pairs. Use
+`--linux-system ubuntu` or `--linux-system debian` to select one system.
+With `--keep-going`
 each failed pair appears by name in the summary and other pairs still run.
-A console timeout or failed Debian check prevents further Linux measurements
-for that boot. Other stages can still run. `--skip-coremark` omits
-the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
+A console timeout or failed Linux check prevents further measurements for
+that boot. `--skip-coremark` keeps CoreMark-PRO and the Linux checks.
 
-The default full regression takes one measurement per data set in 26
-timed sections. To write or confirm a record, run the full matrix with an
-explicit `--coremark-json PATH` or `--coremark-baseline PATH` and supply the
-SHA-256 of the programmed image file, which the runner records but cannot
-check against the board, as `--coremark-image-sha256 SHA256`.
-A record session makes three complete rounds in table order, for 78 timed
-sections. Each round runs the bare-metal variants, boots Debian, and runs the
-Linux variants. A record loads 54 bare-metal programs and boots Debian three
-times. A subset takes one measurement per selected
-variant and data set.
-Allow additional time for compilation, loading and Debian startup. The
-Linux measurements share one boot per round. With a generated DTB, each boot masks
+An ordinary regression or subset takes one measurement per selected variant
+and data set. When both Linux systems run, the results use separate files
+with `-ubuntu` and `-debian` appended to the file stem.
+
+To write or confirm a full record, run the full matrix with an explicit
+`--coremark-json PATH` or `--coremark-baseline PATH` and supply the programmed
+image digest as `--coremark-image-sha256 SHA256`. A full record covers one
+Linux system. Select it with `--linux-system`. With both roots configured
+and no selection, the full record uses the reference's Linux system.
+Each of the three complete rounds runs the bare-metal variants, boots the
+selected system, and runs its Linux variants. This is 78 timed sections,
+54 bare-metal program loads, and three Linux boots.
+
+With a generated DTB, each boot masks
 the guest's periodic timers and scheduler services (`apt-daily`,
 `apt-daily-upgrade`, `dpkg-db-backup`, `e2scrub_all`, `fstrim`, `logrotate`,
 `systemd-tmpfiles-clean`, `cron`, `crond`, `atd`, `anacron`) via
@@ -888,7 +887,7 @@ Use `--skip-coremark` to keep custom settings for other stages.
 Both official data sets must pass the reference CRCs and run for at least
 ten seconds each. The application builds check the upstream source
 manifest. On bare metal the runner checks the reported memory
-placement, build settings and configured CPU clock. On Debian it checks
+placement, build settings and configured CPU clock. On Linux it checks
 the guest executable's digest and reported compiler flags against the build.
 
 The runner checks bare-metal CPU ticks against the configured clock and
@@ -902,15 +901,16 @@ and agree on program digests, iterations and final CRC. The
 JSON file's `repetitions` retains the round number, timer ticks, program and
 image digests and validation evidence for each run, plus each data set's
 spread. Tick counts are CPU ticks for bare metal and POSIX milliseconds for
-Debian. The published value is the middle performance run by unrounded
+Linux. The published value is the middle performance run by unrounded
 throughput, with the validation result from the same round.
 The spread is the percentage by which the slowest score falls below the
-fastest. A spread above 1% on bare metal or 2% on Debian appears as
+fastest. A spread above 1% on bare metal or 2% on Linux appears as
 `unstable` in the summary and fails the record session.
 
 The runner prints the FROST revisions for the run and the measured reference.
 It checks each data set against the matching entry in the
 [X3 record](../sw/apps/coremark/scores.json) or the explicit reference.
+Linux scores require a reference for the same distribution.
 
 | Mode | Measured result | Reference with kept runs | Single-run reference |
 | --- | --- | --- | --- |
@@ -918,7 +918,7 @@ It checks each data set against the matching entry in the
 | Ordinary regression or subset | One measurement per data set | Slowest kept run for each data set less the tolerance | That run less the tolerance |
 
 The default allowed drop, where one applies, is 0.5% for bare metal and 1% for
-Debian and CoreMark-PRO. `--score-tolerance PCT` overrides all of them and
+Linux and CoreMark-PRO. `--score-tolerance PCT` overrides all of them and
 accepts a finite percentage from zero up to but excluding 100. Raise it for a
 run that replaces the reference after an intended change, because a missed
 threshold leaves only a partial record. A reference with one run per data set
@@ -926,7 +926,7 @@ falls in the last column.
 
 On-chip RAM runs at the CPU clock, so the on-chip thresholds apply at
 any CPU clock for the same target. DDR latency in cycles depends on the
-ratio of the CPU and memory clocks. Cached DDR, Sv39 and Debian therefore
+ratio of the CPU and memory clocks. Cached DDR, Sv39 and Linux therefore
 require the same clocks as the reference within one part per million.
 The runner reports changes in the compiler or program hash even when it
 cannot compare the rates. Linux also includes time

@@ -25,6 +25,7 @@ from fpga.coremark_results import (
     BASELINE,
     BOARD_CONFIG,
     ENVIRONMENTS,
+    LINUX_LABELS,
     MODES,
     Measurement,
     Record,
@@ -50,12 +51,16 @@ def _section(text: str, start: str, end: str, body: str) -> str:
 def _report_line(row: Measurement, ratio: str) -> str:
     """List benchmark options in addition to the flags printed by the port."""
     place = row.variant.split("-", 1)[0]
-    memory = {
-        "bram": "On-chip code, data and stack, 1:1 memory",
-        "ddr": f"DDR4 code, data and stack, MMU off, {ratio}:1 memory",
-        "sv39": f"DDR4 code, data and stack, MMU on, {ratio}:1 memory",
-        "linux": f"DDR4 code, data and stack, Debian Linux, {ratio}:1 memory",
-    }[place]
+    if row.system is not None:
+        memory = (
+            f"DDR4 code, data and stack, {LINUX_LABELS[row.system]}, {ratio}:1 memory"
+        )
+    else:
+        memory = {
+            "bram": "On-chip code, data and stack, 1:1 memory",
+            "ddr": f"DDR4 code, data and stack, MMU off, {ratio}:1 memory",
+            "sv39": f"DDR4 code, data and stack, MMU on, {ratio}:1 memory",
+        }[place]
     options = shlex.split(row.flags)
     for arg in row.extra_options():
         if not arg.startswith(
@@ -136,13 +141,21 @@ def _headline(ranked: list[Measurement]) -> str:
     """Lead the README with the highest score, then the highest on Linux."""
     best = ranked[0]
     place, mode = best.variant.split("-", 1)
+    where = (
+        f"on {LINUX_LABELS[best.system]}"
+        if best.system is not None
+        else ENVIRONMENTS[place].intro
+    )
     text = (
         f"**{best.coremark_per_mhz:.2f} [CoreMark®/MHz](#coremark)** "
-        f"{ENVIRONMENTS[place].intro} ({MODES[mode].intro})"
+        f"{where} ({MODES[mode].intro})"
     )
     if place != "linux":
-        linux = next(row for row in ranked if row.variant.startswith("linux-"))
-        text += f", and **{linux.coremark_per_mhz:.2f}** on Debian Linux"
+        linux = next(row for row in ranked if row.system is not None)
+        assert linux.system is not None
+        text += (
+            f", and **{linux.coremark_per_mhz:.2f}** on {LINUX_LABELS[linux.system]}"
+        )
     text += "."
     indent = " " * len(HEADLINE_START.rpartition("\n")[2])
     return textwrap.fill(
@@ -285,6 +298,8 @@ same scale. Each run lasts at least ten seconds and passes validation.
 def publish(path: Path, root: Path = ROOT) -> None:
     """Validate the input and both destinations before changing any file."""
     record = Record.read(path)
+    if record.linux_system == "ubuntu" and record.image_sha256 is None:
+        raise ValueError("publishing Ubuntu scores requires a full three-round record")
     result = documents(record, root)
     record.write(root / BASELINE, success=True)
     for document, text in result.items():
