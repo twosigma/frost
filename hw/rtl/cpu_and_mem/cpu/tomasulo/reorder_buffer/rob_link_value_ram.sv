@@ -180,17 +180,22 @@ module rob_link_value_ram #(
   logic [1:0] staged_lvt_link_q;
   // The LVT write decode reads this copy.
   (* max_fanout = 48 *) logic [1:0][ADDR_WIDTH-1:0] staged_lvt_addr_q;
-  // The read overrides use a separate copy of the staged addresses from
-  // the LVT write decode. Both copies sample the allocation address on
-  // every edge, including cycles when the caller resets or flushes.
-  (* keep = "true", equivalent_register_removal = "no" *)
-  logic [1:0][ADDR_WIDTH-1:0] staged_lvt_read_addr_q;
+  // Each 32-bit group of a binary read has its own override compares and
+  // final bank select. The one-hot head read overrides the rows directly.
+  // All address copies sample every edge, including reset and flush.
+  localparam int unsigned GroupBits = ONEHOT_READ ? DATA_WIDTH : 32;
+  localparam int unsigned ReadGroups = (DATA_WIDTH + GroupBits - 1) / GroupBits;
+  (* dont_touch = "true", keep = "true" *)
+  logic [ReadGroups-1:0][1:0][ADDR_WIDTH-1:0] staged_lvt_read_addr_q;
+
+  for (genvar g = 0; g < ReadGroups; g++) begin : g_read_address
+    (* keep = "true" *) always_ff @(posedge i_clk) staged_lvt_read_addr_q[g] <= i_alloc_address;
+  end
 
   always_ff @(posedge i_clk) begin
-    staged_lvt_we_q        <= i_alloc_enable;
-    staged_lvt_addr_q      <= i_alloc_address;
-    staged_lvt_read_addr_q <= i_alloc_address;
-    staged_lvt_link_q      <= i_alloc_branch;
+    staged_lvt_we_q   <= i_alloc_enable;
+    staged_lvt_addr_q <= i_alloc_address;
+    staged_lvt_link_q <= i_alloc_branch;
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -198,7 +203,7 @@ module rob_link_value_ram #(
   always_ff @(posedge i_clk) staged_copy_armed_q <= 1'b1;
   always_comb begin
     if (i_check_enable && staged_copy_armed_q) begin
-      p_staged_read_addr_copy : assert (staged_lvt_read_addr_q == staged_lvt_addr_q);
+      p_staged_read_addr_copy : assert (staged_lvt_read_addr_q == {ReadGroups{staged_lvt_addr_q}});
     end
   end
 `endif
@@ -207,8 +212,8 @@ module rob_link_value_ram #(
 `ifdef ROB_LINK_COPY_PROOF
   always @(posedge i_clk) begin
     if (!$initstate) begin
-      assert (staged_lvt_read_addr_q == staged_lvt_addr_q);
-      assert (staged_lvt_read_addr_q == $past(i_alloc_address));
+      assert (staged_lvt_read_addr_q == {ReadGroups{staged_lvt_addr_q}});
+      assert (staged_lvt_read_addr_q == {ReadGroups{$past(i_alloc_address)}});
     end
   end
 `endif
@@ -225,7 +230,7 @@ module rob_link_value_ram #(
   // ---------------------------------------------------------------------------
   // Read: bank select, then a 3-bank + zero data mux.
   // ---------------------------------------------------------------------------
-  logic [1:0] lvt_read_code;
+  logic [ReadGroups-1:0][1:0] lvt_read_code;
 
   if (ONEHOT_READ) begin : g_read_onehot
     // Apply staged overrides per entry before the one-hot LVT read.
@@ -235,7 +240,7 @@ module rob_link_value_ram #(
       for (int i = 0; i < RamDepth; i++) begin
         lvt_eff[i] = lvt[i];
         for (int s = 0; s < 2; s++) begin
-          if (staged_lvt_we_q[s] && (staged_lvt_read_addr_q[s] == ADDR_WIDTH'(i))) begin
+          if (staged_lvt_we_q[s] && (staged_lvt_read_addr_q[0][s] == ADDR_WIDTH'(i))) begin
             lvt_eff[i] = {1'b0, staged_lvt_link_q[s]};
           end
         end
@@ -243,17 +248,15 @@ module rob_link_value_ram #(
     end
 
     always_comb begin
-      lvt_read_code = '0;
+      lvt_read_code[0] = '0;
       for (int i = 0; i < RamDepth; i++) begin
-        if (i_read_onehot[i]) lvt_read_code |= lvt_eff[i];
+        if (i_read_onehot[i]) lvt_read_code[0] |= lvt_eff[i];
       end
     end
   end else begin : g_read_binary
     // Split the LVT read at the address MSB, then apply staged overrides.
     (* keep = "true" *)logic [1:0] lvt_read_lo;
     (* keep = "true" *)logic [1:0] lvt_read_hi;
-    (* keep = "true" *)logic [1:0] staged_read_hit;
-    (* keep = "true" *)logic [1:0] lvt_read_sel;
 
     if (ADDR_WIDTH > 1) begin : g_split
       assign lvt_read_lo = lvt[{1'b0, i_read_address[ADDR_WIDTH-2:0]}];
@@ -263,30 +266,40 @@ module rob_link_value_ram #(
       assign lvt_read_hi = lvt[RamDepth-1];
     end
 
-    always_comb begin
-      for (int s = 0; s < 2; s++) begin
-        staged_read_hit[s] = staged_lvt_we_q[s] && (staged_lvt_read_addr_q[s] == i_read_address);
+    for (genvar g = 0; g < ReadGroups; g++) begin : g_select
+      (* keep = "true" *) logic [1:0] staged_read_hit;
+      (* keep = "true" *) logic [1:0] lvt_read_sel;
+      always_comb begin
+        for (int s = 0; s < 2; s++) begin
+          staged_read_hit[s] = staged_lvt_we_q[s] &&
+              (staged_lvt_read_addr_q[g][s] == i_read_address);
+        end
       end
-    end
 
-    always_comb begin
-      lvt_read_sel = i_read_address[ADDR_WIDTH-1] ? lvt_read_hi : lvt_read_lo;
-      for (int s = 0; s < 2; s++) begin
-        if (staged_read_hit[s]) lvt_read_sel = {1'b0, staged_lvt_link_q[s]};
+      always_comb begin
+        lvt_read_sel = i_read_address[ADDR_WIDTH-1] ? lvt_read_hi : lvt_read_lo;
+        for (int s = 0; s < 2; s++) begin
+          if (staged_read_hit[s]) lvt_read_sel = {1'b0, staged_lvt_link_q[s]};
+        end
       end
+      assign lvt_read_code[g] = lvt_read_sel;
     end
-
-    assign lvt_read_code = lvt_read_sel;
   end
 
+  logic [DATA_WIDTH-1:0] link_value;
+  assign link_value = DATA_WIDTH'(link_read_data);
   (* keep = "true" *) logic [DATA_WIDTH-1:0] selected_value;
-  always_comb begin
-    case (lvt_read_code)
-      CodeLink: selected_value = DATA_WIDTH'(link_read_data);
-      CodeCdb0: selected_value = cdb_read_data[0];
-      CodeCdb1: selected_value = cdb_read_data[1];
-      default:  selected_value = '0;
-    endcase
+  for (genvar g = 0; g < ReadGroups; g++) begin : g_value
+    localparam int unsigned Base = g * GroupBits;
+    localparam int unsigned Bits = (DATA_WIDTH - Base < GroupBits) ? DATA_WIDTH - Base : GroupBits;
+    always_comb begin
+      case (lvt_read_code[g])
+        CodeLink: selected_value[Base+:Bits] = link_value[Base+:Bits];
+        CodeCdb0: selected_value[Base+:Bits] = cdb_read_data[0][Base+:Bits];
+        CodeCdb1: selected_value[Base+:Bits] = cdb_read_data[1][Base+:Bits];
+        default:  selected_value[Base+:Bits] = '0;
+      endcase
+    end
   end
 
   assign o_read_data = selected_value;
