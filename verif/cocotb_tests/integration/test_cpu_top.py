@@ -140,6 +140,7 @@ class System:
         self.error_status = 2  # SLVERR
         # Directed schedules count extra stalls from the first valid AR and
         # response latency from acceptance. Keep the original defaults otherwise.
+        self.channel_ready: Callable[[str], bool] | None = None
         self.ar_stalls: int | None = None
         self.ar_waited = 0
         self.read_delay: Callable[[int], int] | None = None
@@ -245,7 +246,11 @@ class System:
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
                 not reset
-                and (self.fast_axi or self.always_ready or self.cycle % period == 0)
+                and (
+                    self.channel_ready(name)
+                    if self.channel_ready
+                    else self.fast_axi or self.always_ready or self.cycle % period == 0
+                )
             )
         if self.ar_stalls is not None:
             d.i_axi_arready.value = int(not reset and self.ar_waited == self.ar_stalls)

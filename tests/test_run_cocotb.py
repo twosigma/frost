@@ -7586,13 +7586,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "l1d_lookup_cpu": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_l1d_lookup_cpu,"
-            "cocotb_tests.integration.test_l0_cached_store_race"
+            "cocotb_tests.integration.test_l0_cached_store_race,"
+            "cocotb_tests.integration.test_speculative_dma"
         ),
         hdl_toplevel_module="cpu_top",
         description=(
             "Flushed speculative L1D read slot drains under continuous L0-conflicting "
             "L1D hit/store traffic; plain cached stores that update or allocate L0 "
-            "dwords race same-sector DMA writes and meet CMOs, an AMO and an SC"
+            "dwords race same-sector DMA writes and meet CMOs, an AMO and an SC. "
+            "Check speculative loads, destructive device reads, capability tags "
+            "and post-fence DMA reads in a generated program"
         ),
         verilator_extra_args=(
             "--assert",
@@ -12027,6 +12030,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
 }
+
+TEST_REGISTRY["coherent_dma_random"] = replace(
+    TEST_REGISTRY["l1d_lookup_cpu"],
+    python_test_module="cocotb_tests.integration.test_speculative_dma",
+    description="Long random program racing coherent DMA, including post-fence reads",
+    extra_env=(("FROST_DMA_RANDOM", "1"),),
+    include_in_pytest=False,
+)
 
 TEST_REGISTRY["rvy_tagged_reuse"] = replace(
     TEST_REGISTRY["coherent_cpu_faults"],

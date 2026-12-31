@@ -152,6 +152,9 @@ LOCAL_GROUPS = {
     "Atomic message passing across an alias change at both ends of coherent DDR and a repaired reservation under external conflict": [
         "rva23_atomic_edges",
     ],
+    "Long coherent DMA race with randomized hart and AXI traffic": [
+        "coherent_dma_random",
+    ],
     "Full DMA delay and byte strobe sweep for L0-updating cached stores": [
         "l0_cached_store_race",
     ],

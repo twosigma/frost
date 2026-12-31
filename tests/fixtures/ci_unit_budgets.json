@@ -351,7 +351,7 @@
     "jtag_tap": 18,
     "l0_cached_store_aliases": 726,
     "l0_cached_store_vector": 533,
-    "l1d_lookup_cpu": 273,
+    "l1d_lookup_cpu": 301,
     "l2_slots_4x2": 83,
     "l2_stream_prefetcher": 33,
     "l2_stream_prefetcher_8": 24,
@@ -3993,7 +3993,7 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2434,
+    "Unit Tests A": 2459,
     "Unit Tests B": 7017,
     "Unit Tests C": 2562,
     "Unit Tests D": 2891,
@@ -7110,6 +7110,7 @@
     "description": "Add 2.2 times the local simulation time for extra checks sharing a model, rounded up to whole seconds. Use the same estimate for configurations that run the same cases.",
     "allowance_multiplier": 2.2,
     "previous_allowances": {
+      "l1d_lookup_cpu": 273,
       "x3_ecc_reader": 14,
       "x3_ecc_consumer": 14,
       "coherence_cbo_mgmt": 231,
@@ -7133,6 +7134,7 @@
       "fp_engine_equiv": 249
     },
     "simulation_seconds": {
+      "l1d_lookup_cpu": 12.46,
       "x3_ecc_reader": 0.55,
       "x3_ecc_consumer": 0.08,
       "coherence_cbo_mgmt": 0.75,
