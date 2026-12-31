@@ -702,8 +702,10 @@ register per cycle. Vector gathers (`vrgather.vv`, `vrgatherei16.vv`)
 pipeline index extraction and source reads at one element per cycle.
 The short path uses a saved `vs2` register at `LMUL <= 1`. The longer
 path reads the indexed register. Each path selects a 64-bit lane in
-parallel with decoding the element position within it. The gather mode
-and index validity enable just the selected element for broadcast.
+parallel with decoding the source byte of every byte of the repeated
+element. The gather mode and index validity then choose among the finished
+words, and the permute data takes the last select in front of the write
+data register.
 Slides and gathers keep operand-independent latency. A slide delivers
 its destination group to the mask lookup in the extract stage. A scalar
 gather initializes the same group register before the first write and

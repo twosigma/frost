@@ -317,46 +317,24 @@ module vec_int_exec #(
     endcase
   endfunction
 
-  // A gather supplies a byte offset. Compress supplies an element index
-  // that wraps at a register boundary. Select one 64-bit lane while
-  // decoding the position and width within that lane.
+  // Read the element at byte position pos of one register and repeat it over a
+  // 64-bit lane. Each byte of the lane selects its source byte with encoded
+  // bits: the lower ones, inside the element, are the byte's own position, the
+  // upper ones are the element's.
   function automatic logic [63:0] perm_broadcast(
-      input logic [VLEN-1:0] data, input logic [ByteBits-1:0] pos, input logic [1:0] w,
-      input logic by_element, input logic valid);
+      input logic [VLEN-1:0] data, input logic [ByteBits-1:0] pos, input logic [1:0] w);
     logic [Lanes-1:0][63:0] lanes;
-    logic [LaneBits-1:0] group;
-    logic [63:0] lane;
-    logic [1:0] idx16;
-    logic idx32;
-    logic [7:0] e8;
-    logic [15:0] e16;
-    logic [31:0] e32;
+    logic [7:0][7:0] lane;
+    logic [2:0] sel;
     lanes = data;
-    group = pos[ByteBits-1:3];
-    if (by_element) begin
-      unique case (w)
-        2'd0:    group = pos[ByteBits-1:3];
-        2'd1:    group = pos[ByteBits-2:2];
-        2'd2:    group = pos[ByteBits-3:1];
-        default: group = pos[ByteBits-4:0];
-      endcase
+    lane  = lanes[pos[ByteBits-1:3]];
+    for (int b = 0; b < 8; b++) begin
+      sel = 3'(b);
+      if (w != 2'd3) sel[2] = pos[2];
+      if (!w[1]) sel[1] = pos[1];
+      if (w == 2'd0) sel[0] = pos[0];
+      perm_broadcast[8*b+:8] = lane[sel];
     end
-    lane = lanes[group];
-    idx16 = by_element ? pos[1:0] : pos[2:1];
-    idx32 = by_element ? pos[0] : pos[2];
-    e8 = '0;
-    e16 = '0;
-    e32 = '0;
-    for (int i = 0; i < 8; i++) begin
-      e8 |= {8{valid && w == 2'd0 && pos[2:0] == 3'(i)}} & lane[8*i+:8];
-    end
-    for (int i = 0; i < 4; i++) begin
-      e16 |= {16{valid && w == 2'd1 && idx16 == 2'(i)}} & lane[16*i+:16];
-    end
-    for (int i = 0; i < 2; i++) begin
-      e32 |= {32{valid && w == 2'd2 && idx32 == 1'(i)}} & lane[32*i+:32];
-    end
-    perm_broadcast = {8{e8}} | {4{e16}} | {2{e32}} | ({64{valid && w == 2'd3}} & lane);
   endfunction
 
   function automatic logic [Bytes-1:0] perm_byte_en(input logic [ByteBits-1:0] boff,
@@ -1229,17 +1207,17 @@ module vec_int_exec #(
     ga_elem_be = perm_byte_en(ga_wb_dbyte[ByteBits-1:0], sew_q);
 
     // The scalar gather captures port zero. G3 uses the saved register,
-    // and G5 uses the later read. The mode and index validity qualify
-    // each local element select independently of lane selection.
+    // and G5 uses the later read. The mode and index validity enable the
+    // finished words, behind the element selection.
     ga_src_elem = extract_elem64(i_rdata[0], ga_sc_byte_q, sew_q);
-    ga_short_word = perm_broadcast(regs_q[0], ga_g3_byte_q, sew_q, 1'b0,
-                                   !ga_sc_q && ga_single_q && ga_g3_valid_q);
-    ga_long_word = perm_broadcast(i_rdata[0], ga_g5_byte_q, sew_q, 1'b0,
-                                  !ga_sc_q && !ga_single_q && ga_g5_valid_q);
+    ga_short_word = {64{!ga_sc_q && ga_single_q && ga_g3_valid_q}} &
+        perm_broadcast(regs_q[0], ga_g3_byte_q, sew_q);
+    ga_long_word = {64{!ga_sc_q && !ga_single_q && ga_g5_valid_q}} &
+        perm_broadcast(i_rdata[0], ga_g5_byte_q, sew_q);
     ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) | ga_short_word | ga_long_word;
     ga_rep_word = {Lanes{ga_word}};
-    cp_rep_word = {
-        Lanes{perm_broadcast(i_rdata[0], perm_ex_idx_q[ByteBits-1:0], sew_q, 1'b1, 1'b1)}};
+    // Compress supplies an element index, which wraps at the register boundary.
+    cp_rep_word = {Lanes{perm_broadcast(i_rdata[0], ByteBits'(perm_ex_idx_q << sew_q), sew_q)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
     cp_sel = cp_sel_q;
@@ -2396,7 +2374,6 @@ module vec_int_exec #(
     end else if (perm_wb_fire) begin
       waddr_q <= perm_waddr_d;
       wbe_q   <= perm_wbe_d;
-      wdata_q <= perm_wdata_d;
     end else if (state == PRE && scalar_move) begin
       // An insert writes only enabled low bytes. Keep the unused high bits.
       waddr_q       <= vd;
@@ -2679,6 +2656,10 @@ module vec_int_exec #(
     if (div_advance) div_g_q <= div_g_next;
     div_slice_q <= div_g_q >> sew_q;
     div_own_q   <= div_own;
+    // The permute data arrives last, so its select is the last one. In the
+    // permute states only the finished pipelines above precede it.
+    if (perm_wb_fire && !gm_valid_q[MulStages-1] && !red_last_sr_q[0] && !fx_valid_q)
+      wdata_q <= perm_wdata_d;
   end
 
 `ifndef SYNTHESIS
