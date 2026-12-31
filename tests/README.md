@@ -1295,6 +1295,8 @@ final statistics with measured cycles and retired instructions for both
 rendering and the CoreMark® timed loop. The loop cycles must equal CoreMark's ticks.
 The same module follows `hw/rtl/frost.f` and its nested filelists to check that
 inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
+The check also covers the native simulator's `hw/sim/rvy_options.mk` include
+and project modules statically imported by `sw/apps/compile_app.py`.
 
 `wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB hits,
 ITTAGE hits and cold returns in PD. It holds the JAL's allocation-time recovery

@@ -10,6 +10,7 @@
 !hw/sim/ddr_line_monitor.sv
 !hw/sim/sim_assertions.cpp
 !hw/sim/fix_verilator_mtask_ids.py
+!hw/sim/rvy_options.mk
 !hw/sim/native/
 !hw/sim/native/**
 hw/sim/native/sim_build/

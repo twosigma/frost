@@ -76,6 +76,14 @@ def _filelist_inputs(filelist: Path, visited: set[Path]) -> Iterator[Path]:
             yield resolve(token)
 
 
+def _root_includes(makefile: Path) -> set[Path]:
+    """Return the files named by a makefile's `include $(ROOT)/...` lines."""
+    text = makefile.read_text(encoding="utf-8")
+    return {
+        REPO_ROOT / name for name in re.findall(r"(?m)^include \$\(ROOT\)/(\S+)", text)
+    }
+
+
 def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
     """Collect local COPY mappings before the demo's build commands."""
     copies: list[tuple[Path, Path]] = []
@@ -96,7 +104,7 @@ def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
 
 
 def test_demo_docker_stages_external_inputs() -> None:
-    """Check staging for filelist inputs and statically imported build modules."""
+    """Check staging for filelist, native Makefile and imported module inputs."""
     dockerfile = REPO_ROOT / "demo/Dockerfile"
     copies = _demo_build_copies(dockerfile)
     rules = []
@@ -116,7 +124,10 @@ def test_demo_docker_stages_external_inputs() -> None:
         for path in checkout.closure(["sw/apps/compile_app.py"], imports_only=True)
     }
     assert REPO_ROOT / "fpga/common/zvvm.py" in modules
-    inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set())) | modules
+    includes = _root_includes(REPO_ROOT / "hw/sim/native/Makefile")
+    assert REPO_ROOT / "hw/sim/rvy_options.mk" in includes
+    filelist_inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))
+    inputs = filelist_inputs | includes | modules
     for source in sorted(inputs):
         relative = source.relative_to(REPO_ROOT)
         if relative.is_relative_to("hw/rtl"):
