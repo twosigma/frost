@@ -2494,9 +2494,9 @@ package riscv_pkg;
   // priority over the PMA refusal. Other refused walks have PBMT zero.
   // DFAULT_MISALIGN never occurs here.
   //
-  // pbmt is the leaf's PBMT field (never 3). A successful NC/IO DDR
-  // translation uses the alias PPN (pbmt_leaf_ppn); a refused leaf keeps the
-  // original PPN. TLB fills store the PPN and field together. PBMT occupies
+  // pbmt is the leaf's PBMT field (never 3). For NC/IO the first page
+  // selects the alias PPN even if a later page in the leaf causes an access
+  // fault. TLB fills store the PPN and field together. PBMT occupies
   // the most significant bits of the packed response.
   typedef struct packed {
     logic [1:0] pbmt;
