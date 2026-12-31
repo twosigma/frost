@@ -6506,7 +6506,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, split-page retries, invalidation during leaf "
+            "Head vector translation, split-page sector ranges and retries, invalidation during leaf "
             "checks, walk-fault cause and latency, "
             "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
@@ -6525,7 +6525,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, split-page retries, invalidation during leaf "
+            "Head vector translation, split-page sector ranges and retries, invalidation during leaf "
             "checks, walk-fault cause and latency, "
             "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
@@ -6544,7 +6544,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, split-page retries, invalidation during leaf "
+            "Head vector translation, split-page sector ranges and retries, invalidation during leaf "
             "checks, walk-fault cause and latency, "
             "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
@@ -6804,7 +6804,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, PMU handshake timing and stall priority, "
+                f"reordered line-client responses, reversed two-page loads, "
+                f"PMU handshake timing and stall priority, "
                 f"drain after a single arithmetic commit, whole moves, mixed-width chains, "
                 f"packed source reservations during loads, "
                 f"store and load completion collisions, context reuse, "

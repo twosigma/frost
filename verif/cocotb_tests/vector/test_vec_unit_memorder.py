@@ -55,6 +55,11 @@ from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.memory_service import Command, Service
 from cocotb_tests.vector.test_vec_crypto_exec import execute as execute_crypto
 from cocotb_tests.vector.test_vec_engine import Model
+from cocotb_tests.vector.test_vec_head_mmu import (
+    SPLIT_FRAMES,
+    SPLIT_VPN,
+    ReversedPageLoad,
+)
 from cocotb_tests.vector.test_vec_unit_offhead import (
     MASK64,
     ROB_DEPTH,
@@ -491,6 +496,7 @@ class Harness:
         self.retired_memory: set[int] = set()
         self.checking = False
         self.response_delay: int | None = None
+        self.first_reply_delay: int | None = None
         self.flush_retired = False
         self.flushed = False
         self.early_load = vector_option(dut, "EARLY_LOAD")
@@ -761,6 +767,8 @@ class Harness:
             if self.response_delay is not None
             else self.rng.choice([0, 1, 2, 5, 9, 17, 23])
         )
+        if self.first_reply_delay is not None:
+            delay, self.first_reply_delay = self.first_reply_delay, None
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
     def release_vmt(self, done_mask: int) -> None:
@@ -929,6 +937,7 @@ async def check_program(
     lmul: int = 1,
     mem: dict[int, int] | None = None,
     response_delay: int | None = None,
+    first_reply_delay: int | None = None,
 ) -> dict[str, int]:
     """Run program on the DUT and against the reference; return overlap counts."""
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -936,6 +945,7 @@ async def check_program(
     init_mem = dict(mem) if mem is not None else initial_memory(rng)
     h = Harness(dut, rng, init_mem)
     h.response_delay = response_delay
+    h.first_reply_delay = first_reply_delay
     await h.bench.reset()
     await h.run(program, lmul=lmul)
     assert sorted(h.free_vmt) == [0, 1, 2, 3]
@@ -958,6 +968,51 @@ def check_memory(h: Harness, ref: Reference) -> None:
 def stride(vlen: int) -> int:
     """Return the bytes of one register."""
     return vlen // 8
+
+
+class SplitLoadHarness(Harness):
+    """Use the head bench's split mapping and the memory-order byte checker."""
+
+    def predict(self, program: list[Op], lmul: int) -> None:
+        """Keep logical byte order while translating each expected sector."""
+        super().predict(program, lmul)
+        (cmd,) = self.plans[0]
+        cmd.sectors = {
+            (SPLIT_FRAMES[(va >> 12) - SPLIT_VPN] << 12) | (va & 4095): lanes
+            for va, lanes in cmd.sectors.items()
+        }
+        self.split = ReversedPageLoad(self.vlen // 8)
+
+    def observe(self) -> None:
+        """Sample the head's walks and descriptor at the same edge as the VMU."""
+        self.split.observe(self.dut)
+
+    def respond(self) -> dict[str, int]:
+        """Keep the first page outstanding until the second page has replied."""
+        return self.split.respond(self.pending)
+
+
+@cocotb.test()
+async def test_reversed_page_replies(dut: Any) -> None:
+    """Verify every byte, write strobe and VMT release of a translated load."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    base = (SPLIT_VPN << 12) + 4088
+    size = len(dut.u_engine.o_xr_data) // 8
+    # The instruction model reads virtual bytes. The line client reads
+    # the same pattern at two nonadjacent physical addresses.
+    mem = {base + i: i + 1 for i in range(size)}
+    for i in range(size):
+        page, offset = divmod(4088 + i, 4096)
+        mem[(SPLIT_FRAMES[page] << 12) + offset] = i + 1
+    h = SplitLoadHarness(dut, random.Random(81), mem)
+    await h.bench.reset()
+    h.bench.set_state(i_translate=1)
+    await h.run([Op("vle", vd=8, addr=base)], limit=300)
+    (cmd,) = h.service.history
+    assert next(iter(cmd.issued)) >> 12 == SPLIT_FRAMES[0]
+    assert next(iter(cmd.returned)) >> 12 == SPLIT_FRAMES[1]
+    assert h.split.replies == [rid for rid, _ in reversed(cmd.issued.values())]
+    assert len(cmd.written) == size and cmd.finished
 
 
 class HeadRedirectHarness(Harness):
@@ -2053,7 +2108,12 @@ async def test_early_load_write_order(dut: Any, lmul: int) -> None:
             Op("vle", vd=4, addr=BASE + (2 * k + 1) * span),
             Op("vse", vd=4, addr=BASE + 4096 + k * span),
         ]
-    events = await check_program(dut, 0x3E1 + 16 * lmul + vlen, program, lmul=lmul)
+    # At VLEN 128 even LMUL 2 fits in one sector. Random delays can
+    # let all 14 older loads finish before their younger replies. Hold
+    # the first sector back and keep random service for the remaining IDs.
+    events = await check_program(
+        dut, 0x3E1 + 16 * lmul + vlen, program, lmul=lmul, first_reply_delay=128
+    )
     dut._log.info(f"VLEN={vlen} LMUL={lmul} overlap events {events}")
     answered = events.get("younger_load_answered_first", 0)
     assert bool(answered) == vector_option(dut, "EARLY_LOAD"), events
