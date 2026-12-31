@@ -421,8 +421,9 @@ module frost_rvfi_platform #(
   // The NIC registers the same next value to keep its local reset in step.
   logic rst_core_next;
   assign rst_core_next = i_rst || dbg_ndmreset;
-  // Limit reset fanout per replica.
-  (* max_fanout = 256 *) logic rst_core;
+  // Limit reset fanout per replica. The core starts in reset before its
+  // first clock edge, as it does in the platform with soc_top.
+  (* max_fanout = 256 *) logic rst_core = 1'b1;
   always_ff @(posedge i_clk) rst_core <= rst_core_next;
   assign o_soc_rst = rst_core;
   // CPU and cache ownership reset on the first asserted reset edge.

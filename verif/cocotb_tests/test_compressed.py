@@ -32,7 +32,6 @@ import random
 from itertools import product
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge
 from typing import Any
 
@@ -59,6 +58,7 @@ from encoders.op_tables import (
     C_ALU_REG,
 )
 from encoders.instruction_encode import IType, RType, enc_csr
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_ooo.perf.csr_state import CSR_CASES, FCSR, MSCRATCH, CsrState
 from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.retirement_stream import Result, run_stream
@@ -120,7 +120,7 @@ class CompressedHarness:
             self.dut_if.write_register(reg, registers[reg] if registers else 0)
         self.dut_if.instruction = NOP_INSTRUCTION
 
-        Clock(self.dut_if.clock, config.clock_period_ns, unit="ns").start()
+        start_clock_low(self.dut, config.clock_period_ns)
         await self.dut_if.reset_dut(config.reset_cycles)
 
         # These tests never store, so with empty expected-write queues any

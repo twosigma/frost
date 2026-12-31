@@ -17,8 +17,9 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+
+from cocotb_tests.clock_start import start_clock_low
 
 CLOCK_PERIOD_NS = 10
 
@@ -47,7 +48,6 @@ def _pack_line(words: list[int]) -> int:
 
 
 def _clear_inputs(dut: Any, *, boot_addr: int) -> None:
-    dut.i_rst.value = 0
     dut.i_boot_addr.value = boot_addr
     dut.i_disable_branch_prediction.value = 0
     dut.i_stall.value = 0
@@ -129,7 +129,6 @@ async def test_collapsed_boundary_self_loop_eviction_requires_word1(
        - once L1 returns (clean data or bus error), 0x8000_1000 emits
          TRUE_INSTR (or an instruction access fault when l1_error=True).
     """
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut, boot_addr=PC_ENTRY_JUNK)
 
     nop_line = _pack_line([NOP_INSTR] * 8)
@@ -140,7 +139,7 @@ async def test_collapsed_boundary_self_loop_eviction_requires_word1(
         LINE_L1: _pack_line([TRUE_INSTR] + [NOP_INSTR] * 7),
     }
 
-    dut.i_rst.value = 1
+    start_clock_low(dut, CLOCK_PERIOD_NS)
     for _ in range(3):
         await _step(dut)
     dut.i_rst.value = 0
@@ -407,7 +406,6 @@ async def test_bare_cross_tier_pd_call_above_phys_addr_faults_without_fetching(
     the full-width bare PMA check must raise an instruction access fault and
     suppress every L1I line request and page-table walk.
     """
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     uncached_pc = 0x0000_0000
     high_tgt = (
         1 << 32
@@ -415,7 +413,7 @@ async def test_bare_cross_tier_pd_call_above_phys_addr_faults_without_fetching(
     _clear_inputs(dut, boot_addr=uncached_pc)
     dut.i_fetch_translation_active.value = 0
 
-    dut.i_rst.value = 1
+    start_clock_low(dut, CLOCK_PERIOD_NS)
     for _ in range(3):
         await _step(dut)
     dut.i_rst.value = 0

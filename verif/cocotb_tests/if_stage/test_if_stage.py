@@ -24,8 +24,8 @@ import random
 from typing import Any, NamedTuple
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_structs import (
     FROM_EX_FIELDS,
     IF_TO_PD_FIELDS,
@@ -243,7 +243,6 @@ def _clear_inputs(dut: Any, *, boot_addr: int = BASE_PC) -> None:
     dut.i_walk_req_ready.value = 0
     dut.i_walk_resp_valid.value = 0
     dut.i_walk_resp.value = 0
-    _drive_pipeline_ctrl(dut, {})
     _drive_trap_ctrl(dut, {})
     dut.i_frontend_state_flush.value = 0
     dut.i_flush_all.value = 0
@@ -286,10 +285,10 @@ async def _reset_dut(
     enable_bp: bool = False,
 ) -> None:
     assert len(dut.i_instr_sideband) == 2 * SIDEBAND_WIDTH
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut, boot_addr=boot_addr)
     dut.i_disable_branch_prediction.value = int(not enable_bp)
-    _drive_pipeline_ctrl(dut, {"reset": 1})
+    reset = _pack_struct(PIPELINE_CTRL_FIELDS, {"reset": 1})
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_pipeline_ctrl=reset)
     await _step(dut)
     await _step(dut)
     _drive_pipeline_ctrl(dut, {"reset": 0})

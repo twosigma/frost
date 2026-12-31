@@ -17,8 +17,8 @@
 from dataclasses import dataclass
 from typing import Any
 
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
 from config import RVY
 from utils.packed_structs import assert_port_width, pack_struct
@@ -93,7 +93,7 @@ async def _cycle(dut: Any) -> None:
 async def _setup(dut: Any) -> None:
     assert_port_width(dut.i_walk_resp, PTW_RESP_FIELDS)
     assert_port_width(dut.i_tlb_flush, TLB_FLUSH_FIELDS)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     for name in (
         "i_rst_n",
         "i_sum",

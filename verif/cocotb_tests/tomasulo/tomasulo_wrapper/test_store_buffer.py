@@ -32,10 +32,10 @@ from collections import Counter, deque
 from typing import Any, NamedTuple
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from config import VAL_W
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.mmu.dmmu_driver import Leaf
 from cocotb_tests.tomasulo.load_queue.lq_interface import unpack_lq_addr_update
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
@@ -194,7 +194,7 @@ async def accept_drain(
 
 async def start_bench(dut: Any) -> TomasuloInterface:
     """Reset the wrapper with a modeled coherent cache and an idle CMO port."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     tb = TomasuloInterface(dut)
     tb.model_coherent_cache = True
     initialize_rvy_inputs(dut)
@@ -417,7 +417,7 @@ class OrderedMemory:
         self.tb = TomasuloInterface(dut)
         self.rng = random.Random(0xB0FF)
         self.credit = 0.0
-        Clock(dut.i_clk, 10, unit="ns").start()
+        start_clock_low(dut, 10, i_rst_n=0)
         cocotb.start_soon(self._serve())
 
     def physical(self, address: int) -> int:

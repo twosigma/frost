@@ -18,11 +18,11 @@ from collections import Counter
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN, RVY, XLEN
 from models import rvy_cap_model
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     pack_fu_complete,
     unpack_cdb_broadcast,
@@ -93,8 +93,7 @@ def jalr_link_operand(link: int) -> dict[str, int]:
 
 async def setup_test(dut: Any) -> TomasuloInterface:
     """Initialize clock, wrapper interface, and reset DUT."""
-    clock = Clock(dut.i_clk, 10, unit="ns")
-    clock.start()
+    start_clock_low(dut, 10, i_rst_n=0)
     dut_if = TomasuloInterface(dut)
     initialize_rvy_inputs(dut)
     await dut_if.reset_dut()

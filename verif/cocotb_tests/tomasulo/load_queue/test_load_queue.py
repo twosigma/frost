@@ -30,8 +30,8 @@ from typing import Any
 
 import cocotb
 import pytest
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.byte_coverage import Cases
 from config import MASK32, MASK64, MASK_XLEN, RVY
 from models import rvy_cap_model as cap
@@ -86,7 +86,7 @@ async def step_past_probe_verdict(dut_if: LQInterface, address: int) -> None:
 
 async def setup(dut: Any) -> tuple[LQInterface, LQModel]:
     """Start clock, reset DUT, and return interface and model."""
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_rst_n=0)
     dut_if = LQInterface(dut)
     model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
     await dut_if.reset_dut()

@@ -38,7 +38,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 from cocotb_tests.clock_start import start_clock_low
@@ -331,7 +330,7 @@ async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
     config = TestConfig()
     interface = DUTInterface(dut)
     trace = _ProgramTrace(interface)
-    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
     await trace.reset(config.reset_cycles)
 
     trace.marker(1, _MTVEC >> 8)
@@ -421,7 +420,7 @@ async def _run_fault_program(
 
     interface = DUTInterface(dut)
     trace = _ProgramTrace(interface)
-    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
     await trace.reset(config.reset_cycles)
     read, write = CSRS["csrrs"], CSRS["csrrw"]
     illegal = all(cause == 2 for _, _, cause in cases)
@@ -539,7 +538,7 @@ async def _check_machine_traps(
     nop = 0x00000013
     dut_if.instruction = nop
     dut.i_interrupts_reg.value = 0
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
     await dut_if.reset_dut(config.reset_cycles)
     # Empty expected-write queues reject stores by a faulting instruction.
     cocotb.start_soon(MemoryModel(dut).driver_and_monitor([]))
@@ -711,7 +710,7 @@ async def run_directed_interrupt_trap_test(
     for i in range(1, 32):
         dut_if.write_register(i, state.register_file_current[i])
 
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
 
     await dut_if.reset_dut(config.reset_cycles)
 
@@ -976,7 +975,7 @@ async def sweep_mret_interrupt_race(
     d = dut.device_under_test
     trap_unit = d.trap_unit_inst
     csr = d.csr_file_inst
-    Clock(clk, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
 
     # Retirements and control takes, sampled after every rising edge so that
     # stall cycles are not skipped, plus the CSR state one cycle after each
@@ -1250,7 +1249,7 @@ class WfiBench:
         self.csrrs = CSRS["csrrs"]
         self.takes: list[tuple[bool, bool]] = []  # (WFI at the valid head, to S)
         self.entries: list[tuple[int, int, int, int]] = []  # mepc, mcause, sepc, scause
-        Clock(self.clk, self.config.clock_period_ns, unit="ns").start()
+        start_clock_low(dut, self.config.clock_period_ns)
         cocotb.start_soon(self._monitor())
 
     async def _monitor(self) -> None:
@@ -1819,7 +1818,7 @@ async def run_directed_csrsi_enable_mie_test(
     for i in range(1, 32):
         dut_if.write_register(i, state.register_file_current[i])
 
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
@@ -2047,7 +2046,7 @@ async def run_directed_interrupt_commit_race_test(
 
     config = config or TestConfig()
     interface = DUTInterface(dut)
-    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
     mem_base = 0x400
     marker_regs = range(5, 32)
     timer_cause = (1 << (XLEN - 1)) | 7
@@ -3244,6 +3243,25 @@ if RVY:
     )
     async def test_rvy_refused_history(dut: Any, case: str) -> None:
         """Only permitted control flow owns FTQ entries and trains fetch history."""
+        if case != "first_bne":
+            await _check_rvy_refused_history(dut, case)
+            return
+
+        from cocotb.handle import Force, Release
+
+        # Keep the refused BNE's fall-through partner and drive a younger
+        # taken branch to recover before the capability fault can retire.
+        fetch = dut.device_under_test.if_stage_inst
+        fetch.dir_taken_f0.value = Force(0)
+        fetch.f1_tage_cov.value = Force(0)
+        try:
+            await _check_rvy_refused_history(dut, case)
+        finally:
+            fetch.dir_taken_f0.value = Release()
+            fetch.f1_tage_cov.value = Release()
+
+    async def _check_rvy_refused_history(dut: Any, case: str) -> None:
+        """Check the decoded branch class, qualified history and younger recovery."""
         from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
         from encoders.instruction_encode import enc_b, enc_i_jalr, enc_j, enc_lui, enc_r
         from utils.packed_structs import unpack_struct

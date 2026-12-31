@@ -72,6 +72,17 @@ ANY_SIGNAL_PATH_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\[\d+\])?(?:\.[A-Za-z_]\w*(?:\[\d+\])?)*$"
 )
 MAX_LOG_READ_BYTES = 1024 * 1024
+RTL_PATH_HELPERS = frozenset(
+    {
+        "_get_signal",
+        "_lookup_signal",
+        "_first_signal",
+        "_signal",
+        "_packed_struct",
+        "_struct_field",
+    }
+)
+DYNAMIC_PATH_HELPERS = RTL_PATH_HELPERS | {"getattr", "hasattr"}
 
 SV_KEYWORDS = frozenset(
     """
@@ -588,6 +599,64 @@ def resolve_rtl_path(
     return []
 
 
+def _is_modeled_memory(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, parameter: ast.arg
+) -> bool:
+    """Recognize a dictionary parameter when it uses dictionary attributes."""
+    annotation = parameter.annotation
+    memory_type = (
+        annotation.value if isinstance(annotation, ast.Subscript) else annotation
+    )
+    if not isinstance(memory_type, ast.Name) or memory_type.id != "dict":
+        return False
+
+    nodes = tuple(ast.walk(function))
+    aliases = {parameter.arg}
+    assignments = [
+        (target.id, node.value.id)
+        for node in nodes
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        and isinstance(node.value, ast.Name)
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    ]
+    for _ in assignments:
+        added = {
+            target for target, source in assignments if source in aliases
+        } - aliases
+        if not added:
+            break
+        aliases.update(added)
+
+    def refers_to_memory(expression: ast.AST) -> bool:
+        while isinstance(expression, (ast.Attribute, ast.Subscript)):
+            expression = expression.value
+        return isinstance(expression, ast.Name) and expression.id in aliases
+
+    dict_attributes = frozenset(dir({}))
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and refers_to_memory(node.value):
+            if not isinstance(node.value, ast.Name) or node.attr not in dict_attributes:
+                return False
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in DYNAMIC_PATH_HELPERS
+            and len(node.args) >= 2
+            and refers_to_memory(node.args[0])
+        ):
+            key = node.args[1]
+            if (
+                node.func.id not in ("getattr", "hasattr")
+                or not isinstance(node.args[0], ast.Name)
+                or not isinstance(key, ast.Constant)
+                or not isinstance(key.value, str)
+                or key.value not in dict_attributes
+            ):
+                return False
+    return True
+
+
 @functools.cache
 def extract_bench_dut_paths(
     py_path: Path,
@@ -1000,13 +1069,9 @@ def extract_bench_dut_paths(
                     add_candidate(jnode.lineno, expanded, allow_single_segment=True)
 
     for call_node in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
-        if isinstance(call_node.func, ast.Name) and call_node.func.id in (
-            "_get_signal",
-            "_lookup_signal",
-            "_first_signal",
-            "_signal",
-            "_packed_struct",
-            "_struct_field",
+        if (
+            isinstance(call_node.func, ast.Name)
+            and call_node.func.id in RTL_PATH_HELPERS
         ):
             if len(call_node.args) >= 2:
                 arg = call_node.args[1]
@@ -1334,17 +1399,7 @@ def extract_bench_dut_paths(
             )
         elif (
             isinstance(expr, ast.Call)
-            and ast.unparse(expr.func)
-            in (
-                "getattr",
-                "hasattr",
-                "_get_signal",
-                "_lookup_signal",
-                "_first_signal",
-                "_signal",
-                "_packed_struct",
-                "_struct_field",
-            )
+            and ast.unparse(expr.func) in DYNAMIC_PATH_HELPERS
             and len(expr.args) >= 2
         ):
             call_fn = ast.unparse(expr.func)
@@ -1684,9 +1739,11 @@ def extract_bench_dut_paths(
             if "soc" in arg_names and "dut" not in arg_names:
                 aliases.setdefault("soc", {"cpu_and_memory_subsystem.soc"})
             if "memory" in arg_names and "dut" not in arg_names:
-                aliases.setdefault(
-                    "memory", {"cpu_and_memory_subsystem.soc.instruction_memory"}
-                )
+                parameter = fn_node.args.args[arg_names.index("memory")]
+                if not _is_modeled_memory(fn_node, parameter):
+                    aliases.setdefault(
+                        "memory", {"cpu_and_memory_subsystem.soc.instruction_memory"}
+                    )
             if "bank" in arg_names and "dut" not in arg_names:
                 aliases.setdefault(
                     "bank",
@@ -2313,9 +2370,11 @@ def test_forceable_overlays_have_public_flat_rw_rules() -> None:
 def test_visibility_resolver_handles_tuples_classes_early_return_and_concat(
     tmp_path: Path,
 ) -> None:
-    """Tuple unpacking, class members, early-return guards, and string concat resolve."""
+    """Resolve structured handle aliases while allowing ordinary Python data."""
     bench = tmp_path / "structured_bench.py"
     bench.write_text(
+        "def sample_memory(memory: dict[int, int]):\n"
+        "    return memory.get(0, 0)\n"
         "class Watcher:\n"
         "    def __init__(self, top):\n"
         "        self.soc = top.cpu_and_memory_subsystem.soc\n"
@@ -2335,6 +2394,35 @@ def test_visibility_resolver_handles_tuples_classes_early_return_and_concat(
     assert not unresolved, unresolved
     leaves = {item.split("(leaf ", 1)[1].split(" ", 1)[0] for item in uncovered}
     assert leaves == {"frost.i_rst_n", "soc_top.mtime", "soc_top.mtimecmp"}, uncovered
+
+
+@pytest.mark.parametrize(
+    ("body", "suffix"),
+    [
+        ("return memory.secret_rtl_sig.value", ".secret_rtl_sig"),
+        ("return memory.value", ""),
+        ("alias = memory\n    return alias.secret_rtl_sig.value", ".secret_rtl_sig"),
+        ("return getattr(memory, 'secret_rtl_sig').value", ".secret_rtl_sig"),
+        ("return _get_signal(memory, 'secret_rtl_sig').value", ".secret_rtl_sig"),
+    ],
+)
+def test_visibility_resolver_checks_hdl_attributes_on_annotated_memory(
+    tmp_path: Path, body: str, suffix: str
+) -> None:
+    """An annotation cannot hide an instruction-memory handle access."""
+    bench = tmp_path / "annotated_memory.py"
+    bench.write_text(
+        f"def helper(memory: dict[int, int]):\n    {body}\n", encoding="utf-8"
+    )
+    paths, _ = extract_bench_dut_paths(bench)
+    path = "cpu_and_memory_subsystem.soc.instruction_memory" + suffix
+    line = body.count("\n") + 2
+    assert (line, path, False) in paths
+    if suffix:
+        unresolved, _ = check_bench_paths_against_rules(
+            build_rtl_hierarchy(), [], (bench,)
+        )
+        assert f"{bench}:{line}: {path}" in unresolved
 
 
 @pytest.mark.parametrize(

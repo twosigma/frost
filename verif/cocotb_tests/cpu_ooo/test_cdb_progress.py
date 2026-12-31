@@ -18,10 +18,10 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.handle import Force, Release
 from cocotb.triggers import FallingEdge, ReadOnly
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.test_helpers import DUTInterface
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import unpack_fu_complete
@@ -109,7 +109,7 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
     """A head square root survives two-lane competition from younger instructions."""
     cpu = DUTInterface(dut)
     cpu.instruction = 0x13
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10)
     await cpu.reset_dut()
     b = dut.device_under_test.u_tomasulo
     start = int(dut.o_pc.value)
@@ -255,7 +255,7 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
     """Check recovery before a full wakeup and track the last INT row to issue."""
     cpu = DUTInterface(dut)
     cpu.instruction = 0x13
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10)
     await cpu.reset_dut()
     b = dut.device_under_test.u_tomasulo
     rs = b.u_int_rs
