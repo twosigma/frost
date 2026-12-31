@@ -232,7 +232,8 @@ timers, the loader, and Hello World follow the divided clock; DDR and
 Ethernet keep their own clocks. By default the build uses one
 `RuntimeOptimized` placement and one `RuntimeOptimized` run per routing step.
 A second route can run if optimization after the first route fails to produce
-a final checkpoint. Divided-clock builds skip the root README utilization update.
+a final checkpoint. Divided-clock builds do not update the
+[utilization table](#fpga-resource-utilization).
 
 Loading and hardware regression assume the full-rate clock on X3. For a divided
 build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
@@ -264,7 +265,7 @@ X3 includes the 256-bit vector unit with `misa.V` advertised by default.
 (`VECTOR=0`, `VECTOR_ADVERTISE=0`). The setting is recorded with the
 synthesized checkpoint: a resumed build must give the same choice, so a plain
 `x3` command does not resume a `--no-vector` checkpoint. A `--no-vector` build
-does not refresh the utilization table in the top-level README. The loader and
+does not refresh the [utilization table](#fpga-resource-utilization). The loader and
 `hw_regression.py` have no matching option and treat every X3 image as the
 vector configuration, including the device tree they build for Linux, so use
 the default image for vector applications and Linux.
@@ -401,7 +402,7 @@ match the checkpoint's FP lane count, switches and `gty_rx_eq` before opening or
 checkpoint or launching Vivado. Older checkpoints without a recorded `gty_rx_eq`
 are treated as unknown and require a new synthesis. An X3 build with a
 non-default switch, `--vector-fp-lanes 2` or `FROST_GTY_RX_EQ=DFE` does
-not refresh the utilization table in the top-level README.
+not refresh the [utilization table](#fpga-resource-utilization).
 
 ## Cluster memory links
 
@@ -479,7 +480,8 @@ A benchmark score is compared where a baseline matches the board and clocks
 
 A build resumed from an X3 checkpoint must select the checkpoint's design; on the
 VCU118 it takes the design from the checkpoint. An RVY build, or one at a clock
-other than the rated one, does not update the utilization table in the root README.
+other than the rated one, does not update the
+[utilization table](#fpga-resource-utilization).
 
 ## Profiling counters
 
@@ -1125,9 +1127,9 @@ final endpoint passes.
 | `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`, case-sensitive; unset or empty selects `LPM`). Persisted in netlist metadata and enforced on resume, fork, sweep, report promotion, and FPGA image handoff (also selectable via `--gty-rx-eq`). |
 
 Promoted reports and checkpoints always use zero added uncertainty. Only
-full-rate reference X3 builds in the default directory update the utilization
-table in the root README. The build passes the just-completed stage to the
-summary script. When run directly,
+full-rate reference X3 builds without RVY in the default directory update the
+[utilization table](#fpga-resource-utilization) below. The build passes the
+just-completed stage to the summary script. When run directly,
 `./fpga/build/extract_timing_and_util_summary.py` uses the last completed
 stage recorded in `completed_reports.json`. This includes optimization after
 routing and the second route even when the result stays at that stage.
@@ -1146,7 +1148,7 @@ it into a new build directory:
 ```
 
 The destination must not exist yet. The fork keeps its reports and bitstream
-in its own directory and leaves the README alone. Continue it with its
+in its own directory and leaves the utilization table alone. Continue it with its
 `--build-dir` and a `--start-at` step, without `--snapshot-physopt-from`. If
 routing closes timing, the fork writes `final.dcp` and a bitstream even with
 `--stop-after route`.
@@ -1175,6 +1177,8 @@ routing closes timing, the fork writes `final.dcp` and a bitstream even with
 | PLL | 3 | 22 | 13.6% |
 
 <!-- FPGA_UTILIZATION_END -->
+
+The table shows an X3 build made with `--no-rvy`.
 
 ## ILA captures
 

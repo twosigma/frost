@@ -14,7 +14,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Refresh the root README's FPGA utilization table from the verified reference build."""
+"""Refresh the FPGA guide's utilization table from the verified reference build."""
 
 import re
 import sys
@@ -38,7 +38,7 @@ STAGE_LABELS = {
     "post_synth": "post-synthesis",
 }
 
-# Delimit the generated README section.
+# Delimit the generated section of fpga/README.md.
 README_UTIL_START = "<!-- FPGA_UTILIZATION_START -->"
 README_UTIL_END = "<!-- FPGA_UTILIZATION_END -->"
 
@@ -269,7 +269,7 @@ def collect_all_board_utilization(
 
 
 def format_readme_utilization_section(all_util: dict[str, dict[str, Any]]) -> str:
-    """Format utilization data as markdown tables for the README."""
+    """Format utilization data as markdown tables for the FPGA guide."""
     lines = [
         README_UTIL_START,
         "",
@@ -381,45 +381,22 @@ def format_readme_utilization_section(all_util: dict[str, dict[str, Any]]) -> st
 def update_readme_utilization(
     script_dir: Path, all_util: dict[str, dict[str, Any]]
 ) -> bool:
-    """Write the utilization section to README.md; return whether it was written."""
+    """Replace the marked section of fpga/README.md; return whether it was written."""
     # The script lives under fpga/build/.
-    repo_root = script_dir.parent.parent
-    readme_path = repo_root / "README.md"
+    readme_path = script_dir.parent / "README.md"
 
     if not readme_path.exists():
-        print(f"Warning: README.md not found at {readme_path}")
+        print(f"Warning: FPGA guide not found at {readme_path}")
         return False
 
-    readme_content = readme_path.read_text()
-    new_section = format_readme_utilization_section(all_util)
+    before, start, rest = readme_path.read_text().partition(README_UTIL_START)
+    _, end, after = rest.partition(README_UTIL_END)
+    if not start or not end:
+        print(f"Warning: utilization markers not found in {readme_path}")
+        return False
 
-    if README_UTIL_START in readme_content and README_UTIL_END in readme_content:
-        pattern = re.compile(
-            re.escape(README_UTIL_START) + r".*?" + re.escape(README_UTIL_END),
-            re.DOTALL,
-        )
-        new_content = pattern.sub(new_section, readme_content)
-    else:
-        # Insert after the Supported FPGA Boards table.
-        match = re.search(
-            r"(## Supported FPGA Boards\s*\n\s*\|[^\n]+\|\s*\n\s*\|[-| ]+\|\s*\n(?:\s*\|[^\n]+\|\s*\n)+)",
-            readme_content,
-        )
-        if match:
-            insert_pos = match.end()
-            new_content = (
-                readme_content[:insert_pos]
-                + "\n"
-                + new_section
-                + "\n"
-                + readme_content[insert_pos:]
-            )
-        else:
-            print("Warning: Could not find 'Supported FPGA Boards' section in README")
-            return False
-
-    readme_path.write_text(new_content)
-    print("Updated README.md with utilization tables")
+    readme_path.write_text(before + format_readme_utilization_section(all_util) + after)
+    print("Updated fpga/README.md with utilization tables")
     return True
 
 

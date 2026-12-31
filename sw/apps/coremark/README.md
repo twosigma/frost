@@ -233,8 +233,8 @@ POSIX port and `clock_gettime`. The record lists the iteration count for
 each data set. The bare-metal DDR builds reserve a 1 MiB stack. The CPU-facing
 on-chip memory ports and the L1 and L2 caches run at the core clock (1:1).
 The DDR4 memory clock is 8.3 times the core clock. Bare-metal DDR and Debian
-scores depend on that ratio. These results cannot predict your program's
-throughput.
+scores depend on that ratio. The hardware measured here was built without RVY.
+These results cannot predict your program's throughput.
 
 <details>
 <summary>The same results in CoreMark's reporting format</summary>

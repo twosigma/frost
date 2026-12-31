@@ -571,31 +571,59 @@ def _reporting_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("CoreMark/MHz 1.0")]
 
 
+def _overview_grid(root: str) -> dict[tuple[str, str], str]:
+    """Read the front page's scores by place and flags without using the renderer."""
+    assert root.count("## CoreMark®\n") == 1
+    section = root.split("## CoreMark®\n")[1].split("\n## ", 1)[0]
+    lines = section[section.index("| ") :].split("\n\n", 1)[0].splitlines()
+    head, rule, *rows = (line.strip("| ").split(" | ") for line in lines)
+    assert rule == ["---", *("---:" for _ in head[1:])]
+    grid = {
+        (where, how): score
+        for where, *scores in rows
+        for how, score in zip(head[1:], scores, strict=True)
+    }
+    assert len(grid) == 16 and list(grid.values()).count("-") == 3
+    # The best score comes first in each direction.
+    for axis in (0, 1):
+        best = [
+            max(float(s) for key, s in grid.items() if key[axis] == name and s != "-")
+            for name in dict.fromkeys(key[axis] for key in grid)
+        ]
+        assert best == sorted(best, reverse=True)
+    return grid
+
+
 def _check_overview(root: str, guide: str) -> None:
-    """Match the collapsed disclosure to the full list without using the renderer."""
-    start = "<details><summary>Full reporting lines</summary>\n\n"
+    """Match the front page's grid to the guide, which holds the reporting lines."""
+    for (where, how), score in _overview_grid(root).items():
+        label = f"| {where} | {how} | "
+        rows = [line for line in guide.splitlines() if line.startswith(label)]
+        assert len(rows) == (0 if score == "-" else 1)
+        assert all(row.startswith(f"{label}{score} | ") for row in rows)
+    section = root.split("## CoreMark®\n")[1].split("\n## ", 1)[0]
+    assert "](sw/apps/coremark/README.md#benchmark-results)" in section
+    assert not _reporting_lines(root)
+    start = "<!-- coremark-reports -->\n\n"
     end = "\n\n</details>\n\nCoreMark is a registered trademark"
-    assert root.count(start) == 1
-    block, stop, _ = root.split(start)[1].partition(end)
+    assert guide.count(start) == 1
+    block, stop, _ = guide.split(start)[1].partition(end)
     assert stop
-    reports = _reporting_lines(root)
+    reports = _reporting_lines(guide)
     assert len(reports) == 13
     assert sum(", MMU off," in line for line in reports) == 3
     assert sum(", MMU on," in line for line in reports) == 3
     assert block.endswith("\n\n```text\n" + "\n".join(reports) + "\n```")
-    assert reports == _reporting_lines(guide)
 
 
 def test_published_coremark_measurements() -> None:
-    """Require identical comparisons, reporting lines, details and sorted tables."""
+    """Require identical scores, reporting lines, details and sorted tables."""
     record = cm.Record.read(REPO_ROOT / cm.BASELINE)
     assert (record.board, record.vector) == ("x3", True)
     scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in record.measurements}
     assert len(scores) == 26
     for path, expected in coremark_docs.documents(record, REPO_ROOT).items():
-        published = path.read_text()
-        assert published == expected
-        assert f"`{record.commit[:12]}`" in published
+        assert path.read_text() == expected
     leader = min(cm.VARIANTS, key=lambda v: (-scores[v, "performance"], v))
     headline = [scores[leader, "performance"]]
     if not leader.startswith("linux-"):
@@ -609,38 +637,37 @@ def test_published_coremark_measurements() -> None:
     ]
     guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
     _check_overview(root, guide)
-    assert guide.count("<!-- /coremark-details -->") == 1
-    for summary, doc, heading in (
-        (True, root, "## CoreMark®"),
-        (False, guide, "## Benchmark results"),
-    ):
-        assert doc.count(heading + "\n") == 1
-        section = doc.split(heading + "\n")[1].split("\n## ", 1)[0]
-        # The app guide can include a separate breakdown of CPU ticks.
-        lines = section[section.index("| ") :].split("\n\n", 1)[0].splitlines()
-        assert len(lines) == len(cm.VARIANTS) + 2
-        assert "\n".join(lines) == record.table(summary=summary)
-        rows = [line.strip("|").split(" | ") for line in lines[2:]]
-        values = [float(row[0 if summary else 2]) for row in rows]
-        assert values == sorted(values, reverse=True)
-        reports = _reporting_lines(section)
-        assert len(reports) == len(cm.VARIANTS)
-        for row, line, score in zip(rows, reports, values, strict=True):
-            assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
-            where = row[1 if summary else 0]
-            for state in ("off", "on"):
-                assert (f"MMU {state}" in where) == (f", MMU {state}," in line)
-        for variant in cm.VARIANTS:
-            place, mode = variant.split("-", 1)
-            label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
-            perf = scores[variant, "performance"]
-            valid = scores[variant, "validation"]
-            expected = (
-                f"| {perf:.2f} | {label} |"
-                if summary
-                else f"| {label} | {perf:.2f} | {valid:.2f} |"
+    grid = _overview_grid(root)
+    for place, environment in cm.ENVIRONMENTS.items():
+        for mode, how in cm.MODES.items():
+            perf = scores.get((f"{place}-{mode}", "performance"))
+            assert grid[environment.table, how.table] == (
+                "-" if perf is None else f"{perf:.2f}"
             )
-            assert expected in lines
+    assert f"The best of the 13 scores is {headline[0]:.2f} CoreMark/MHz." in root
+    assert f"`{record.commit[:12]}`" in guide
+    assert guide.count("<!-- /coremark-details -->") == 1
+    assert guide.count("## Benchmark results\n") == 1
+    section = guide.split("## Benchmark results\n")[1].split("\n## ", 1)[0]
+    # The guide can include a separate breakdown of CPU ticks.
+    lines = section[section.index("| ") :].split("\n\n", 1)[0].splitlines()
+    assert len(lines) == len(cm.VARIANTS) + 2
+    assert "\n".join(lines) == record.table()
+    rows = [line.strip("|").split(" | ") for line in lines[2:]]
+    values = [float(row[2]) for row in rows]
+    assert values == sorted(values, reverse=True)
+    reports = _reporting_lines(section)
+    assert len(reports) == len(cm.VARIANTS)
+    for row, line, score in zip(rows, reports, values, strict=True):
+        assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
+        for state in ("off", "on"):
+            assert (f"MMU {state}" in row[0]) == (f", MMU {state}," in line)
+    for variant in cm.VARIANTS:
+        place, mode = variant.split("-", 1)
+        label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
+        perf = scores[variant, "performance"]
+        valid = scores[variant, "validation"]
+        assert f"| {label} | {perf:.2f} | {valid:.2f} |" in lines
 
 
 def test_explicit_tolerance_and_selection(rig: SimpleNamespace) -> None:
@@ -1031,7 +1058,7 @@ def test_record_matches_guide_description(fault: str) -> None:
 def test_publish_overview_leader(
     leader: str, rival: str | None, rival_iterations: int
 ) -> None:
-    """Check the first row and its description even when two scores print alike."""
+    """Check the first score and its labels even when two scores print alike."""
     run = _reference()
     counts = {leader: 24008, rival: rival_iterations}
     # Reverse input order so an exact tie needs the variant name to break it.
@@ -1051,10 +1078,10 @@ def test_publish_overview_leader(
     intro = " ".join(root.split("\n## ", 1)[0].split())
     place, mode = leader.split("-", 1)
     where = {
-        "bram": "on bare metal with on-chip memory",
-        "ddr": "on bare metal with DDR and the MMU off",
-        "sv39": "on bare metal with DDR and the MMU on",
-        "linux": "on Debian with cached DDR",
+        "bram": "on bare metal from on-chip memory",
+        "ddr": "on bare metal from DDR with the MMU off",
+        "sv39": "on bare metal from DDR with the MMU on",
+        "linux": "on Debian Linux",
     }[place]
     how = {
         "pgo": "tuned flags and a CoreMark branch profile",
@@ -1062,27 +1089,23 @@ def test_publish_overview_leader(
         "o3": "plain `-O3` with the C extension disabled for CoreMark",
         "o3-rvc": "plain `-O3` with the C extension enabled for CoreMark",
     }[mode]
-    assert (
-        f"It reaches **12.00 [CoreMark®/MHz](#coremark)** {where}, using {how}."
-        in intro
-    )
     linux = max(
         row.coremark_per_mhz
         for row in run.measurements
         if row.variant.startswith("linux-") and row.dataset == "performance"
     )
-    assert (f"Its best score on Debian Linux is {linux:.2f}." in intro) == (
-        place != "linux"
+    rest = "." if place == "linux" else f", and **{linux:.2f}** on Debian Linux."
+    assert (
+        f"It reaches **12.00 [CoreMark®/MHz](#coremark)** {where} ({how}){rest} "
+        in f"{intro} "
     )
     assert max(map(len, root.split("\n\n[![FROST", 1)[0].splitlines())) < 80
-    label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
-    assert (
-        root.split("| ---: | --- | --- |\n")[1].splitlines()[0]
-        == f"| 12.00 | {label} |"
-    )
+    labels = (cm.ENVIRONMENTS[place].table, cm.MODES[mode].table)
+    assert next(iter(_overview_grid(root).items())) == (labels, "12.00")
+    assert "The best of the 13 scores is 12.00 CoreMark/MHz." in root
     assert (
         guide.split("| --- | --- | ---: | ---: |\n")[1].splitlines()[0]
-        == f"| {label} | 12.00 | 10.00 |"
+        == f"| {' | '.join(labels)} | 12.00 | 10.00 |"
     )
     _check_overview(root, guide)
 
@@ -1323,12 +1346,15 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     assert cm.Record.read(tmp_path / cm.BASELINE) == run
     root, guide = ((tmp_path / path).read_text() for path in paths)
     assert "reaches **12.00 [CoreMark®/MHz]" in root
-    label = "Bare metal, DDR with the MMU off | Tuned flags and a CoreMark profile"
-    assert f"| 12.00 | {label} |" in root and f"| {label} | 12.00 |" in guide
-    assert "scored 5.00 with the C extension enabled" in root
-    assert "and 10.00 with it disabled" in root
-    assert "cached DDR4 (5.0:1)" in root
-    assert "Bare-metal DDR and Debian scores depend on that ratio." in root
+    grid = _overview_grid(root)
+    where, how = (
+        "Bare metal, DDR with the MMU off",
+        "Tuned flags and a CoreMark profile",
+    )
+    assert grid[where, how] == "12.00" and f"| {where} | {how} | 12.00 |" in guide
+    assert grid["Debian Linux", "Plain `-O3`, compressed instructions"] == "5.00"
+    assert grid["Debian Linux", "Plain `-O3`"] == "10.00"
+    assert "Bare-metal DDR and Debian\nscores depend on that ratio." in guide
     assert "The X3 iteration counts vary." in guide
     assert "Check the count for each data set in the record." in guide
     assert "CPU clock divider" not in guide

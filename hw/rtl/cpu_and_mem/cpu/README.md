@@ -959,7 +959,8 @@ In both slots of an RVY build ID clears the atomic, LR and SC classes for
 any illegal encoding in the ordinary or capability atomic space (including
 reserved encodings, `x0` as a capability base and capability atomics with Y
 disabled). They trap as illegal instructions without marking the ROB head
-as atomic.
+as atomic. `YUNSEALT` (`Zyseal`) and `YBNDSRDW` (`Zybndsrdw`) are not
+implemented and also trap as illegal.
 
 Operations use one `instr_op_e` value per operation across widths and CSR
 source forms when width, sign or CSR operation travels in fields already
@@ -1257,6 +1258,11 @@ AMOs. AMO, LR, SC and `cbo.zero` on an NC or IO page
 are access faults, and so is an instruction fetch (PMA overrides the Svpbmt
 chapter permits). The walk cache holds only pointers, whose PBMT field must be
 zero.
+
+With RVY, capability loads and stores can use cached DDR and low BRAM, and
+capability atomics only cached DDR. On device memory and on NC or IO pages they
+raise an access fault, with cause 5 for a load or `LR.Y` and cause 7 for a
+store, `SC.Y` or `AMOSWAP.Y`.
 
 With the misaligned-access engine, a misaligned load or store to a permitted
 NC/IO DDR page raises an access fault (cause 5 or 7). The X3 and VCU118 maps

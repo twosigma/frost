@@ -33,7 +33,7 @@ from fpga.coremark_results import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADLINE_START = "written in\nSystemVerilog. It reaches "
+HEADLINE_START = "\nIt reaches "
 
 
 def _section(text: str, start: str, end: str, body: str) -> str:
@@ -138,11 +138,12 @@ def _headline(ranked: list[Measurement]) -> str:
     place, mode = best.variant.split("-", 1)
     text = (
         f"**{best.coremark_per_mhz:.2f} [CoreMark®/MHz](#coremark)** "
-        f"{ENVIRONMENTS[place].intro}, using {MODES[mode].intro}."
+        f"{ENVIRONMENTS[place].intro} ({MODES[mode].intro})"
     )
     if place != "linux":
         linux = next(row for row in ranked if row.variant.startswith("linux-"))
-        text += f" Its best score on Debian Linux is {linux.coremark_per_mhz:.2f}."
+        text += f", and **{linux.coremark_per_mhz:.2f}** on Debian Linux"
+    text += "."
     indent = " " * len(HEADLINE_START.rpartition("\n")[2])
     return textwrap.fill(
         text, 79, initial_indent=indent, break_long_words=False, break_on_hyphens=False
@@ -193,7 +194,7 @@ def _check_guide_options(row: Measurement) -> None:
 
 
 def documents(record: Record, root: Path) -> dict[Path, str]:
-    """Render every result, including the comparisons outside the tables."""
+    """Render the front page's headline and grid, and the guide's full results."""
     record.check_complete()
     if (record.board, record.vector) != ("x3", True):
         raise ValueError("the README requires an X3 record")
@@ -202,8 +203,15 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
     ranked = record.ranked()
     gcc = gcc_version(ranked[0].compiler)
     ratio = f"{record.ddr_mhz / record.cpu_mhz:.1f}"
-    scores = {row.variant: row.coremark_per_mhz for row in ranked}
-    plain, compressed = scores["linux-o3"], scores["linux-o3-rvc"]
+    overview = textwrap.fill(
+        f"The best of the {len(ranked)} scores is {ranked[0].coremark_per_mhz:.2f} "
+        "CoreMark/MHz. Each is a single-threaded CoreMark® 1.0 run of at least ten "
+        f"seconds on the X3, compiled with GCC {gcc}, and each program passed "
+        "CoreMark's validation run.",
+        79,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
     readme = root / "README.md"
     guide = root / BASELINE.with_name("README.md")
     summary = _section(
@@ -216,32 +224,12 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
         summary,
         "## CoreMark®\n\n",
         "\n\nCoreMark is a registered trademark",
-        f"""{record.table(summary=True)}
+        f"""{overview}
 
-These single-threaded CoreMark® 1.0 results use GCC {gcc} on one X3 build.
-Code, data and stack are together in on-chip memory (1:1 memory/core) or
-cached DDR4 ({ratio}:1). Bare-metal DDR and Debian scores depend on that ratio.
-The caches run at 1:1. With the MMU on, the bare-metal program sets up Sv39
-in machine mode, then runs CoreMark in user mode. Debian runs the static
-POSIX program.
+{record.table(summary=True)}
 
-Tuned builds enable loop unrolling and change inlining, register allocation
-and scheduling. Profile-guided builds also use branch counts from CoreMark's
-separate training data. The [full guide](sw/apps/coremark/README.md#benchmark-results)
-adds the validation throughput for all {len(ranked)} configurations. The
-[record](sw/apps/coremark/scores.json) identifies the measured FROST revision
-(`{record.commit[:12]}`) and gives its flags, image hashes and timings.
-
-With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
-for its sources and {plain:.2f} with it disabled. All other rows use the latter
-setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
-These results cannot predict your program's throughput.
-
-<details><summary>Full reporting lines</summary>
-
-{_reports(ranked, ratio)}
-
-</details>""",
+The [CoreMark guide](sw/apps/coremark/README.md#benchmark-results) has the flags
+and the full reporting lines.""",
     )
     counts = {row.iterations for row in record.measurements}
     if len(counts) == 1:
