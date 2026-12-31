@@ -809,6 +809,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_wide_cover"): 900,
     ("coherence_l1d_progress", "progress_bmc"): 2400,
     ("coherence_l1d_progress", "progress_cover"): 180,
+    ("l2tlb", "cancel_prove"): 120,
+    ("l2tlb", "cancel_cover"): 120,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
     ("zvkt_vtox", "move256_prove"): 120,
@@ -4992,9 +4994,16 @@ FORMAL_TARGETS = [
         "Second-level TLB hits are backed by a fill no flush has removed, return the "
         "filled data, and never run during a flush; the shared walk port selects "
         "its VPN from registered state, retains reply ownership and gives a refused "
-        "instruction request the next ready opportunity",
-        tasks=("bmc", "cover", "walk_select_prove", "walk_select_cover"),
-        local_tasks=("cancel_prove", "cancel_cover"),
+        "instruction request the next ready opportunity. A discarded walk "
+        "releases the port even if the walker gives no reply.",
+        tasks=(
+            "bmc",
+            "cover",
+            "cancel_prove",
+            "cancel_cover",
+            "walk_select_prove",
+            "walk_select_cover",
+        ),
     ),
     FormalTarget(
         "ptw_banks.sby",
@@ -16663,6 +16672,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_fp_exclusive": ["prove", "cover"],
         "vec_int_idle": ["prove", "cover", "v128_prove", "v512_prove"],
         "csr_vector_updates": ["prove", "cover"],
+        "l2tlb": [
+            "bmc",
+            "cover",
+            "cancel_prove",
+            "cancel_cover",
+            "walk_select_prove",
+            "walk_select_cover",
+        ],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"],
