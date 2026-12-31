@@ -28,10 +28,11 @@
 #include "uart.h"
 
 static volatile uint32_t g_mepc;
+static volatile uint64_t g_mcause;
 static volatile uint32_t g_taken;
 
 /*
- * Record mepc, disarm the timer, and resume at the continuation stashed in
+ * Record mepc and mcause, disarm the timer and resume at the address in
  * mscratch instead of at mepc, which is the value under test. The resume point
  * is fixed, so the handler can clobber t0 and t1 without saving them.
  */
@@ -42,6 +43,9 @@ __attribute__((naked, aligned(4))) static void wfi_trap_handler(void)
                       * addresses in the 0x8xxx_xxxx range. */
                      "la   t1, g_mepc\n"
                      "sw   t0, 0(t1)\n"
+                     "csrr t0, mcause\n"
+                     "la   t1, g_mcause\n"
+                     "sd   t0, 0(t1)\n"
                      "li   t0, 1\n"
                      "la   t1, g_taken\n"
                      "sw   t0, 0(t1)\n"
@@ -60,6 +64,7 @@ int main(void)
     uart_printf("\n=== timer-interrupt-at-WFI mepc test ===\n");
     set_trap_handler(&wfi_trap_handler);
     g_mepc = 0;
+    g_mcause = 0;
     g_taken = 0;
 
     enable_timer_interrupt();
@@ -84,7 +89,11 @@ int main(void)
     }
 
     uart_printf("mepc=%08x  expected(after WFI)=%08x  taken=%u\n", g_mepc, resume_pc, g_taken);
-    if (g_mepc == resume_pc) {
+    if (g_mcause != ((UINT64_C(1) << 63) | 7)) {
+        uart_printf("<<FAIL>> expected machine timer interrupt, mcause=%08x%08x\n",
+                    (uint32_t) (g_mcause >> 32),
+                    (uint32_t) g_mcause);
+    } else if (g_mepc == resume_pc) {
         uart_printf("<<PASS>>\n");
     } else {
         uart_printf(
