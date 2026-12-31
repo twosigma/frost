@@ -16,9 +16,11 @@
 
 It answers the commands the boot ROM and the FSBL send (sw/apps/bootrom,
 sw/apps/fsbl) on the SPI pins of the frost top, and nothing else: read
-identifier (0x9F), enter four-byte addressing (0xB7) and read with a four-byte
-address (0x13). Other commands, and clocks while chip select is high, are
-ignored. There is no timing check, no status register, no write and no erase.
+identifier (0x9F) and read with a four-byte address (0x13). Entering four-byte
+addressing (0xB7) fails the test: the FPGA configures itself with a three-byte
+read, and a reconfiguration leaves the flash in that mode. Other commands, and
+clocks while chip select is high, are ignored. There is no timing check, no
+status register, no write and no erase.
 
 SPI mode 0, most significant bit first, as soc_top's boot controller drives it:
 MOSI is sampled on the rising edge of SCK and MISO changes on the falling edge,
@@ -58,7 +60,6 @@ class SpiFlashModel:
         self.data_out = dut.i_spi_miso
         self.image = image
         self.base_address = base_address
-        self.four_byte_addressing = False
         self.commands: dict[int, int] = {}
         self.bytes_read = 0
         # Start address and byte count of the read in the current session.
@@ -122,7 +123,7 @@ class SpiFlashModel:
             for value in IDENTIFIER:
                 await self._send_byte(value)
         elif command == COMMAND_ENTER_4BYTE:
-            self.four_byte_addressing = True
+            raise AssertionError("SPI flash left in four-byte addressing")
         elif command == COMMAND_READ_4BYTE:
             address = 0
             for _ in range(4):

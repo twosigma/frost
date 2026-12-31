@@ -407,7 +407,6 @@ class SpiNor:
         self.dut = dut
         self.image = image
         self.period_ps = period_ps
-        self.four_byte = False
         self.periods: set[int] = set()
         self.frames: list[tuple[bytes, bytes]] = []
         self.high = bytearray()
@@ -420,7 +419,7 @@ class SpiNor:
 
     def restart(self) -> None:
         """Keep NOR state and contents, starting a fresh pin log at SYSRESET."""
-        assert self.four_byte and not self.tx and not self.bits and not self.received
+        assert not self.tx and not self.bits and not self.received
         self.frames.clear()
         self.periods.clear()
         self.high.clear()
@@ -434,8 +433,8 @@ class SpiNor:
                 assert self.high == b"\xff\xff", "missing deselected startup clocks"
             if self.dut.o_spi_cs_n.value:
                 assert self.tx
-                if self.tx == b"\xb7":
-                    self.four_byte = True
+                # The FPGA configures itself with a 3-byte read.
+                assert self.tx[0] != 0xB7, "flash left in 4-byte addressing"
                 self.frames.append((bytes(self.tx), bytes(self.rx)))
                 self.tx.clear()
                 self.rx.clear()
@@ -455,7 +454,7 @@ class SpiNor:
             offset = self.address - FLASH_BASE + len(self.tx) - 5
             if 0 <= offset < len(self.image.flash):
                 return self.image.flash[offset]
-        if len(self.tx) == 1 and cmd not in (0xB7, 0x13, 0x9F):
+        if len(self.tx) == 1 and cmd not in (0x13, 0x9F):
             cocotb.log.info("Ignoring SPI command %02x", cmd)
         return 255
 
@@ -494,12 +493,12 @@ class SpiNor:
     def check_start(self, cpu_hz: int) -> None:
         """Check all startup framing, pin data and the measured intra-byte SCK."""
         assert self.high == b"\xff\xff"
-        assert [tx for tx, _ in self.frames[:3]] == [b"\xff", b"\x9f\0\0\0", b"\xb7"]
-        assert self.frames[1][1] == b"\xff" + JEDEC and self.four_byte
-        assert self.frames[3][0] == b"\x13" + FLASH_BASE.to_bytes(4, "big") + bytes(
+        assert [tx for tx, _ in self.frames[:2]] == [b"\xff", b"\x9f\0\0\0"]
+        assert self.frames[1][1] == b"\xff" + JEDEC
+        assert self.frames[2][0] == b"\x13" + FLASH_BASE.to_bytes(4, "big") + bytes(
             HEADER_SIZE
         )
-        assert self.frames[3][1] == b"\xff" * 5 + self.image.flash[:HEADER_SIZE]
+        assert self.frames[2][1] == b"\xff" * 5 + self.image.flash[:HEADER_SIZE]
         assert self.tx == b"\x13" + (FLASH_BASE + HEADER_SIZE).to_bytes(
             4, "big"
         ) + bytes(4)
@@ -515,7 +514,7 @@ class SpiNor:
             1e6 / period,
             self.image.max_hz,
             self.high.hex(" "),
-            [tx[:5].hex(" ") for tx, _ in self.frames[:4]],
+            [tx[:5].hex(" ") for tx, _ in self.frames[:3]],
             JEDEC.hex(" "),
-            self.frames[3][1][5:].hex(),
+            self.frames[2][1][5:].hex(),
         )
