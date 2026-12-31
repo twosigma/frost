@@ -1,0 +1,5 @@
+{
+  "local-walk-cancellation": {
+    "description": "Elapsed wall seconds for individual hosted pytest cases in the project image, including collection, solving and witness checks. The container memory peak is a cumulative upper bound for the two serial invocations."
+  }
+}

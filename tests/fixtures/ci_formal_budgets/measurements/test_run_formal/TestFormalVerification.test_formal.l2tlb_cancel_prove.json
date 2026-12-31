@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_cancel_prove]": {
+    "seconds": 14.802,
+    "source": "local-walk-cancellation",
+    "memory_peak_bytes": 353087488,
+    "memory_source": "local-walk-cancellation"
+  }
+}

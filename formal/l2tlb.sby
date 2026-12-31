@@ -9,8 +9,10 @@ walk_select_cover walk_select
 [options]
 cancel_prove: mode prove
 cancel_prove: depth 6
+cancel_prove: timeout 120
 cancel_cover: mode cover
 cancel_cover: depth 16
+cancel_cover: timeout 120
 bmc: mode bmc
 bmc: depth 13
 cover: mode cover
