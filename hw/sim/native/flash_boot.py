@@ -33,7 +33,7 @@ verif/cocotb_tests/spi_flash_model.py: the chain is about 3 million cycles,
 most of them the FSBL's zeroing of 2.3 MiB of DDR, which a cocotb lane (about
 600 to 1,200 cycles a second) does not finish in 40 minutes.
 
-Design settings, as the cocotb lane flash_boot_fsbl, plus the DDR aperture:
+The native simulator and flash_boot_fsbl share the following design settings.
 ENABLE_1G_ETH=1 (the boot and SPI controller), CLK_FREQ_HZ=2000000 (both
 stages drain the UART before they jump), a sparse 2 GiB DDR aperture
 (FROST_WIDE_DDR_TEST, FROST_DDR_CAPACITY_LOG2_BYTES=31: the FSBL checks words

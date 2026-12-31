@@ -10372,11 +10372,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=(
             # The boot controller exists in the VCU118 configuration only.
             "-GENABLE_1G_ETH=1",
+            # Match the VCU118 2 GiB DDR aperture that FSBL probes up to 0xC000_0000.
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
             # A short baud divider: both stages wait for the transmitter to
             # drain before they jump.
             "-GCLK_FREQ_HZ=2000000",
         ),
         extra_env=(
+            ("FROST_DDR_CAPACITY_LOG2_BYTES", "31"),
             ("FROST_SPI_FLASH_STAGES", "fsbl"),
             (
                 "FROST_UART_SUCCESS_MARKER",
