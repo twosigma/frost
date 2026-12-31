@@ -94,7 +94,7 @@ class MemoryPort:
         self,
         get: Callable[[str], int],
         cycle: int,
-        memory: dict[int, int],
+        lines: dict[int, int],
         error: bool = False,
     ) -> None:
         """Only a successful write response makes the saved bytes visible."""
@@ -104,7 +104,7 @@ class MemoryPort:
         assert cycle > op.cycle and get("i_mem_resp_data") == op.data
         if op.write:
             if not error:
-                memory[op.address] = merge(memory.get(op.address, 0), op.data, op.mask)
+                lines[op.address] = merge(lines.get(op.address, 0), op.data, op.mask)
         else:
             self.latencies.add(cycle - op.cycle)
 

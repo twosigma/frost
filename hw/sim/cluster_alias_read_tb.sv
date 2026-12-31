@@ -62,14 +62,16 @@ module cluster_alias_read_tb (
     input logic [4:0] i_ddr_axi_rid,
     input logic [511:0] i_ddr_axi_rdata
 );
-  logic arvalid, arready, arlock, aruser;
+  localparam int unsigned AxiUserBits = riscv_pkg::RVY ? 4 : 1;
+  logic arvalid, arready, arlock;
+  logic [AxiUserBits-1:0] aruser, ruser;
   logic [5:0] arid, rid;
   logic [riscv_pkg::PhysAddrBits-1:0] araddr;
   logic [7:0] arlen;
   logic [2:0] arsize, arprot;
   logic [1:0] arburst, rresp;
   logic [3:0] arcache, arqos, arregion;
-  logic rvalid, rready, rlast, ruser;
+  logic rvalid, rready, rlast;
   logic [511:0] rdata;
 
   // The uncached hart holds no L1D copy. Acknowledge each DMA probe
@@ -228,7 +230,9 @@ module cluster_alias_read_tb (
       .o_tag_clear_req()
   );
 
-  soc_axi_slave slave (
+  soc_axi_slave #(
+      .USER_BITS(AxiUserBits)
+  ) slave (
       .i_clk,
       .i_axi_rst(i_rst),
       .o_local_valid,

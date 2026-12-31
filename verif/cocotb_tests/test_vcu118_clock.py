@@ -22,6 +22,8 @@ import cocotb
 from cocotb.triggers import RisingEdge, Timer
 import pytest
 
+from config import RVY
+
 REF_HZ = 300_000_000
 HALF_PS = 1667
 WINDOW = 480  # Integral counts even for CPU/4 at every supported frequency.
@@ -46,6 +48,7 @@ class Reference:
         self.init = dut.gen_real_ddr.u_ddr_init
         self.phase: bool | None = None
         self.free_edges = 0
+        self.held: tuple[int, int, int] | None = None
         # Keep the stubbed DDR controller quiet during clock measurement tests.
         self.ddr.mem_ok.value = 0
         self.ddr.S00_AXI_awready.value = 0
@@ -71,8 +74,21 @@ class Reference:
         """Require lock to qualify both controller and transport release."""
         assert bool(self.dut.cpu_clock_locked.value) == locked
         assert bool(self.ddr.sys_reset.value) != locked
-        assert bool(self.ddr.cpu_aresetn.value) == locked
-        assert bool(self.dut.u_frost_subsystem.i_ddr_axi_rst_n.value) == locked
+        ready = bool(self.ddr.cpu_aresetn.value)
+        assert bool(self.dut.u_frost_subsystem.i_ddr_axi_rst_n.value) == ready
+        if not RVY or not locked:
+            assert ready == locked
+            self.held = None
+        else:
+            # Sixteen CPU/4 edges, then three CPU edges. The first sample can
+            # miss one CPU/4 edge after lock.
+            if self.held is None:
+                self.held = self.counts()
+            edges = self.counts()[1] - self.held[1]
+            if edges < 15:
+                assert not ready, edges
+            elif edges >= 17:
+                assert ready, edges
         if not locked:
             assert not self.init.i_rst_n.value
         assert bool(self.dut.freerun_clk_150.value) == self.phase
@@ -100,7 +116,7 @@ class Reference:
             await self.cycle(False)
         assert self.counts()[0] > before[0] and self.counts()[1] > before[1]
         await self.cycle(True)
-        for _ in range(12):
+        for _ in range(240 if RVY else 12):
             await self.cycle(True)
         assert self.init.i_rst_n.value
 
@@ -127,7 +143,7 @@ class Reference:
         assert not self.ddr.cpu_clk.value and not self.ddr.jtag_clk.value
 
 
-@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=20, timeout_unit="us")
 async def reference_loss_and_reset(dut: Any) -> None:
     """Acquire, lose the reference, reacquire, then reset with SYSCLK1 live."""
     hz = int(os.environ["VCU118_EXPECTED_HZ"])
