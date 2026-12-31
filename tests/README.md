@@ -666,14 +666,19 @@ Two benches stay outside ordinary CI and each runs one named test:
 
 - `./scripts/frost.py cocotb rva23_parcel_edges` runs on `cpu_top` with the
   integration bench's sparse AXI memory. It replaces parcels and operates on
-  cache blocks from M mode at the first and last bytes of the 1 GiB cached
-  aperture and compares the backing memory byte for byte after each block
-  operation: clean and flush write back, while invalidate and zero leave the old
-  bytes until a later write-back. It also checks a coherent RAM peer for the
-  doorbell order. The default selection is bounded.
-  `FROST_RVA23_EDGES_FULL=1` selects 38 pages with 988 parcel races and 50
-  blocks with 800 block operations. Races in which the writer missed the fetch
-  window are binned and reported separately. The fast tests compare each
+  cache blocks from M mode at both ends of coherent DDR. The internal tag
+  table reserves the top 8 MiB of the 1 GiB memory. The bench compares the
+  backing memory byte for byte after each operation. Clean, flush and
+  invalidate write back the dirty block. Zero leaves the old bytes in the
+  backing memory until a later write-back. A coherent RAM peer checks
+  doorbell ordering in both directions.
+  The default selection covers four pages and four blocks.
+  With the internal tag table, `FROST_RVA23_EDGES_FULL=1` covers 26 pages
+  with 676 parcel races and 32 blocks with 512 block operations. With
+  external tags or without RVY the full 1 GiB is usable, and the same
+  sweep covers 38 pages with 988 races and 50 blocks with 800
+  operations. The bench reports races in which the writer missed the fetch
+  window separately. The fast tests compare each
   selection with the expected page and block sets, every parcel and block
   operation at each offset, and both doorbell directions at both ends.
 - `./scripts/frost.py cocotb rva23_alias_device` runs one S-mode program on
@@ -884,9 +889,11 @@ One bench stays outside ordinary CI and runs one named test.
 `./scripts/frost.py cocotb rva23_walk_edges` runs on `cpu_top` with the integration
 bench's sparse AXI memory and takes its program and every oracle from
 [`rva23_walk_events.py`](../verif/cocotb_tests/integration/rva23_walk_events.py). A
-page-table entry sits at `0x80000000` and at `0xbffffff8`, the first and last
-doubleword of coherent DDR, as the root, middle and leaf entry, and an instruction
-fetch, a scalar load and a four-element vector load each walk it. In the 18 publish
+page-table entry sits at the first and last doublewords of coherent DDR.
+The first address is `0x80000000`. The last is `0xbf7ffff8` with the internal
+tag table and `0xbffffff8` without it. At each address the entry
+serves as the root, middle and leaf entry. An instruction fetch, a scalar
+load and a four-element vector load each walk it. In the 18 publish
 images the hart stores the new entry with one aligned dirty store, fences and runs
 `SFENCE.VMA` with no cache-block operation, so the walker's request for the entry line
 must return the new word while the raw backing still holds the old one and no block is

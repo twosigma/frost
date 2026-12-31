@@ -32,7 +32,7 @@ from typing import Any
 from config import RVY_TAG_TABLE_BYTES
 
 BASE = 0x8000_0000
-# Cached memory: RVY's tag table takes the top of DDR.
+# The internal tag table reserves the top 8 MiB of DDR.
 APERTURE = (1 << 30) - RVY_TAG_TABLE_BYTES
 END = BASE + APERTURE
 SECTOR = 32
@@ -43,10 +43,10 @@ DEVICE = 0x4000_0000
 # L2_PREFETCH_DISTANCE (8) lines the prefetch agent reads ahead of them.
 PREFETCH_LINES = 16
 
-# Page indices of the physical coverage set: both ends, and for every bit of
-# the 18-bit page index the page with only that bit set and the page with
-# only that bit clear. The two sides of the half-aperture carry are 0x1ffff
-# and 0x20000. The last page is 0x3ffff, or the one below RVY's tag table.
+# Select both ends and all 18-bit indices with exactly one bit set or
+# exactly one bit clear that fit in coherent DDR. The internal table
+# excludes the top 2048 pages. Both layouts include the carry from
+# page 0x1ffff to page 0x20000.
 LAST_PAGE = APERTURE // PAGE - 1
 PAGES = tuple(
     p

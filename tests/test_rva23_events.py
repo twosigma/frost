@@ -30,8 +30,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
 from cocotb_tests.integration import rva23_events as ev
+from config import RVY_TAG_TABLE
 from encoders.compressed_encode import enc_c_j, enc_c_jr, enc_c_li
 from encoders.instruction_encode import enc_j
+
+# Independent endpoints for 1 GiB DDR. The internal table occupies the top 8 MiB.
+LIMIT = 0xBF80_0000 if RVY_TAG_TABLE else 0xC000_0000
+LAST_PAGE = 0x3F7FF if RVY_TAG_TABLE else 0x3FFFF
+LAST_BLOCK = 0xFDFFFF if RVY_TAG_TABLE else 0xFFFFFF
 
 FULL = ev.selection(full=True)
 BOUNDED = ev.selection()
@@ -79,15 +85,22 @@ def test_c_j_rejects_unencodable_offsets(offset: int) -> None:
 
 def test_sets_and_case_counts() -> None:
     """Both sweeps must visit every requested combination exactly once."""
-    assert len(ev.PAGES) == 38 and len(ev.BLOCKS) == 50 and len(ev.SITES) == 13
-    assert max(ev.PAGES) == 0x3FFFF and max(ev.BLOCKS) == 0xFFFFFF
-    for k in range(18):
-        assert 1 << k in ev.PAGES and 0x3FFFF ^ (1 << k) in ev.PAGES
-    for k in range(24):
-        assert 1 << k in ev.BLOCKS and 0xFFFFFF ^ (1 << k) in ev.BLOCKS
-    assert {0, 0x3FFFF, 0x1FFFF, 0x20000} <= set(ev.PAGES)
-    assert {0, 0xFFFFFF, 0x7FFFFF, 0x800000} <= set(ev.BLOCKS)
-    assert (len(FULL["sites"]), FULL["races"], len(FULL["cbo"])) == (494, 988, 800)
+    assert ev.BASE == 0x8000_0000 and ev.END == LIMIT
+    assert ev.APERTURE == (0x3F80_0000 if RVY_TAG_TABLE else 0x4000_0000)
+    assert (ev.PAGE, ev.BLOCK, ev.SECTOR) == (4096, 64, 32)
+    assert len(ev.SITES) == 13
+    assert (len(ev.PAGES), len(ev.BLOCKS)) == ((26, 32) if RVY_TAG_TABLE else (38, 50))
+    # All one-hot indices fit. A one-clear index must leave at least
+    # 2048 pages or 131072 blocks above it when the table is present.
+    full_pages = {0, LAST_PAGE} | {1 << k for k in range(18)}
+    page_bit = 11 if RVY_TAG_TABLE else 0
+    full_pages.update(0x3FFFF - (1 << k) for k in range(page_bit, 18))
+    full_blocks = {0, LAST_BLOCK} | {1 << k for k in range(24)}
+    block_bit = 17 if RVY_TAG_TABLE else 0
+    full_blocks.update(0xFFFFFF - (1 << k) for k in range(block_bit, 24))
+    assert set(ev.PAGES) == full_pages and set(ev.BLOCKS) == full_blocks
+    counts = (338, 676, 512) if RVY_TAG_TABLE else (494, 988, 800)
+    assert (len(FULL["sites"]), FULL["races"], len(FULL["cbo"])) == counts
     assert (len(BOUNDED["sites"]), BOUNDED["races"], len(BOUNDED["cbo"])) == (
         52,
         104,
@@ -95,8 +108,12 @@ def test_sets_and_case_counts() -> None:
     )
     # A repeated page or block can preserve all the counts above.
     for plan, pages, blocks in (
-        (FULL, set(ev.PAGES), set(ev.BLOCKS)),
-        (BOUNDED, {0, 0x1FFFF, 0x20000, 0x3FFFF}, {0, 0x7FFFFF, 0x800000, 0xFFFFFF}),
+        (FULL, full_pages, full_blocks),
+        (
+            BOUNDED,
+            {0, 0x1FFFF, 0x20000, LAST_PAGE},
+            {0, 0x7FFFFF, 0x800000, LAST_BLOCK},
+        ),
     ):
         assert sorted(plan["pages"]) == sorted(pages)
         assert sorted(plan["blocks"]) == sorted(blocks)
@@ -117,7 +134,7 @@ def test_sets_and_case_counts() -> None:
         assert set(plan["doorbell"]) == {
             (direction, payload, payload + 64)
             for direction in ("cpu_to_peer", "peer_to_cpu")
-            for payload in (0x8000_0000, 0xBFFF_FF80)
+            for payload in (0x8000_0000, LIMIT - 128)
         }
 
 
@@ -130,15 +147,15 @@ def test_sites_are_aligned_inside_one_sector_and_page() -> None:
         assert site.sector <= site.pc < site.sector + ev.SECTOR
     lanes = {(s.width, s.lane) for s in BOUNDED["sites"]}
     assert (2, 30) in lanes and (4, 28) in lanes and (2, 0) in lanes and (4, 0) in lanes
-    last = ev.Site(0x3FFFF, 4094, 2)
-    assert last.pc == 0xBFFF_FFFE and last.sector == 0xBFFF_FFE0
-    assert ev.Site(0x3FFFF, 4092, 4).pc == 0xBFFF_FFFC
+    last = ev.Site(LAST_PAGE, 4094, 2)
+    assert last.pc == LIMIT - 2 and last.sector == LIMIT - 32
+    assert ev.Site(LAST_PAGE, 4092, 4).pc == LIMIT - 4
 
 
 @pytest.mark.parametrize("width", [2, 4])
 def test_site_offset_stays_within_its_page(width: int) -> None:
     """A negative aligned offset can still land inside the physical aperture."""
-    for page in (0, 1, 0x3FFFF):
+    for page in (0, 1, LAST_PAGE):
         start = 0x8000_0000 + page * 4096
         assert ev.Site(page, 0, width).pc == start
         assert ev.Site(page, 4096 - width, width).pc == start + 4096 - width
@@ -175,16 +192,17 @@ def test_image_rejection_controls() -> None:
         ev.classify(b"\x00", old, new)
     with pytest.raises(AssertionError):
         ev.Site(0, 2, 4)
-    with pytest.raises(AssertionError):
-        ev.Site(0x40000, 0, 2)
+    for page in (LAST_PAGE + 1, 0x40000, -1):
+        with pytest.raises(AssertionError):
+            ev.Site(page, 0, 2)
     with pytest.raises(AssertionError):
         ev.Site(0, 4094, 4)
 
 
 def test_sector_sets_cover_site_guard_and_both_pads() -> None:
     """Read-back covers every sector that holds a byte of the neighbourhood."""
-    site = ev.Site(0x3FFFF, 4094, 2)
-    assert site.sectors() == [0xBFFF_FEA0, 0xBFFF_FF60, 0xBFFF_FF80, 0xBFFF_FFE0]
+    site = ev.Site(LAST_PAGE, 4094, 2)
+    assert site.sectors() == [LIMIT - 352, LIMIT - 160, LIMIT - 128, LIMIT - 32]
     first = ev.Site(0, 0, 4)
     assert first.sectors() == [0x8000_0000, 0x8000_0080, 0x8000_0140]
     for site in FULL["sites"]:
@@ -201,9 +219,9 @@ def test_strobe_values_at_both_ends() -> None:
     assert ev.strobe(4, 0x8000_0000) == 0xF
     assert ev.strobe(2, 0x8000_001E) == 0xC000_0000
     assert ev.strobe(4, 0x8000_001C) == 0xF000_0000
-    assert ev.strobe(2, 0xBFFF_FFFE) == 0xC000_0000
-    assert ev.strobe(4, 0xBFFF_FFFC) == 0xF000_0000
-    assert ev.strobe(4, 0xBFFF_FFE0) == 0xF
+    assert ev.strobe(2, LIMIT - 2) == 0xC000_0000
+    assert ev.strobe(4, LIMIT - 4) == 0xF000_0000
+    assert ev.strobe(4, LIMIT - 32) == 0xF
     for site in FULL["sites"]:
         assert site.strobe == ((1 << site.width) - 1) << (site.pc & 31)
         assert site.strobe < 1 << 32
@@ -228,17 +246,17 @@ def test_wrapped_and_shifted_strobes_are_rejected() -> None:
                 ev.check_strobe(site.width, site.pc, bad)
     # The concrete wrap of the last halfword: bytes 30 and 31 become bytes 0 and 1.
     with pytest.raises(AssertionError):
-        ev.check_strobe(2, 0xBFFF_FFFE, 0x0000_0003)
+        ev.check_strobe(2, LIMIT - 2, 0x0000_0003)
     with pytest.raises(AssertionError):
-        ev.check_strobe(4, 0xBFFF_FFFC, 0x0000_000F)
+        ev.check_strobe(4, LIMIT - 4, 0x0000_000F)
     with pytest.raises(AssertionError):
-        ev.check_strobe(2, 0xBFFF_FFFE, 0x3_0000_0000)
+        ev.check_strobe(2, LIMIT - 2, 0x3_0000_0000)
 
 
 @pytest.mark.parametrize(
     "width,address",
     [
-        (4, 0xBFFF_FFFE),
+        (4, LIMIT - 2),
         (4, 0x8000_001E),
         (2, 0x8000_0001),
         (8, 0x8000_001C),
@@ -406,29 +424,28 @@ def test_final_image_check_covers_guards_and_pads() -> None:
 def test_axi_window_rejects_wrapped_and_far_addresses() -> None:
     """The bench may only touch devices, its boot page and the site neighbourhood."""
     boot = 0x8123_4000
-    site = ev.Site(0x3FFFF, 4094, 2)
-    for address in (0xBFFF_FFC0, 0x4000_0000, 0x4FFF_FFFF, 0x8123_4040, 0xBFFF_FE00):
+    site = ev.Site(LAST_PAGE, 4094, 2)
+    for address in (LIMIT - 64, 0x4000_0000, 0x4FFF_FFFF, 0x8123_4040, LIMIT - 512):
         assert ev.allowed_axi(site, boot, address), hex(address)
-    for address in (0x8000_0000, 0xC000_0000, 0x5000_0000, 0x9000_0000, 0x3FFF_FFFF):
+    for address in (0x8000_0000, 0x5000_0000, 0x9000_0000, 0x3FFF_FFFF):
         assert not ev.allowed_axi(site, boot, address), hex(address)
     low = ev.Site(0, 0, 2)
-    assert not ev.allowed_axi(low, boot, 0xBFFF_FFE0)
+    assert not ev.allowed_axi(low, boot, LIMIT - 32)
     assert ev.allowed_axi(low, boot, 0x8000_0100)
-    assert not ev.in_range(0xC000_0000) and not ev.in_range(0x7FFF_FFFF)
-    assert (
-        ev.in_range(0x8000_0000)
-        and ev.in_range(0xBFFF_FFFF)
-        and ev.in_range(0x4000_0000)
-    )
+    for address in (LIMIT, 0xC000_0000, 0x7FFF_FFFF):
+        assert not ev.in_range(address)
+        assert not ev.allowed_axi(site, boot, address)
+    assert ev.in_range(0x8000_0000) and ev.in_range(LIMIT - 1)
+    assert ev.in_range(0x4000_0000)
     assert not ev.in_range(0x5000_0000)
 
 
 def test_stale_target_is_a_line_near_an_earlier_site_only() -> None:
     """A read away from this site passes only just after a site that ran before."""
     first = ev.Site(0, 0, 2)  # parcel at 0x80000000
-    last = ev.Site(0x3FFFF, 4094, 2)  # parcel at 0xBFFFFFFE
+    last = ev.Site(LAST_PAGE, 4094, 2)
     assert not ev.stale_target([], 0x8000_0000), "the first site has no history"
-    assert not ev.stale_target([], 0xBFFF_FFC0)
+    assert not ev.stale_target([], LIMIT - 64)
     history = [first, last]
     # The line holding the call target and up to PREFETCH_LINES lines after it.
     reach = ev.PREFETCH_LINES * ev.BLOCK
@@ -439,8 +456,8 @@ def test_stale_target_is_a_line_near_an_earlier_site_only() -> None:
         0x8000_0080,
         0x8000_0000 + reach,
         0x8000_0000 + reach + 0x3F,
-        0xBFFF_FFC0,
-        0xBFFF_FFFF,
+        LIMIT - 64,
+        LIMIT - 1,
     ):
         assert ev.stale_target(history, address), hex(address)
     # The line before a target, one line past the reach, other pages and the
@@ -448,7 +465,9 @@ def test_stale_target_is_a_line_near_an_earlier_site_only() -> None:
     for address in (
         0x8000_0000 + reach + ev.BLOCK,
         0x8000_1000,
-        0xBFFF_FF80,
+        LIMIT - 128,
+        LIMIT,
+        LIMIT + 64,
         0xC000_0000,
         0xC000_0040,
         0xA000_0000,
@@ -456,16 +475,17 @@ def test_stale_target_is_a_line_near_an_earlier_site_only() -> None:
     ):
         assert not ev.stale_target(history, address), hex(address)
     # Only sites that ran before count.
-    assert not ev.stale_target([first], 0xBFFF_FFC0)
-    assert ev.stale_target([last], 0xBFFF_FFC0)
+    assert not ev.stale_target([first], LIMIT - 64)
+    assert ev.stale_target([last], LIMIT - 64)
     # The distance is the smallest number of lines past any earlier call target.
     assert ev.stale_distance([], 0x8000_0000) is None
+    assert ev.stale_distance(history, LIMIT) is None
     assert ev.stale_distance(history, 0xC000_0000) is None
     assert ev.stale_distance(history, 0x7FFF_FFC0) is None
     assert ev.stale_distance(history, 0x8000_0000) == 0
     assert ev.stale_distance(history, 0x8000_0080) == 2
-    assert ev.stale_distance(history, 0xBFFF_FFFF) == 0
-    assert ev.stale_distance([first], 0xBFFF_FFC0) == 0xFF_FFFF
+    assert ev.stale_distance(history, LIMIT - 1) == 0
+    assert ev.stale_distance([first], LIMIT - 64) == LAST_BLOCK
     near = ev.Site(0, 0x40, 2)  # parcel at 0x80000040
     assert ev.stale_distance([first, near], 0x8000_00C0) == 2
     assert ev.stale_distance([near, first], 0x8000_0000) == 0
@@ -550,7 +570,7 @@ def views(kind: str, b: int) -> tuple[bytes, bytes]:
         "flush": (dirty(b), dirty(b)),
         "zero": (bytes(64), cold(b)),
     }[kind]
-    lo, hi = b > 0, b < (1 << 24) - 1
+    lo, hi = b > 0, b < LAST_BLOCK
     coherent = (dirty(b - 1) if lo else b"") + visible + (dirty(b + 1) if hi else b"")
     backing = (cold(b - 1) if lo else b"") + stored + (cold(b + 1) if hi else b"")
     return coherent, backing
@@ -563,19 +583,18 @@ def test_block_patterns_and_windows() -> None:
         assert len(cold) == len(dirty) == 64
         assert 0 not in cold and 0 not in dirty
         assert all(c != d for c, d in zip(cold, dirty))
-        if b + 1 < 1 << 24:
+        if b < LAST_BLOCK:
             assert ev.cold_block(b + 1) != cold
-        assert ev.window(b) == (b > 0, b < (1 << 24) - 1)
+        assert ev.window(b) == (b > 0, b < LAST_BLOCK)
     assert ev.window(0) == (False, True)
-    assert ev.window(0xFFFFFF) == (True, False)
+    assert ev.window(LAST_BLOCK) == (True, False)
     assert ev.window(0x7FFFFF) == ev.window(0x800000) == (True, True)
     assert ev.block_address(0) == 0x8000_0000
-    assert ev.block_address(0xFFFFFF) == 0xBFFF_FFC0
+    assert ev.block_address(LAST_BLOCK) == LIMIT - 64
     assert ev.block_address(0x800000) == 0xA000_0000
-    with pytest.raises(AssertionError):
-        ev.block_address(1 << 24)
-    with pytest.raises(AssertionError):
-        ev.block_address(-1)
+    for block in (LAST_BLOCK + 1, 1 << 24, -1):
+        with pytest.raises(AssertionError):
+            ev.block_address(block)
 
 
 @pytest.mark.parametrize("kind", ev.CBO_KINDS)
@@ -593,7 +612,7 @@ def test_block_windows_accept_the_model_and_reject_each_other(kind: str) -> None
 @pytest.mark.parametrize("kind", ev.CBO_KINDS)
 def test_block_window_guards_and_wrapped_neighbours(kind: str) -> None:
     """Corrupted or wrapped neighbouring blocks are caught at every edge."""
-    for b in (0, 1, 0x7FFFFF, 0x800000, 0xFFFFFE, 0xFFFFFF):
+    for b in (0, 1, 0x7FFFFF, 0x800000, LAST_BLOCK - 1, LAST_BLOCK):
         coherent, backing = views(kind, b)
         for index in (0, len(coherent) - 1):
             bad = bytearray(coherent)
@@ -608,20 +627,20 @@ def test_block_window_guards_and_wrapped_neighbours(kind: str) -> None:
     # wrapped to the opposite end of the aperture is a different length and is refused.
     coherent, backing = views(kind, 0)
     assert len(coherent) == len(backing) == 128
-    wrapped = ev.dirty_block(0xFFFFFF) + coherent
+    wrapped = ev.dirty_block(LAST_BLOCK) + coherent
     with pytest.raises(AssertionError):
-        ev.check_window(kind, 0, wrapped, ev.cold_block(0xFFFFFF) + backing)
-    coherent, backing = views(kind, 0xFFFFFF)
+        ev.check_window(kind, 0, wrapped, ev.cold_block(LAST_BLOCK) + backing)
+    coherent, backing = views(kind, LAST_BLOCK)
     assert len(coherent) == len(backing) == 128
     wrapped = coherent + ev.dirty_block(0)
     with pytest.raises(AssertionError):
-        ev.check_window(kind, 0xFFFFFF, wrapped, backing + ev.cold_block(0))
+        ev.check_window(kind, LAST_BLOCK, wrapped, backing + ev.cold_block(0))
     assert len(views(kind, 0x7FFFFF)[0]) == 192
 
 
 def test_block_transactions() -> None:
     """Write-backs happen for clean, flush and inval, and probes use the right opcode."""
-    for b in (0, 0xFFFFFF, 0x7FFFFF):
+    for b in (0, LAST_BLOCK, 0x7FFFFF):
         address = ev.block_address(b)
         for kind in ev.CBO_KINDS:
             writes = [address] if kind in ("clean", "flush", "inval") else []
@@ -653,11 +672,12 @@ def test_block_transactions() -> None:
         with pytest.raises(AssertionError):
             ev.check_transactions("flush", a, [a], [(1, a), (1, a)])
     # A probe past the end of the aperture is outside the window even for ZERO.
-    with pytest.raises(AssertionError, match="outside the aperture"):
-        ev.check_transactions("zero", 0xBFFF_FFC0, [], [(1, 0xC000_0000)])
+    for address in (LIMIT, 0xC000_0000):
+        with pytest.raises(AssertionError, match="outside the aperture"):
+            ev.check_transactions("zero", LIMIT - 64, [], [(1, address)])
     with pytest.raises(AssertionError):
         ev.check_transactions(
-            "inval", 0xBFFF_FFC0, [0xBFFF_FFC0], [(1, 0xBFFF_FFC0), (1, 0x8000_0000)]
+            "inval", LIMIT - 64, [LIMIT - 64], [(1, LIMIT - 64), (1, 0x8000_0000)]
         )
 
 
@@ -669,7 +689,7 @@ def test_doorbell_plan_uses_first_and_last_blocks() -> None:
     assert [d[0] for d in ev.DOORBELLS] == ["cpu_to_peer"] * 2 + ["peer_to_cpu"] * 2
     assert {(p, f) for _, p, f in ev.DOORBELLS} == {
         (0x8000_0000, 0x8000_0040),
-        (0xBFFF_FF80, 0xBFFF_FFC0),
+        (LIMIT - 128, LIMIT - 64),
     }
     for _, payload, flag in ev.DOORBELLS:
         assert payload // 64 != flag // 64 and payload % 8 == flag % 8 == 0
