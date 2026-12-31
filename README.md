@@ -17,7 +17,7 @@ Alveo X3522PV (X3), Debian 13 boots with the unmodified 7.3 kernel from
 Debian's backports. The boot image loads FROST's network driver and mounts the
 NFS root over 10 Gigabit Ethernet.
 
-[![FROST architecture: two-wide out-of-order RISC-V CPU with a vector unit and RVY (CHERI) capabilities, Sv39 translation, the X3 cache hierarchy and tag controller, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
+[![FROST X3 with a two-wide out-of-order RISC-V core, vector unit, RVY program counter capability (PCC) and default data capability (ddc), Sv39, caches, tag controller and peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
 The X3 configuration.
 

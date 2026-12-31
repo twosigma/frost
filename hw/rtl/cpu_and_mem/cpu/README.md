@@ -275,12 +275,17 @@ while the stack holds an entry (the BTB target, the return's last target,
 otherwise). Any other JALR, such as an indirect call through a function
 pointer or a `switch` jump table, predicts the target it had when it last
 trained the BTB, unless the indirect target predictor has an entry for it
-(see below). A JALR always takes its computed target. A missing prediction or a
-wrong target starts checkpoint recovery the cycle after execution resolves it
-when the recovery unit is idle. A surviving JALR that resolved during another
-recovery, or with `EarlyJalrRecovery` cleared, redirects at commit. While an
-unpredicted JALR is in the front end (slot 1 of IF, PD, or
-ID, or the decoded queue) and a conditional branch or JALR is unresolved,
+(see below). A JALR always takes its computed target. A missing or wrong
+prediction can start checkpoint recovery one cycle after resolution. A surviving
+misprediction redirects at commit if recovery was busy or `EarlyJalrRecovery` was
+off. With RVY, the core checks the JALR source against the program counter
+capability (PCC). In Capability Pointer Mode the source is `rs1`. In Integer
+Pointer Mode it is the PCC with the address from `rs1`. The source and PCC must
+both be tagged and their metadata must match after any unsealing. The source
+address must be representable and the sum must be even and representable before
+bit zero is cleared. A failed check forces a redirect at commit even on a
+correct prediction. While an unpredicted JALR is in the front end (slot 1 of IF,
+PD, or ID, or the decoded queue) and a conditional branch or JALR is unresolved,
 `ooo_pipeline_control` stalls the front end to limit wrong-path fetch.
 
 The fast BTB (`fetch_btb_2w`) splits its 256 entries into even (`PC[2]=0`) and
