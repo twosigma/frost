@@ -275,6 +275,7 @@ class Bench:
         ctag = self.get("o_home_resp_ctag")
         waited = self.cycle - record["accepted"]
         self.stats["max_wait"] = max(self.stats["max_wait"], waited)
+        record["response_cycle"] = self.cycle
         record["resp_error"] = error
         record["resp_ctag"] = ctag
         self.responses.append(record)
@@ -673,19 +674,22 @@ async def bypass_latency_and_priority(dut: Any) -> None:
     await b.one_cycle()
     assert id_a not in b.mem
     # Wait until A's done_q rises (release_any == 1 for A), and release B's mem reply on that exact cycle.
-    b.mem[id_b]["due"] = b.cycle + 2
+    collision = b.cycle + 2
+    b.mem[id_b]["due"] = collision
     count = len(b.responses)
-    for _ in range(20):
+    while b.cycle <= collision + 2:
         await b.one_cycle()
-        if len(b.responses) >= count + 2:
-            break
     assert len(b.responses) == count + 2
     first, second = b.responses[count], b.responses[count + 1]
     assert (
-        first["id"] == id_a and first["resp_ctag"] == pat_a and not first["resp_error"]
+        first["id"] == id_a
+        and first["response_cycle"] == collision + 1
+        and first["resp_ctag"] == pat_a
+        and not first["resp_error"]
     )
     assert (
         second["id"] == id_b
+        and second["response_cycle"] == collision + 2
         and second["resp_ctag"] == pat_b
         and not second["resp_error"]
     )

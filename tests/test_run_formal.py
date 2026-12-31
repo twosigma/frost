@@ -23921,9 +23921,22 @@ def test_coherence_l1d_arbitration_and_progress() -> None:
     assert not any("L1D_REPLY_OPPORTUNITIES" in line for line in burst)
     harness = (root / "coherence_l1d_progress_formal.sv").read_text()
     checks = (root / "coherence_l1d_arbitration.svh").read_text()
-    for channel in ("g", "u", "wa"):
+    reply_blocks = re.findall(
+        r"(?ms)^[ \t]*`ifdef[ \t]+L1D_REPLY_OPPORTUNITIES\b[^\n]*\n"
+        r"(.*?)^[ \t]*`endif\b",
+        harness,
+    )
+    assert len(reply_blocks) == 5
+    sample, *age_gates, properties = reply_blocks
+    assert properties.strip() == '`include "coherence_l1d_arbitration.svh"'
+    slots = (("g", "ep"), ("u", "ep"), ("wa", "wb"))
+    for (channel, slot), gate in zip(slots, age_gates, strict=True):
         stalled = f"!rst && {channel}_valid && !{channel}_ready"
-        assert f"{channel}_held_q <= {stalled};" in harness
+        assert f"{channel}_held_q <= {stalled};" in sample
+        assert f"if ({channel}_held_q &&" in gate
+        age = f"{channel}_age_q[{slot}]"
+        assert f"{age} <= {age};" in gate
+        assert gate.rstrip().endswith("else")
         assert f"assert (!{channel}_valid || {channel}_ready);" in checks
 
 
