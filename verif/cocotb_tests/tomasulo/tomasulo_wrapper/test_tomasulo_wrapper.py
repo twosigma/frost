@@ -21,12 +21,12 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
 from config import MASK32, MASK_XLEN, RVY, RVY_HYBRID, VAL_W, XLEN, pma_cached_limit
 from models import rvy_cap_model
 from models.fp_model import fmadd_d
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from utils.packed_structs import pack_struct
 
@@ -336,8 +336,7 @@ def initialize_rvy_inputs(dut: Any) -> None:
 
 async def setup_test(dut: Any) -> tuple[TomasuloInterface, TomasuloModel]:
     """Initialize clock, interface, model and reset DUT."""
-    clock = Clock(dut.i_clk, 10, unit="ns")
-    clock.start()
+    start_clock_low(dut, 10, i_rst_n=0)
     dut_if = TomasuloInterface(dut)
     model = TomasuloModel()
     initialize_rvy_inputs(dut)

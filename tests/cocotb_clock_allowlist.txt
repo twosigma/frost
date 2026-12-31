@@ -13,7 +13,6 @@ axi/test_soc_axil.py 1
 axi/test_soc_ext_plugins.py 2
 axi/test_soc_vcu118.py 1
 cache/test_axi_behavioral_memory.py 1
-cache/test_cache_dma_peer.py 1
 cache/test_cluster_alias.py 1
 cache/test_dma_test_engine_axi.py 1
 cache/test_dma_test_engine_wide.py 1
@@ -34,7 +33,6 @@ cpu_ooo/recovery/test_early_misprediction_recovery.py 1
 cpu_ooo/recovery/test_misprediction_flush_controller.py 1
 cpu_ooo/recovery/test_tage_history.py 1
 cpu_ooo/register_files/test_ooo_register_files.py 1
-cpu_ooo/test_cdb_progress.py 2
 debug/test_cache_counters_openocd.py 1
 debug/test_debug_conformance.py 2
 debug/test_debug_fetch_barrier.py 1
@@ -50,9 +48,6 @@ if_stage/branch_prediction/test_backing_btb.py 1
 if_stage/branch_prediction/test_ittage_predictor.py 1
 if_stage/branch_prediction/test_return_address_stack.py 1
 if_stage/branch_prediction/test_tage_predictor.py 1
-if_stage/test_if_fetch_provider.py 2
-if_stage/test_if_fetch_provider_direct.py 1
-if_stage/test_if_stage.py 1
 if_stage/test_immu.py 1
 imsic/test_decode.py 1
 imsic/test_imsic.py 1
@@ -70,7 +65,6 @@ lib/test_cdc_synchronizers.py 1
 lib/test_dc_fifo.py 1
 lib/test_sync_dist_ram_fifo.py 1
 misaligned/test_ma_engine.py 3
-mmu/dmmu_driver.py 1
 mmu/test_l2tlb.py 1
 mmu/test_ptw_walk_cache.py 1
 nic/test_eth10g_pcs_rx.py 1
@@ -108,10 +102,7 @@ predecode/test_imem_predecode_fast_replica.py 2
 predecode/test_imem_sideband_scalar_bank.py 2
 predecode/test_low_bram_fetch_presenter.py 3
 test_async_boundary.py 9
-test_compressed.py 1
 test_ddr_reset_distribution.py 3
-test_directed_atomics.py 1
-test_directed_traps.py 8
 test_frost_ddr_reset.py 1
 test_frost_reset_release.py 2
 test_memory_error_unit.py 1
@@ -129,9 +120,7 @@ tomasulo/fu_cdb_adapter/test_fu_cdb_adapter.py 1
 tomasulo/fu_cdb_adapter/test_fu_cdb_adapter_2e.py 1
 tomasulo/fu_cdb_adapter/test_fu_cdb_adapter_payload_no_refill.py 1
 tomasulo/fu_shims/test_fp_shim.py 1
-tomasulo/fu_shims/test_int_alu_shim.py 1
 tomasulo/fu_shims/test_int_muldiv_shim.py 1
-tomasulo/load_queue/test_load_queue.py 1
 tomasulo/load_queue/test_lq_l0_cache.py 1
 tomasulo/register_alias_table/test_register_alias_table.py 1
 tomasulo/reorder_buffer/test_reorder_buffer.py 1
@@ -142,15 +131,8 @@ tomasulo/reservation_station/test_rs_age_branch_b2b.py 1
 tomasulo/reservation_station/test_rs_issue2_shamt.py 3
 tomasulo/store_queue/test_store_queue.py 1
 tomasulo/store_queue/test_store_wbuf.py 6
-tomasulo/tomasulo_wrapper/test_cl_product_wakeup.py 1
-tomasulo/tomasulo_wrapper/test_coherent_stream_order.py 6
-tomasulo/tomasulo_wrapper/test_hitpath_probe_order.py 1
 tomasulo/tomasulo_wrapper/test_lq_coherence_port.py 1
-tomasulo/tomasulo_wrapper/test_store_buffer.py 2
 tomasulo/tomasulo_wrapper/test_tomasulo_perf_counters.py 1
-tomasulo/tomasulo_wrapper/test_tomasulo_wrapper.py 1
-tomasulo/tomasulo_wrapper/test_tomasulo_wrapper_no_perf.py 1
-tomasulo/tomasulo_wrapper/test_tomasulo_wrapper_split_rs.py 1
 vector/test_vec_aes_group.py 1
 vector/test_vec_clmul_lane.py 1
 vector/test_vec_crypto_exec.py 1

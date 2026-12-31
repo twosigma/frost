@@ -26,7 +26,6 @@ Usage: ``./scripts/frost.py cocotb directed_atomics``.
 """
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge
 from typing import Any
 
@@ -34,6 +33,7 @@ from config import MASK32, MASK_XLEN
 from models.alu_model import lw
 from models.memory_model import MemoryModel, peek_dut_memory_word
 from utils.riscv_utils import sign_extend
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.test_helpers import DUTInterface
 from cocotb_tests.test_state import TestState
 from cocotb_tests.test_common import (
@@ -293,7 +293,7 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
     for i in range(1, 32):
         dut_if.write_register(i, state.register_file_current[i])
 
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    start_clock_low(dut, config.clock_period_ns)
 
     # The regfile/PC monitors are not started for directed tests. They assume
     # steady-state instruction flow, with expected values queued at the same

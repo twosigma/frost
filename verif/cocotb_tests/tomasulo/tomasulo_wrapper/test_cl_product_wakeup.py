@@ -21,9 +21,9 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
@@ -83,7 +83,7 @@ class SplitDispatch(TomasuloInterface):
 
 async def split_setup(dut: Any) -> SplitDispatch:
     """Start the clock and reset the wrapper."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     iface = SplitDispatch(dut)
     await iface.reset_dut()
     return iface

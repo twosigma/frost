@@ -17,7 +17,8 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
+
+from cocotb_tests.clock_start import start_clock_low
 
 from .dispatch_routes import check_wrapper_ports
 from .tomasulo_interface import TomasuloInterface
@@ -26,7 +27,7 @@ from .tomasulo_interface import TomasuloInterface
 @cocotb.test()
 async def test_decoded_payload_and_disabled_counters(dut: Any) -> None:
     """A stalled ROB head must leave both disabled profiling outputs at zero."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     interface = TomasuloInterface(dut)
     await interface.reset_dut()
     await check_wrapper_ports(interface, split=False, enabled=False)

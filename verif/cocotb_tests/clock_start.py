@@ -20,11 +20,13 @@ from cocotb.clock import Clock
 from cocotb.handle import Immediate
 
 
-def start_clock_low(dut: Any, period_ns: int, **held_inputs: int) -> None:
-    """Start the clock low after immediately driving inputs, defaulting to i_rst=1."""
+def start_clock_low(dut: Any, period_ns: int, **held_inputs: int) -> Clock:
+    """Drive the held inputs and return the clock started low, defaulting to i_rst=1."""
     # Random-start evaluation can run clocked logic before queued writes apply.
-    clock = dut.i_clk
-    clock.value = Immediate(0)
+    signal = dut.i_clk
+    signal.value = Immediate(0)
     for pin, value in (held_inputs or {"i_rst": 1}).items():
         getattr(dut, pin).value = Immediate(value)
-    Clock(clock, period_ns, unit="ns").start(start_high=False)
+    clock = Clock(signal, period_ns, unit="ns")
+    clock.start(start_high=False)
+    return clock

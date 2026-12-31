@@ -19,8 +19,9 @@ from collections.abc import Callable
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
+
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.tomasulo.load_queue.lq_interface import (
     AMOADD_D,
     pack_lq_addr_update,
@@ -77,9 +78,7 @@ class Peer:
         d.i_dma_req_wdata.value = NEW | (NEW << 64)
         d.i_dma_req_wstrb.value = MASK | (MASK << 8)
         d.i_sq_committed_empty.value = 1
-        d.i_rst.value = 1
-        self.clock = Clock(d.i_clk, 10, unit="ns")
-        self.clock.start()
+        self.clock = start_clock_low(d, 10)
         for _ in range(4):
             await FallingEdge(d.i_clk)
         d.i_rst.value = 0

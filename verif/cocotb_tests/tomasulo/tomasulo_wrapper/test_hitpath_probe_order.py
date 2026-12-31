@@ -26,9 +26,9 @@ forbids A = new with B = old once both retire, so B must replay (or read new).
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.tomasulo.tomasulo_wrapper.test_coherent_cut import issue
 from cocotb_tests.tomasulo.tomasulo_wrapper.test_coherent_stream_order import (
@@ -248,7 +248,7 @@ async def run_offset(dut: Any, offset: int) -> dict[str, Any]:
 @cocotb.test()
 async def corr_hit_path_across_invalidating_probe(dut: Any) -> None:
     """Sweep the probe capture across B's hit path; no older-new/younger-old retirement."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     results = []
     for offset in range(0, 12):
         r = await run_offset(dut, offset)

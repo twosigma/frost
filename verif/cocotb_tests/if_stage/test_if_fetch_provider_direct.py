@@ -17,8 +17,9 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+
+from cocotb_tests.clock_start import start_clock_low
 
 CLOCK_PERIOD_NS = 10
 
@@ -53,7 +54,6 @@ def _encode_jal(offset: int, rd: int = 0) -> int:
 
 
 def _clear_inputs(dut: Any, *, boot_addr: int) -> None:
-    dut.i_rst.value = 0
     dut.i_boot_addr.value = boot_addr
     dut.i_disable_branch_prediction.value = 0
     dut.i_stall.value = 0
@@ -109,9 +109,8 @@ async def _step(dut: Any) -> None:
 
 
 async def _reset_dut(dut: Any, *, boot_addr: int) -> None:
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut, boot_addr=boot_addr)
-    dut.i_rst.value = 1
+    start_clock_low(dut, CLOCK_PERIOD_NS)
     for _ in range(3):
         await _step(dut)
     dut.i_rst.value = 0

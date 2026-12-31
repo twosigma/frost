@@ -18,7 +18,8 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
+from cocotb.handle import Immediate
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
@@ -130,10 +131,14 @@ async def _run_rvfi(
     """Collect uncached requests, responses and the first trap on the RVFI platform."""
     image = list(data)
     image.extend((4 * i, word) for i, word in enumerate([*program, 0x00000073]))
-    dut.i_rst.value = 1
-    dut.i_power_on_rst.value = 1
-    dut.i_instr_mem_en.value = 0
-    dut.i_instr_mem_we.value = 0
+    dut.i_rst.value = Immediate(1)
+    dut.i_power_on_rst.value = Immediate(1)
+    dut.i_instr_mem_en.value = Immediate(0)
+    dut.i_instr_mem_we.value = Immediate(0)
+    dut.i_clk.value = Immediate(0)
+    dut.i_clk_div4.value = Immediate(0)
+    # Keep the main and programming clocks aligned for the first rising edge.
+    await Timer(1, unit="ps")
     Clock(dut.i_clk, 10, unit="ns").start()
     Clock(dut.i_clk_div4, 40, unit="ns").start()
     await ClockCycles(dut.i_clk_div4, 4)

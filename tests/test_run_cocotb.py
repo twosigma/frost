@@ -697,7 +697,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=(
             *PLATFORM_EXTERNAL_DDR_ARGS,
             "-GASYNC_CPU_CLOCK=0",
-            str(REPOSITORY_ROOT / "verif/cocotb_tests/cluster_alias_redirect.vlt"),
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/predict_fallthrough.vlt"),
         ),
         extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
     ),
@@ -11903,6 +11903,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "directed_traps": CocotbRunConfig(
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
+        verilator_extra_args=(
+            str(REPOSITORY_ROOT / "verif/cocotb_tests/predict_fallthrough.vlt"),
+        ),
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
             "WFI wake and resume, delegation changes, MRET redirects and purecap "

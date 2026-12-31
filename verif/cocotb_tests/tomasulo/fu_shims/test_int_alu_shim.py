@@ -22,8 +22,9 @@ import random
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
+
+from cocotb_tests.clock_start import start_clock_low
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_alu_shim_interface import IntAluShimInterface
@@ -50,7 +51,7 @@ def _op(name: str) -> int:
 # ---------------------------------------------------------------------------
 async def setup(dut: Any) -> IntAluShimInterface:
     """Start clock, reset DUT, and return the interface."""
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_rst_n=0)
     iface = IntAluShimInterface(dut)
     await iface.reset()
     return iface

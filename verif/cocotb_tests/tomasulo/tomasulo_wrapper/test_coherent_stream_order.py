@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer
 
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cache.test_coherence_endpoints import CTAG_BITS, pack
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.cache.test_coherence_home import unpack
@@ -319,7 +319,7 @@ async def prepare_stream(dut: Any) -> tuple[StreamInterface, Fabric, list[int]]:
 @cocotb.test()
 async def speculative_residency_is_invalidated_by_clean_cut(dut: Any) -> None:
     """Invalidate a purely speculative Shared line even when the CPU answers clean."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     b, f, seeds = await prepare_stream(dut)
     address = 0x80004060
     hint = await b.wait_request(address)
@@ -341,7 +341,7 @@ async def speculative_residency_is_invalidated_by_clean_cut(dut: Any) -> None:
 @cocotb.test()
 async def younger_old_and_older_new_replay(dut: Any) -> None:
     """Replay a younger old observation before it can retire after an older fresh load."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     for held in (False, True):
         b, f, seeds = await prepare_stream(dut)
         address = 0x80004060
@@ -388,7 +388,7 @@ async def younger_old_and_older_new_replay(dut: Any) -> None:
 @cocotb.test()
 async def attached_lr_response_cut_suppresses_reservation(dut: Any) -> None:
     """Suppress an LR reservation when a cut overtakes its held speculative fill response."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     b, f, seeds = await prepare_stream(dut)
     address = 0x80004060
     hint = await b.wait_request(address)
@@ -449,7 +449,7 @@ async def prepare_loads(dut: Any) -> StreamInterface:
 @cocotb.test()
 async def attached_loads_extract_signed_and_unsigned_values(dut: Any) -> None:
     """Extract signed and unsigned values from attached loads of every aligned offset."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     image = bytes((0x80 + 13 * lane) & 255 for lane in range(32))
     load_op = _INSTR_OPS["LOAD"]
     cases = [
@@ -521,7 +521,7 @@ async def attached_loads_extract_signed_and_unsigned_values(dut: Any) -> None:
 @cocotb.test()
 async def flush_attached_loads_before_the_grant(dut: Any) -> None:
     """Drain attached answers after full flush or branch recovery without a killed CDB result."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     for partial in (False, True):
         for held_answer in (False, True):
             b = await prepare_loads(dut)
@@ -583,7 +583,7 @@ async def flush_attached_loads_before_the_grant(dut: Any) -> None:
 @cocotb.test()
 async def vector_hold_delays_same_sector_loads(dut: Any) -> None:
     """Release vector-held loads before or after a grant without answering them early."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     address = 0x8000A000
     tag_width = len(dut.o_head_tag)
     entry_width = len(dut.i_vmt) // 4

@@ -461,10 +461,16 @@ environment override starts the MAC clocks in this bench.
   from `cocotb_tests.clock_start` to hold `i_rst` high while starting `i_clk`
   low. Drive idle inputs, wait for the required rising edges under reset,
   then release reset. Pass the input levels by name for a different reset
-  pin or a resetless unit's write inhibits.
+  pin, a packed reset control, or a resetless unit's write inhibits. The
+  CPU and memory units can check RVY state on the first rising edge, so
+  their reset input must already be asserted on that edge. Keep the returned
+  clock handle when a test stops and restarts it between scenarios.
   The fast clock startup check tracks direct `Clock` calls in cocotb benches.
   Record direct calls in `tests/cocotb_clock_allowlist.txt` when a bench needs
-  a separate clock sequence.
+  a separate clock sequence. The first-slot BNE trap case uses
+  `predict_fallthrough.vlt` to keep the fall-through partner across startup
+  seeds. It checks a younger branch recovery while the refused instruction
+  waits to retire.
 - Override `DUTSignalPaths` for hierarchy differences instead of hardcoding
   paths in test logic.
 - When a `frost`-toplevel bench reads or drives an internal RTL signal, list
