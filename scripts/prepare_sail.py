@@ -24,18 +24,33 @@ import sys
 from pathlib import Path
 
 
+def rewrite(source: str, old: str, new: str, expected: int = 1) -> str:
+    """Check the pinned number of occurrences before editing upstream code."""
+    found = source.count(old)
+    if found != expected:
+        raise ValueError(f"expected {expected} occurrences of {old!r}, found {found}")
+    return source.replace(old, new)
+
+
 def replace(path: Path, old: str, new: str) -> None:
     """Fail the image build on a missing or ambiguous integration point."""
-    source = path.read_text()
-    if source.count(old) != 1:
-        raise ValueError(f"{path}: expected exactly one {old!r}")
-    path.write_text(source.replace(old, new))
+    path.write_text(rewrite(path.read_text(), old, new))
+
+
+def marker_index(source: str, marker: str) -> int:
+    """Locate a single unambiguous boundary in a pinned source file."""
+    if source.count(marker) != 1:
+        raise ValueError(f"expected exactly one {marker!r}")
+    return source.index(marker)
 
 
 def section(source: str, start: str, stop: str) -> str:
     """Preserve an upstream block up to the next named declaration."""
-    first = source.index(start)
-    return source[first : source.index(stop, first)]
+    first = marker_index(source, start)
+    last = marker_index(source, stop)
+    if last <= first:
+        raise ValueError(f"expected {start!r} before {stop!r}")
+    return source[first:last]
 
 
 def registers(model: Path, alliance: Path) -> None:
@@ -50,9 +65,9 @@ def registers(model: Path, alliance: Path) -> None:
     ]
     # Sail 0.20 uses bits(1) for a bit.
     source = "\n".join((alliance / f"{name}.sail").read_text() for name in types)
-    (model / "core/reg_type.sail").write_text(
-        source.replace("bool_bits(", "bool_bit(").replace("meta, [LE]", "meta, LE")
-    )
+    source = rewrite(source, "bool_bits(", "bool_bit(", expected=26)
+    source = rewrite(source, "meta, [LE]", "meta, LE")
+    (model / "core/reg_type.sail").write_text(source)
     regs = model / "core/regs.sail"
     for number in range(1, 32):
         declaration = f"register x{number:<2} : regtype"
@@ -96,12 +111,10 @@ def instructions(model: Path, alliance: Path) -> None:
         + section(source, "union clause instruction = YADD :", "enum CapAccessType")
         + section(source, "/* Two arg */", "/* Loads and stores */")
     )
-    (model / "extensions/I/y_insts.sail").write_text(
-        section(source, "/*==", "/* Capability versions")
-        + clauses.replace("bool_to_bits(", "bool_to_bit(").replace(
-            "bool_bits(", "bool_bit("
-        )
-    )
+    header = source[: marker_index(source, "/* Capability versions")]
+    clauses = rewrite(clauses, "bool_to_bits(", "bool_to_bit(", expected=3)
+    clauses = rewrite(clauses, "bool_bits(", "bool_bit(")
+    (model / "extensions/I/y_insts.sail").write_text(header + clauses)
     replace(
         model / "riscv.sail_project",
         "extensions/I/base_insts.sail,",

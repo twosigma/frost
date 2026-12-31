@@ -62,6 +62,7 @@ fetch_archive() {
     echo "$3  source.tar.gz" | sha256sum -c -
     mkdir "$1"
     tar -xzf source.tar.gz -C "$1" --strip-components=1
+    rm source.tar.gz
 }
 fetch_archive sail "https://github.com/rems-project/sail/releases/download/${SAIL_VERSION}-binary/sail-Linux-x86_64.tar.gz" "$SAIL_SHA256"
 fetch_archive upstream "https://codeload.github.com/riscv/sail-riscv/tar.gz/${SAIL_RISCV_COMMIT}" "$SAIL_RISCV_SHA256"
@@ -79,10 +80,10 @@ curl -fsSL --retry 3 https://github.com/CLIUtils/CLI11/releases/download/v2.6.2/
 echo "227a16fe5f9f8ada80c3c409492475536f597e7bd83a6c26eacc3c8c149a9295  cli11_hpp/CLI11.hpp" | sha256sum -c -
 SAIL_SOURCES
 ENV PATH=/build/sail/bin:${PATH}
-RUN --network=none --mount=type=bind,source=scripts/prepare_sail.py,target=/build/prepare_sail.py \
-    python3 prepare_sail.py upstream alliance \
+RUN --network=none --mount=type=bind,source=scripts/prepare_sail.py,target=/tmp/prepare_sail.py \
+    python3 /tmp/prepare_sail.py upstream alliance \
     && cmake -S upstream -B out -DCMAKE_BUILD_TYPE=Release -DBUILD_RELEASE=ON \
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS_RELEASE="-O1" \
         -DFETCHCONTENT_SOURCE_DIR_CLI11_HPP=/build/cli11_hpp -DFETCHCONTENT_SOURCE_DIR_JSONCONS=/build/jsoncons \
         -DFETCHCONTENT_SOURCE_DIR_BERKELEY_SOFTFLOAT=/build/berkeley_softfloat \
         -DFETCHCONTENT_SOURCE_DIR_ELFIO=/build/elfio -DFETCHCONTENT_SOURCE_DIR_ASIO=/build/asio/asio \
@@ -93,10 +94,13 @@ RUN --network=none --mount=type=bind,source=scripts/prepare_sail.py,target=/buil
     && mkdir -p /opt/sail/share/doc/sail-riscv \
     && cp upstream/LICENCE upstream/dependencies/softfloat/COPYING.txt /opt/sail/share/doc/sail-riscv/ \
     && cp alliance/LICENCE /opt/sail/share/doc/sail-riscv/CHERI-Alliance-LICENCE \
+    && cp sail/LICENSE /opt/sail/share/doc/sail-riscv/Sail-LICENSE \
+    && cp sail/THIRD_PARTY_FILES.md /opt/sail/share/doc/sail-riscv/Sail-THIRD_PARTY_FILES.md \
     && cp upstream/dependencies/CLI11/LICENSE /opt/sail/share/doc/sail-riscv/CLI11-LICENSE \
     && cp upstream/dependencies/elfio/LICENSE.txt /opt/sail/share/doc/sail-riscv/ELFIO-LICENSE \
     && cp upstream/dependencies/jsoncons/LICENSE /opt/sail/share/doc/sail-riscv/jsoncons-LICENSE \
-    && cp upstream/dependencies/asio/COPYING upstream/dependencies/asio/LICENSE_1_0.txt /opt/sail/share/doc/sail-riscv/
+    && cp upstream/dependencies/asio/COPYING upstream/dependencies/asio/LICENSE_1_0.txt /opt/sail/share/doc/sail-riscv/ \
+    && cd / && rm -rf /build
 
 # The riscv-vector-tests generator (tests/test_riscv_vector_tests.py) is a Go
 # program, so it builds in its own stage and the Go toolchain stays out of the
