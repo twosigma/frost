@@ -1814,6 +1814,14 @@ always_comb begin
   ms_id_lane_exp = 16'd0;
   if (seen) begin
     assert ($onehot0({fx_txn_q, red_txn_q, mask_txn_q, perm_txn_q, mul_txn_q, div_txn_q}));
+    assert (dut.s2_wide_mac_en_q == (dut.gm_valid_q[5] && dut.s2_tag.wide && dut.s2_tag.mac));
+    assert (dut.s2_late_z_en_q == (dut.gm_valid_q[5] && !dut.s2_tag.wide && !dut.s2_tag.swap_ac));
+    for (int k = 0; k < 9; k++) begin
+      assert (dut.byp_match_q[k] == (dut.byp_valid_q[k] && (dut.byp_vd_q[k] == dut.s2_tag.vd)));
+    end
+    assert (dut.wb_match_q == (dut.gm_valid_q[6] && (dut.wb.vd == dut.s2_tag.vd)));
+    assert (dut.wb_late_z_match_q ==
+            (dut.gm_valid_q[6] && !(dut.wb.wide && dut.wb.mac) && (dut.wb.vd == dut.s2_tag.vd)));
     // Age-2 registered VRF sampling invariants (matches engine_prove contract).
     assert (int_age_q <= 2'd2);
     if (ist == 5'd1) assert (int_age_q == 2'd0);
@@ -3025,6 +3033,7 @@ always_comb begin
             end
             if (dut.cp_r1_v_q) begin
               assert (int_age_q == 2'd2);
+              assert (dut.cp_r1_last_q == (16'(dut.perm_r1_idx_q) == perm_vl_q - 16'd1));
               assert (16'(dut.perm_r1_idx_q) >= perm_vstart_q &&
                       16'(dut.perm_r1_idx_q) < perm_vl_q);
               if (dut.cp_iss_q)
@@ -3033,6 +3042,9 @@ always_comb begin
             end
             if (dut.cp_ex_v_q) begin
               assert (dut.cp_m1_q == perm_cp_m1_c);
+              assert (dut.cp_sel_q == perm_cp_sel_c);
+              assert (dut.cp_sel_lane_q == {IntLanes{perm_cp_sel_c}});
+              assert (dut.cp_last_q == perm_cp_last_c);
               assert (int_age_q == 2'd2);
               assert (16'(dut.perm_ex_idx_q) >= perm_vstart_q &&
                       16'(dut.perm_ex_idx_q) < perm_vl_q);
