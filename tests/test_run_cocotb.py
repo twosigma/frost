@@ -3984,7 +3984,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="memerr_test",
         nic_mac_clocks=False,
         description=(
-            "Repeated precise DDR read faults, ECC/APLIC reporting, and fatal cached writeback error"
+            "Repeated precise DDR read faults, also after interrupts for the same error, "
+            "ECC/APLIC reporting, and fatal cached writeback error"
         ),
         extra_env=(
             (
@@ -3992,6 +3993,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "+axi_error_check=0 +axi_rd_error_addr=1000000 "
                 "+axi_wr_error_addr=2000000",
             ),
+            # The hybrid RVY build runs the same RV64 program.
+            ("FROST_PURECAP", "0"),
         ),
     ),
     **{

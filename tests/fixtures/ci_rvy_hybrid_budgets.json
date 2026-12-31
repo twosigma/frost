@@ -1,5 +1,5 @@
 {
-  "description": "Clean container runs of the test-rvy-hybrid steps at FROST_RVY=1 and FROST_RVY_HYBRID=1 in frost-rvy:v5054 (Verilator 5.054), one job of four CPUs as on a hosted runner, FROST_VERILATOR_THREADS=1; measured seconds are each step's wall time, the lint the two tag configurations without and with the vector unit together; soc_bram_tags_split_clock, load_queue_probe_launch and axi_behavioral_memory_dense ran on two CPUs of a shared host and vec_head_mmu_rvy_v128 and _v256 beside three other runs on four, upper bounds; rvy_inva_jump builds with stock GCC (FROST_PURECAP=0) and was measured at 130.20 s (rounded up); rvy_tagged_reuse ran alone at 74.82 s (rounded up); planned seconds include a 2.2x allowance and the job setup.",
+  "description": "Clean container runs of the test-rvy-hybrid steps at FROST_RVY=1 and FROST_RVY_HYBRID=1 in frost-rvy:v5054 (Verilator 5.054), one job of four CPUs as on a hosted runner, FROST_VERILATOR_THREADS=1; measured seconds are each step's wall time, the lint the two tag configurations without and with the vector unit together; soc_bram_tags_split_clock, load_queue_probe_launch and axi_behavioral_memory_dense ran on two CPUs of a shared host and vec_head_mmu_rvy_v128 and _v256 beside three other runs on four, upper bounds; rvy_inva_jump builds with stock GCC (FROST_PURECAP=0) and was measured at 130.20 s (rounded up); rvy_tagged_reuse ran alone at 74.82 s (rounded up); memerr_test builds with stock GCC and ran on two CPUs of a shared host, an upper bound; planned seconds include a 2.2x allowance and the job setup.",
   "job_overhead_seconds": 600,
   "allowance_multiplier": 2.2,
   "measured_seconds": {
@@ -64,6 +64,7 @@
     "directed_traps": 87,
     "rvy_inva_jump": 131,
     "rvy_tagged_reuse": 75,
+    "memerr_test": 209,
     "vec_head_mmu_rvy_v128": 96,
     "vec_head_mmu_rvy_v256": 114,
     "vec_head_mmu_rvy_v512": 71,

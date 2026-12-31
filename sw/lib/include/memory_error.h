@@ -37,7 +37,10 @@
  * CPU demand read.
  * Each accepted DDR read error response increments AXI_RD_ERRS up to its
  * maximum value. A failed fill leaves the line out of the cache, and loads
- * waiting for it take a precise load access fault (cause 5).
+ * waiting for it take a precise load access fault (cause 5). An enabled
+ * interrupt is taken before that fault and returns to the load, which fails
+ * again. The handler must therefore clear the kind in IRQ_EN, not only in
+ * STATUS, for the load to reach its fault.
  * ECC_POLLS stops advancing when the reader stops.
  *
  * The reader reports a UE when a poll finds the bit set after a clear

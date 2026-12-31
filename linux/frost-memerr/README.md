@@ -200,6 +200,12 @@ software model of the unit. It checks that a refused read reaches its fault
 after one interrupt. Reads refused on another CPU must also reach it while the
 driver is removed and bound again.
 
+The simulation program `sw/apps/memerr_test` checks the same order in the
+hardware. The DDR model refuses a load while the unit's interrupt is enabled.
+The program's handler makes the driver's register accesses. With the mask the
+load faults after one interrupt, and without it each interrupt restarts the
+load. Run it with `./scripts/frost.py cocotb memerr_test`.
+
 The simulation program `sw/apps/ecc_scrub_test` runs from BRAM and tests the
 writeback mechanism. The DDR model returns SLVERR on writes of its test line,
 `AXI_WR_ERRS` counts those writes, and a failed writeback stops the CPU. A

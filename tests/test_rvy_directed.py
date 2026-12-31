@@ -1061,7 +1061,7 @@ def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
 # Program lanes allowed in the RVY CI jobs (compiled with stock GCC).
 RVY_CI_PROGRAM_LANES = {
     "test-rvy": frozenset(),
-    "test-rvy-hybrid": frozenset({"rvy_inva_jump"}),
+    "test-rvy-hybrid": frozenset({"memerr_test", "rvy_inva_jump"}),
 }
 
 

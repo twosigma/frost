@@ -24,7 +24,7 @@ No trace flag or second analysis step is needed.
 | `ad_fault_test` | Unchanged physical words and PTEs at the faults, plus a distinct retry value. |
 | `pma_fault_test` | Exact trap PC, cause and address for each expected fault. |
 | `misaligned_test` | Only machine timer interrupts in the timer phase, with at least 20 resume PCs in the access loop. |
-| `memerr_test` | Two precise faults at the labeled load, both with the original destination and a fresh DDR read error, before the fatal writeback. |
+| `memerr_test` | Four precise faults at the labeled load, all with the original destination and a fresh DDR read error, before the fatal writeback. The unit's interrupt preempts the last two, nine times and once. |
 
 The same checks apply to `ptw_coherence_test_equal_lines` and
 `ptw_coherence_test_link1`. For explicit DDR apertures use `pma_fault_test_2g`,
