@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_group_group512_lanes2_prove]": {
+    "seconds": 1189.994,
+    "source": "local-vector-pair-and-two-lane",
+    "memory_peak_bytes": 2745548800,
+    "memory_source": "local-vector-pair-and-two-lane"
+  }
+}

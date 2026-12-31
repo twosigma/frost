@@ -858,10 +858,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
     ("zvkt_group", "group256_prove"): 900,
-    ("zvkt_group", "group256_lanes2_prove"): 660,
+    ("zvkt_group", "group256_lanes2_prove"): 1020,
     ("zvkt_group", "group256_cover"): 840,
     ("zvkt_group", "group512_prove"): 2220,
-    ("zvkt_group", "group512_lanes2_prove"): 960,
+    ("zvkt_group", "group512_lanes2_prove"): 3600,
     ("zvkt_group", "group512_cover"): 1200,
     ("rs_int_equiv", "prove"): 1800,
     ("rs_int_equiv", "cover"): 1020,
@@ -1676,11 +1676,6 @@ LOCAL_FORMAL_TARGETS.extend(
             ),
         ),
         FormalTarget(
-            "vec_fp_pair_queue.sby",
-            "Deferred FP register writes keep their order, data, count and once-only delivery",
-            tasks=("prove", "registered_prove", "cover", "registered_cover"),
-        ),
-        FormalTarget(
             "vec_int_slot.sby",
             "Every packed dot operand read is announced a clock ahead and uses no other response",
             tasks=("prove", "cover"),
@@ -2187,11 +2182,12 @@ FORMAL_TARGETS = [
             "slide128_prove",
             "slide128_cover",
             "slide256_prove",
+            "slide256_lanes2_prove",
             "slide256_cover",
             "slide512_prove",
+            "slide512_lanes2_prove",
             "slide512_cover",
         ),
-        local_tasks=("slide256_lanes2_prove", "slide512_lanes2_prove"),
     ),
     FormalTarget(
         "zvkt_group.sby",
@@ -2200,11 +2196,12 @@ FORMAL_TARGETS = [
             "group128_prove",
             "group128_cover",
             "group256_prove",
+            "group256_lanes2_prove",
             "group256_cover",
             "group512_prove",
+            "group512_lanes2_prove",
             "group512_cover",
         ),
-        local_tasks=("group256_lanes2_prove", "group512_lanes2_prove"),
     ),
     FormalTarget(
         "zvkt_vtox.sby",
@@ -6882,6 +6879,12 @@ FORMAL_TARGETS = [
         "One source of register addresses with shared ports and both read-aheads on",
         tasks=(),
         local_tasks=("prove", "cover", "lanes2_prove", "lanes2_cover"),
+    ),
+    FormalTarget(
+        "vec_fp_pair_queue.sby",
+        "Deferred FP register writes keep their order, data, count and once-only delivery",
+        tasks=("prove", "registered_prove"),
+        local_tasks=("cover", "registered_cover"),
     ),
     FormalTarget(
         "vec_fp_pair_queue_lanes4.sby",
@@ -16670,6 +16673,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ]
         + ["caller256_lanes4_prove", "cover"],
         "vec_fp_exclusive": ["prove", "cover"],
+        "vec_fp_pair_queue": ["prove", "registered_prove"],
+        "zvkt_exec": ["slide256_lanes2_prove", "slide512_lanes2_prove"],
+        "zvkt_group": ["group256_lanes2_prove", "group512_lanes2_prove"],
         "vec_int_idle": ["prove", "cover", "v128_prove", "v512_prove"],
         "csr_vector_updates": ["prove", "cover"],
         "l2tlb": [
@@ -17077,6 +17083,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_dot_lane",
         "vec_fp_due",
         "vec_fp_exclusive",
+        "vec_fp_pair_queue",
         "vec_fp_release",
         "vec_fp_sum",
         "vec_head_mmu_pm",
@@ -19960,18 +19967,18 @@ def test_vec_fp_cut_reaches_drain(tmp_path: Path) -> None:
 
 
 def test_zvkt_two_lane_tasks() -> None:
-    """Each local proof changes only the FP lane count and its time limit."""
+    """Both hosted proofs use the same model apart from lane count and timeout."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
     for name, prefix in (("zvkt_exec", "slide"), ("zvkt_group", "group")):
         target = next(t for t in FORMAL_TARGETS if t.name == name)
         source = sby_config.source(directory / target.sby_file)
         for width in (256, 512):
             default = f"{prefix}{width}_prove"
-            local = f"{prefix}{width}_lanes2_prove"
-            assert default in target.tasks and local in target.local_tasks
+            narrow = f"{prefix}{width}_lanes2_prove"
+            assert default in target.tasks and narrow in target.tasks
             base = source.task(default)
-            two = source.task(local)
-            assert int(two.options["timeout"]) == formal_task_timeout_s(name, local)
+            two = source.task(narrow)
+            assert int(two.options["timeout"]) == formal_task_timeout_s(name, narrow)
             assert two.options == {**base.options, "timeout": two.options["timeout"]}
             assert two.files == base.files
             assert two.engines == base.engines

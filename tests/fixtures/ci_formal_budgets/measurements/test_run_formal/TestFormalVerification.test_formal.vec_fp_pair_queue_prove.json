@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_pair_queue_prove]": {
+    "seconds": 40.427,
+    "source": "local-vector-pair-and-two-lane",
+    "memory_peak_bytes": 303439872,
+    "memory_source": "local-vector-pair-and-two-lane"
+  }
+}
