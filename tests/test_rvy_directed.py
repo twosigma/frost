@@ -1306,9 +1306,6 @@ def _hybrid_incompatibility_kinds(
     if "opensbi_entry_and_sysreset" in cfg.required_cases and not external_tags:
         kinds.add("reboot_marker_in_tag_table")
 
-    if cfg.python_test_module == "cocotb_tests.test_rvfi_dii":
-        kinds.add("public_sail_comparison")
-
     directed_profile = env.get("RVY_DIRECTED_PROFILE", "").strip()
     if directed_profile:
         hw_profile = RVY_DIRECTED_HARDWARE_PROFILE.get(directed_profile)
@@ -1391,9 +1388,6 @@ def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="ddr_walk",
-        ),
-        "new_sail_cmp": replace(
-            TEST_REGISTRY["rvfi_dii"], hybrid_incompatible_reason=""
         ),
         "new_purecap_directed": replace(
             TEST_REGISTRY["rvy_directed_yhi"], hybrid_incompatible_reason=""

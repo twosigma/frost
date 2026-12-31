@@ -39,6 +39,65 @@ RUN git clone https://github.com/CTSRD-CHERI/QuickCheckVEngine.git /tmp/qcvengin
     && install -D -m 0755 "$(cabal list-bin QCVEngine)" /opt/qcvengine/QCVEngine \
     && install -D -m 0644 LICENSE /opt/qcvengine/LICENSE
 
+# TestRIG uses the upstream RVFI-DII implementation and vector model together
+# with the CHERI Alliance register operations in Integer Pointer Mode.
+FROM ubuntu:26.04 AS sail_riscv
+ARG SAIL_RISCV_VERSION=0.17.1-frost-rvy
+ARG SAIL_RISCV_COMMIT=23337e32c831e3cb569f5c3ffd7e3bfea1c62524
+ARG SAIL_RISCV_SHA256=488bbbee740ff8826750feffe64f79cf8f29e838cf8c853336a7d3df12d15069
+ARG SAIL_CHERI_COMMIT=f76bb1985d22a779e1131002617d06ddb9cbee3b
+ARG SAIL_CHERI_SHA256=b6b43641b34160637bb147f77578de20cdee11f3fc939c3a8d80cc16f2ef8448
+ARG SAIL_VERSION=0.20.3
+ARG SAIL_SHA256=8d7cd75624ece407d7001ad32905a13ae111d5cc1a055404f21510e113207e3f
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates clang cmake curl g++ libgmp-dev make python3 zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+# Use checksummed tarballs for the compiler and both models. Upstream
+# dependencies are fetched here so that CMake can build offline.
+RUN <<'SAIL_SOURCES'
+set -eu
+fetch_archive() {
+    curl -fsSL --retry 3 "$2" -o source.tar.gz
+    echo "$3  source.tar.gz" | sha256sum -c -
+    mkdir "$1"
+    tar -xzf source.tar.gz -C "$1" --strip-components=1
+}
+fetch_archive sail "https://github.com/rems-project/sail/releases/download/${SAIL_VERSION}-binary/sail-Linux-x86_64.tar.gz" "$SAIL_SHA256"
+fetch_archive upstream "https://codeload.github.com/riscv/sail-riscv/tar.gz/${SAIL_RISCV_COMMIT}" "$SAIL_RISCV_SHA256"
+fetch_archive alliance "https://codeload.github.com/CHERI-Alliance/sail-riscv/tar.gz/${SAIL_CHERI_COMMIT}" "$SAIL_CHERI_SHA256"
+fetch_archive elfio https://codeload.github.com/serge1/ELFIO/tar.gz/9814eaaa7623e05b1e2dd11794eb6404afac9040 \
+    eebb4a1392eccec5f926d7ff06fdc1106a70c93b01ae04e04bb3ce9dfef5cd8e
+fetch_archive asio https://codeload.github.com/chriskohlhoff/asio/tar.gz/refs/tags/asio-1-36-0 \
+    0310a76b27e1854f09f696b30de57dc490b5e1b17faed1eb8c9a2891f956e52b
+fetch_archive berkeley_softfloat https://codeload.github.com/ucb-bar/berkeley-softfloat-3/tar.gz/afdc157e71f0d97508301ac0965defead49c679b \
+    fe5b8f89b44a706c16d1b780dbc8ea119f6e341c3b8d3b3e0952e0e98ba5a829
+fetch_archive jsoncons https://codeload.github.com/danielaparker/jsoncons/tar.gz/refs/tags/v1.10.0 \
+    c829350a2eece662beb378143e2ab1c1cbb07d703687bf168626665a8a7d8bc1
+mkdir cli11_hpp
+curl -fsSL --retry 3 https://github.com/CLIUtils/CLI11/releases/download/v2.6.2/CLI11.hpp -o cli11_hpp/CLI11.hpp
+echo "227a16fe5f9f8ada80c3c409492475536f597e7bd83a6c26eacc3c8c149a9295  cli11_hpp/CLI11.hpp" | sha256sum -c -
+SAIL_SOURCES
+ENV PATH=/build/sail/bin:${PATH}
+RUN --network=none --mount=type=bind,source=scripts/prepare_sail.py,target=/build/prepare_sail.py \
+    python3 prepare_sail.py upstream alliance \
+    && cmake -S upstream -B out -DCMAKE_BUILD_TYPE=Release -DBUILD_RELEASE=ON \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+        -DFETCHCONTENT_SOURCE_DIR_CLI11_HPP=/build/cli11_hpp -DFETCHCONTENT_SOURCE_DIR_JSONCONS=/build/jsoncons \
+        -DFETCHCONTENT_SOURCE_DIR_BERKELEY_SOFTFLOAT=/build/berkeley_softfloat \
+        -DFETCHCONTENT_SOURCE_DIR_ELFIO=/build/elfio -DFETCHCONTENT_SOURCE_DIR_ASIO=/build/asio/asio \
+    && cmake --build out --target sail_riscv_sim --parallel 4 \
+    && install -Ds -m 0755 out/c_emulator/sail_riscv_sim /opt/sail/bin/sail_riscv_sim \
+    && /opt/sail/bin/sail_riscv_sim --version | grep -Fx "${SAIL_RISCV_VERSION}" \
+    && /opt/sail/bin/sail_riscv_sim --help | grep -F -- '--rvfi-dii' \
+    && mkdir -p /opt/sail/share/doc/sail-riscv \
+    && cp upstream/LICENCE upstream/dependencies/softfloat/COPYING.txt /opt/sail/share/doc/sail-riscv/ \
+    && cp alliance/LICENCE /opt/sail/share/doc/sail-riscv/CHERI-Alliance-LICENCE \
+    && cp upstream/dependencies/CLI11/LICENSE /opt/sail/share/doc/sail-riscv/CLI11-LICENSE \
+    && cp upstream/dependencies/elfio/LICENSE.txt /opt/sail/share/doc/sail-riscv/ELFIO-LICENSE \
+    && cp upstream/dependencies/jsoncons/LICENSE /opt/sail/share/doc/sail-riscv/jsoncons-LICENSE \
+    && cp upstream/dependencies/asio/COPYING upstream/dependencies/asio/LICENSE_1_0.txt /opt/sail/share/doc/sail-riscv/
+
 # The riscv-vector-tests generator (tests/test_riscv_vector_tests.py) is a Go
 # program, so it builds in its own stage and the Go toolchain stays out of the
 # image. The Go release is checksummed, the suite and its test environment are
@@ -488,25 +547,9 @@ RUN curl -fL -o /tmp/node.tar.xz https://nodejs.org/dist/v${NODE_VERSION}/node-v
     && rm /tmp/node.tar.xz \
     && npm install --global --ignore-scripts "npm@${NPM_VERSION}"
 
-# TestRIG (tests/test_testrig.py): the Sail RISC-V model's release build,
-# whose sail_riscv_sim serves RVFI-DII with --rvfi-dii, and QuickCheckVEngine
-# from the stage above. verif/testrig/sail_frost.json configures Sail for
-# FROST. The engine links against libgmp, libffi, and libnuma from the apt
-# layers; the ldd check fails the build if one goes missing.
-ARG SAIL_RISCV_VERSION=0.16
-ARG SAIL_RISCV_SHA256=f9bb8a32b8f3eddbdf69b3a29d96dff4ba1e77f45877165e0478418367da6bee
-RUN curl -fL -o /tmp/sail-riscv.tar.gz \
-        https://github.com/riscv/sail-riscv/releases/download/${SAIL_RISCV_VERSION}/sail-riscv-Linux-x86_64.tar.gz \
-    && echo "${SAIL_RISCV_SHA256}  /tmp/sail-riscv.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/sail-riscv.tar.gz -C /tmp \
-    && install -m 0755 /tmp/sail-riscv-Linux-x86_64/bin/sail_riscv_sim /usr/local/bin/ \
-    && mkdir -p /usr/local/share/doc/sail-riscv \
-    && cp /tmp/sail-riscv-Linux-x86_64/share/doc/sail-riscv/*LICENSE* \
-        /tmp/sail-riscv-Linux-x86_64/share/doc/sail-riscv/*COPYRIGHT* \
-        /tmp/sail-riscv-Linux-x86_64/share/doc/sail-riscv/copyright \
-        /usr/local/share/doc/sail-riscv/ \
-    && sail_riscv_sim --version | grep -Fx "${SAIL_RISCV_VERSION}" \
-    && rm -rf /tmp/sail-riscv*
+# The same reference serves ELF probes and both RVFI-DII jobs.
+COPY --from=sail_riscv /opt/sail/ /usr/local/
+RUN sail_riscv_sim --help | grep -F -- '--rvfi-dii'
 COPY --from=qcvengine /opt/qcvengine/QCVEngine /usr/local/bin/QCVEngine
 COPY --from=qcvengine /opt/qcvengine/LICENSE /usr/local/share/doc/qcvengine/LICENSE
 RUN ! ldd /usr/local/bin/QCVEngine | grep -F "not found"
@@ -682,11 +725,13 @@ RUN --mount=type=bind,target=/mnt \
     install -d -m 0755 /workspace /usr/local/share/frost-image-inputs \
     && install -m 0444 /mnt/Dockerfile /usr/local/share/frost-image-inputs/Dockerfile \
     && install -m 0444 /mnt/docker_entrypoint.py /usr/local/share/frost-image-inputs/docker_entrypoint.py \
+    && install -D -m 0444 /mnt/scripts/prepare_sail.py /usr/local/share/frost-image-inputs/scripts/prepare_sail.py \
     && install -m 0755 /mnt/docker_entrypoint.py /usr/local/bin/docker_entrypoint.py \
     && chmod 0755 /usr/local/bin \
     && chmod 0755 /usr/local/lib /usr/local/share /usr/local/include \
     && touch -m -d @0 /workspace /usr/local/bin /usr/local/share \
         /usr/local/bin/docker_entrypoint.py /usr/local/share/frost-image-inputs \
+        /usr/local/share/frost-image-inputs/scripts /usr/local/share/frost-image-inputs/scripts/prepare_sail.py \
         /usr/local/share/frost-image-inputs/Dockerfile \
         /usr/local/share/frost-image-inputs/docker_entrypoint.py
 # Use the bind-mounted repository as the workspace.

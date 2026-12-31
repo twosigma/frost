@@ -39,8 +39,11 @@ from testrig import rvfi_dii as wire  # noqa: E402
 from test_testrig import free_ports, write_sail_config, merge_settings  # noqa: E402
 
 SPIKE = "02b1dc182164bb73b19b050676dd89f0834f8b2e"
-SAIL = "0.16"
-ARCHIVE = "f9bb8a32b8f3eddbdf69b3a29d96dff4ba1e77f45877165e0478418367da6bee"
+SAIL = "0.17.1-frost-rvy"
+SAIL_SOURCES = {
+    "riscv": "488bbbee740ff8826750feffe64f79cf8f29e838cf8c853336a7d3df12d15069",
+    "cheri": "b6b43641b34160637bb147f77578de20cdee11f3fc939c3a8d80cc16f2ef8448",
+}
 PROBES = (0x448100D3, 0x406100D3, 0x4A2E90D7, 0x4A469457, 0xEE621457, 0xEE405457)
 
 
@@ -412,18 +415,6 @@ def _compare(
         check_vrf(old, want, vrf("after"), isa=True)
         assert sig["vstart"] == want.after.start
     expected = old.frm << 5 | want.after.flags
-    if (
-        model == "sail"
-        and profile.row == "111"
-        and word == 0xEC405457
-        and old.vt == 8
-        and old.fp[0] == 0xFFFFFFFFFFFF7F81
-        and not want.writes
-        and not want.trap
-        and not expected & 16
-        and sig["fcsr"] == expected | 16
-    ):
-        return "expected-inactive-NV-disagreement"
     assert sig["fcsr"] == expected, (sig["fcsr"], expected)
     return "matched"
 
@@ -440,14 +431,14 @@ def main() -> None:
         == SAIL
     )
     pins = (ROOT / "Dockerfile").read_text()
-    assert SPIKE in pins and ARCHIVE in pins
+    assert SPIKE in pins and all(digest in pins for digest in SAIL_SOURCES.values())
     binaries = [Path(shutil.which(cmd) or cmd) for cmd in ("spike", "sail_riscv_sim")]
     binaries.append(Path("/usr/local/lib/libsoftfloat.so"))
     provenance = {
         "image": args.image,
         "spike": SPIKE,
         "sail": SAIL,
-        "sail_archive": ARCHIVE,
+        "sail_sources": SAIL_SOURCES,
         "sha256": {
             str(f): hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
             for f in binaries
@@ -523,19 +514,6 @@ def main() -> None:
                         )
                     ):
                         status = "unsupported-spike-isa"
-                    if (
-                        model == "sail"
-                        and isinstance(error, SailProbeError)
-                        and word in (0xEE805857, 0xEE405457)
-                        and old.vl == 1
-                        and not old.start
-                        and profile.row == "111"
-                        and (directory / "sail.log").is_file()
-                        and old.vt == 11
-                        and "assert"
-                        in (directory / "sail.log").read_text(errors="replace").lower()
-                    ):
-                        status = "model-failure-m8"
                 if model == "spike" and i < len(PROBES) and status != "matched":
                     unsupported = True
                 info["status"] = status

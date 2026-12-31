@@ -259,6 +259,7 @@ def test_sail_ddr_capacity_matches_frost(
         "reservation_set_size_exp": 5,
         "require_exact_reservation_addr": False,
         "invalidate_on_same_hart_store": True,
+        "invalidate_on_xret": True,
     }
 
 
@@ -574,25 +575,40 @@ def test_sail_config_validates(tmp_path: Path, sscofpmf: bool) -> None:
         text=True,
         check=True,
     ).stdout
-    assert re.match(
-        r"rv64imafdcb_zic64b_zicbom_zicbop_zicboz_ziccif_zicclsm_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm",
-        isa,
+    base, *extensions = isa.strip().split("_")
+    assert base == "rv64imafdcby", isa
+    required = (
+        "zic64b zicbom zicbop zicboz ziccif zicclsm zicntr zicond zicsr zifencei "
+        "zihintntl zihintpause zihpm zkt zcb zcmop zimop ss1p13 sscounterenw "
+        "sstvecd svinval sscofpmf zyhybrid"
+    ).split()
+    tokens = set(extensions)
+    unsupported = {"shlcofideleg", "smcdeleg", "smcsrind", "ssccfg", "sscsrind"}
+    assert tokens.issuperset(required), isa
+    assert tokens.isdisjoint(unsupported), isa
+
+
+def test_rvy_delegation_stops_at_bit_36(tmp_path: Path) -> None:
+    """The five capability exceptions do not make adjacent bits delegatable."""
+    sail = shutil.which("sail_riscv_sim")
+    if sail is None:
+        pytest.skip("sail_riscv_sim is not installed (it is in the frost image)")
+    config = test_testrig.write_sail_config(30, tmp_path)
+    settings = json.loads(config.read_text())
+    bits = settings["base"]["medeleg"]["delegatable_bits"]
+    mask = int(bits["value"], 16)
+    assert mask >> 32 == 0x1F
+    bits["value"] = hex(mask | (1 << 37))
+    config.write_text(json.dumps(settings))
+    result = subprocess.run(
+        [sail, "--config-override", str(config), "--validate-config"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
-    tokens = set(isa.strip().split("_"))
-    for ext in (
-        "zkt",
-        "sscounterenw",
-        "sstvecd",
-        "zcb",
-        "zcmop",
-        "zimop",
-        "zihintntl",
-        "zihpm",
-        "svinval",
-        "sscofpmf",
-        "zicclsm",
-    ):
-        assert ext in tokens
+    assert result.returncode != 0
+    assert "reserved exceptions" in result.stdout + result.stderr
 
 
 def test_svinval_generator_reproducibility_and_coverage(tmp_path: Path) -> None:

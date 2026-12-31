@@ -45,24 +45,24 @@ access-fault traps outside cached DDR:
     (lr/sc/amo raising causes 4 and 6), and unmapped physical addresses (bare
     and Sv39, raising access faults 5 and 7 ahead of alignment checks).
 
-Cases omitted because Sail 0.16 cannot model FROST's rule:
+Cases omitted because Sail cannot model FROST's rule:
   - Sv39 cross-page stores faulting on the second page: FROST validates both
-    pages before writing and leaves mem_wmask=0; Sail 0.16 commits the lower
-    page write before translating the upper page and reports a nonzero
-    mem_wmask on the trapping RVFI record. page_transitions.py replays these
+    pages before writing and leaves mem_wmask=0. Sail commits the lower page
+    write before translating the upper page and reports a nonzero mem_wmask
+    on the trapping RVFI record. page_transitions.py replays these
     with a separate check of each side.
   - Sv39 cross-page accesses in or into misaligned-trapping regions (low BRAM
-    or device windows): Sail 0.16 splits a translated cross-page access at the
+    or device windows): Sail splits a translated cross-page access at the
     4 KiB page boundary before checking per-region misaligned_exceptions, so
     naturally aligned halves (+0xFFF for 2B, +0xFFE for 4B, +0xFFC for 8B)
     retire on Sail instead of trapping, and an upper-page alignment trap
     reports upper_va instead of the original virtual address.
   - Bare-mode accesses straddling the upper edge of cached DDR into unmapped
-    space: FROST writes the upper sector base to xtval; Sail 0.16 writes the
+    space: FROST writes the upper sector base to xtval. Sail writes the
     starting address.
   - Bare-mode accesses straddling the upper edge of low BRAM or a device window
-    into unmapped space: FROST checks the lower part first (causes 4/6); Sail
-    0.16 checks whole-range region containment first (causes 5/7).
+    into unmapped space: FROST checks the lower part first (causes 4/6). Sail
+    checks whole-range region containment first (causes 5/7).
 """
 
 from pathlib import Path
@@ -1211,7 +1211,7 @@ def _build_sv39_second_page_faults_trace() -> tuple[str, str]:
         "W=1/R=0, non-canonical upper VA, and unmapped upper PA), in M mode "
         "and delegated to S mode, plus first-page load and store faults. "
         "Cross-page stores faulting on the second page are omitted because "
-        "Sail 0.16 performs the first-page write before translating the "
+        "Sail performs the first-page write before translating the "
         "second page."
     )
     return "04_sv39_second_page_faults.S", _render_trace(header, insns)
@@ -1324,7 +1324,7 @@ def _build_region_traps_trace() -> tuple[str, str]:
         return seq
 
     # Translated low BRAM within page (multiple offsets) -> 4/6.
-    # Sv39 cross-page accesses in low BRAM are omitted because Sail 0.16 splits
+    # Sv39 cross-page accesses in low BRAM are omitted because Sail splits
     # translated cross-page accesses before checking per-region alignment.
     insns += mprv_trap_case(VA_R_BRAM_0, load("lh", REG_RES, REG_BASE, 1))
     insns += mprv_trap_case(VA_R_BRAM_0, store("sh", REG_BASE, REG_DATA, 1))
@@ -1342,7 +1342,7 @@ def _build_region_traps_trace() -> tuple[str, str]:
         "and misaligned DDR atomics (causes 4/6), plus unmapped physical "
         "addresses (causes 5/7), in bare and Sv39 modes. Bare end-of-region "
         "straddles and Sv39 cross-page accesses touching low BRAM or device "
-        "windows are omitted due to Sail 0.16 split/xtval/priority rules."
+        "windows are omitted due to Sail split/xtval/priority rules."
     )
     return "05_region_misaligned_and_access_traps.S", _render_trace(header, insns)
 

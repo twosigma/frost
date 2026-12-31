@@ -42,6 +42,7 @@ conformance bugs fixed for
 | `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvfbfmin`, `Zvfbfwma`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
 | [`traces/`](traces/) | Saved counterexamples and directed traces, replayed in CI |
 | [`traces/bitmanip_conditional.S`](traces/bitmanip_conditional.S) | All 40 RV64 Zba, Zbb and Zbs forms, six additional Zbkb and Zbkx forms and both Zicond operations. Each write has an explicit expected value. The trace keeps its entire setup when replaying a failure. |
+| [`traces/capability_csrs.S`](traces/capability_csrs.S) | RV64Y reset, delegation, illegal-instruction traps and M/S/U access to instructions and `ddc` |
 | [`traces/ssstateen.S`](traces/ssstateen.S) | Smstateen/Ssstateen reset, shared WARL fields and M/S/U access controls, with explicit expected-value and trap assertions |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
 
@@ -58,17 +59,43 @@ divide traffic, taken branches, and environment calls. `--seed` makes these
 traces reproducible. Besides carry-less multiplication they run XPERM4 and
 XPERM8. The Sail configuration enables Zbc, Zbkc and Zbkx.
 
-Smstateen and Ssstateen are enabled in the repository-owned Sail configuration,
-with H disabled and absent state fields read-only zero. Sail 0.16 does not
-model AIA, so its `mstateen0` mask lacks CSRIND/AIA/IMSIC. The saved
-`traces/ssstateen.S` exercises the common fields; `ssstateen_test` checks the
-full FROST mask and AIA controls. The pinned riscv-arch-test revision has no
-state-enable test sources.
+Smstateen and Ssstateen are enabled in the repository-owned Sail configuration.
+The TestRIG projection disables H and the general CSR-indirection extensions.
+Sail has no AIA model, and FROST implements the AIA subset of indirect CSRs.
+The saved `traces/ssstateen.S` exercises the common fields with CSRIND read-only
+zero on the Sail side. `ssstateen_test` checks the full FROST mask and AIA
+controls. The pinned riscv-arch-test revision has no state-enable test sources.
+
+## RV64Y register comparison
+
+The scalar and vector suites use the same simulator. The runner checks the
+ISA string for RV64Y and Zyhybrid with the selected configuration before
+starting either implementation. The image combines
+[upstream Sail RISC-V](https://github.com/riscv/sail-riscv/tree/23337e32c831e3cb569f5c3ffd7e3bfea1c62524)
+with the [CHERI Alliance register operations](https://github.com/CHERI-Alliance/sail-riscv/tree/f76bb1985d22a779e1131002617d06ddb9cbee3b/model/cheri).
+[`prepare_sail.py`](../../scripts/prepare_sail.py) connects those operations
+to the integer register file and the CSR and privilege checks. The model
+uses Integer Pointer Mode with the reset authority for data and instructions.
+It covers `misa.Y`, the `menvcfg.Y` and `senvcfg.Y` gates, `mstateen0.TIDC`
+and `sstateen0.TIDC`, the delegation mask and reads of `ddc`. The comparison
+does not cover capability memory operations, mode changes, modifying `ddc`,
+other capability CSRs or capability fault delivery. The mask test checks
+writability of `medeleg` bits 36–32.
+
+The comparison fixes two implementation choices in the RVY draft.
+[`misa.Y` is WARL](https://github.com/riscv/riscv-cheri/blob/f24621e3/src/cheri/riscv-priv-integration.adoc#L140-L154)
+and stays set here. The execution environment
+[initializes `ddc`](https://github.com/riscv/riscv-cheri/blob/f24621e3/src/cheri/riscv-hybrid-integration.adoc#L219-L226)
+to a tagged [root capability](https://github.com/riscv/riscv-cheri/blob/f24621e3/src/cheri/riscv-unpriv-integration.adoc#L572-L592)
+with all permissions and a zero address. The
+[lower privilege enable bits](https://github.com/riscv/riscv-cheri/blob/f24621e3/src/cheri/riscv-priv-integration.adoc#L938-L960)
+reset clear. [`capability_csrs.S`](traces/capability_csrs.S) checks both
+disabled traps, then retries the operations after setting the enable bits.
 
 ## Running
 
-The frost image provides `sail_riscv_sim` and `QCVEngine`. From the
-repository root:
+The frost image provides Sail RISC-V 0.17.1-frost-rvy (`sail_riscv_sim`) and
+`QCVEngine`. Run the commands below from the repository root.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
@@ -92,7 +119,8 @@ repository root:
 ```
 
 `FROST_SAIL_RISCV_SIM` can select a wrapper that stays alive while it runs
-Sail. The runner verifies that the listener belongs to the launched process
+Sail. The wrapper must forward `--print-isa-string` and `--rvfi-dii`.
+The runner verifies that the listener belongs to the launched process
 or one of its children and leaves the connection available to `QCVEngine`.
 
 The runner reuses a matching `rvfi_dii` build when available. Changes to
@@ -355,9 +383,9 @@ different implementation choice:
 | Counter enables | `mcounteren`, `scounteren`: CY, TM, IR and HPM3..10; `mcountinhibit`: CY, IR and HPM3..10 |
 | Delegation | `medeleg` mask 0xB3FF; `mideleg` mask 0x2222 |
 | PMP | None |
-| LR/SC | 32-byte reservation set, cancelled by a store or AMO from the hart to it (FROST also cancels it on a trap; see [The A extension](#the-a-extension)) |
+| LR/SC | 32-byte reservation set, cancelled by a store or AMO from the hart to it and by xRET. See [The A extension](#the-a-extension) for trap and fence handling. |
 | WFI | The default configuration completes legal WFI at once. Sail treats WFI as a nop in this configuration and skips the S-mode `mstatus.TW` check. The directed `--wfi` comparison checks legal M-mode and S-mode WFI, the S-mode TW trap, and the U-mode illegal-instruction trap |
-| Zawrs | `wrs.nto` and `wrs.sto` complete at once; `wrs.nto` below M with `mstatus.TW` set raises illegal-instruction. Sail 0.16's non-nop wait loop enters `Step_Waiting` in RVFI-DII mode with `pc_wdata = 0` and consumes an extra packet, so `sail_frost.json` sets `nto.is_nop` true; `zawrs_test` and `sstvala_test` cover the `mstatus.TW` traps on `wrs.nto` and `wfi` |
+| Zawrs | `wrs.nto` and `wrs.sto` complete at once. `wrs.nto` below M with `mstatus.TW` set raises an illegal-instruction trap. Sail's non-nop wait loop enters `Step_Waiting` in RVFI-DII mode with `pc_wdata = 0` and consumes an extra packet, so `sail_frost.json` sets `nto.is_nop` true. `zawrs_test` and `sstvala_test` cover the `mstatus.TW` traps on `wrs.nto` and `wfi`. |
 | Sail's CLINT | At 0x2B6D_93F1_0000, outside FROST's map at an address random sequences do not form; Sail requires one for Zicntr |
 
 The `--sscofpmf` replay checks `mideleg`'s full WARL mask and register and
@@ -456,13 +484,13 @@ sources have no directed WFI cases.
 ## The A extension
 
 FROST and Sail cancel an LR reservation on an SC, on the hart's own store or
-AMO to the reserved 32-byte line, and on reset. FROST also cancels it on a
-trap, xRET, or FENCE-class flush (`fence.i`, `sfence.vma`, or a translation
-CSR write), and Sail keeps it. The specification allows both, but an SC after
-such an event succeeds on Sail and fails on FROST. QuickCheckVEngine's atomic
-templates put traps and fences between LR and SC, so the default run leaves
-them out, and `--atomics N` replays N tests from
-[`atomics.py`](atomics.py) instead.
+AMO to the reserved 32-byte line, on xRET, and on reset.
+[`lrsc_xret.S`](traces/lrsc_xret.S) checks a successful reservation followed by
+the cancellation effects of MRET and SRET. QuickCheckVEngine's atomic
+templates put traps and FENCE-class flushes between LR and SC. Those events
+clear FROST's reservation and can leave Sail's reservation live. The default
+template set omits those sequences. Use `--atomics N` to replay N tests
+from [`atomics.py`](atomics.py).
 
 The generator samples word and doubleword LR, SC and AMOs with random
 `aq` and `rl` bits. It also draws loads, stores, integer operations,
@@ -497,7 +525,7 @@ by one for the other ASID, using the same VA filter. All four VA/ASID operand
 forms remain exercised.
 
 Invalidating only the current ASID lets either side keep the old mapping for
-the other ASID until an invalidation covers it. Sail 0.16 caches translations
+the other ASID until an invalidation covers it. Sail caches translations
 in a 64-entry direct-mapped, ASID-tagged TLB that only `SFENCE.VMA` and
 `SINVAL.VMA` flush. A later access in that other ASID can differ legally when
 one side keeps the old mapping and the other walks the updated table. The
@@ -537,11 +565,11 @@ and places two 8-byte-aligned cached-DDR bases in `x8` and `x9`. The
 generator samples RV64 Zcb loads, stores, unary transforms and `c.mul`. It also draws MOPs,
 NTL hints, integer ALU operations and reserved neighbors that trap.
 
-Scalar FP and Zcb exclusions in the Sail 0.16 comparison:
+Scalar FP and Zcb exclusions in the Sail comparison:
 
 | Exclusion | Reason |
 |-----------|--------|
-| FP destination register RVFI channel | Sail 0.16 and FROST do not carry FP register writebacks on RVFI-DII; `--fp-ext` observes every FP result through `fmv.x.d`, `fflags`, and store records |
+| FP destination register RVFI channel | `--fp-ext` observes each FP result in integer and memory records through `fmv.x.d`, `fflags`, and stores. |
 | `fmvh.x.d` and `fmvp.d.x` | RV32-only Zfa double-precision register-pair moves do not apply on RV64 |
 
 ## Misaligned loads and stores
@@ -571,7 +599,7 @@ cached DDR and address-misaligned or access-fault traps outside cached DDR:
   atomics (causes 4 and 6), plus unmapped physical addresses (causes 5 and 7),
   in bare and Sv39 modes.
 
-For a translated store crossing a 4 KiB page boundary, Sail 0.16 splits the
+For a translated store crossing a 4 KiB page boundary, Sail splits the
 access at the page boundary and reports the upper page's physical base, upper
 byte mask, and shifted upper bytes in its single RVFI-DII store record; every
 other store reports its starting physical address, full width mask, and
@@ -579,14 +607,14 @@ right-aligned data. `hw/sim/frost_rvfi_dii.sv` reports the same payload on the
 engine's completion pulse, and the trace set reads back aligned dwords on both
 sides of the boundary to verify both halves in memory.
 
-Cases kept out of these traces because Sail 0.16 cannot model FROST's rule:
+Cases kept out of these traces because Sail cannot model FROST's rule:
 
 | Omitted case | Reason |
 |--------------|--------|
-| Sv39 cross-page store faulting on the second page | FROST validates both pages before any write, leaving page 1 untouched and `mem_wmask = 0` on the trapping record; Sail 0.16 writes the lower page before translating the upper page and leaves a nonzero `mem_wmask` on the trapping record. [`--page-transitions`](#page-transitions) replays this case for `sd` with a separate check of each side |
-| Sv39 cross-page access in or into low BRAM or a device window | Sail 0.16 splits a translated cross-page access at the 4 KiB page boundary before checking per-region `misaligned_exceptions`, so naturally aligned halves (`+0xFFF` for 2 bytes, `+0xFFE` for 4 bytes, `+0xFFC` for 8 bytes) retire on Sail instead of trapping, and an upper-page alignment trap writes the upper page base to `xtval` instead of the original virtual address |
-| Bare-mode misaligned access straddling the upper edge of DDR into unmapped space | FROST writes the upper sector base to `xtval` for the access fault; Sail 0.16 writes the starting address |
-| Bare-mode misaligned access straddling the upper edge of low BRAM or a device window into unmapped space | FROST checks the lower part first and raises address-misaligned (4/6); Sail 0.16 checks whole-range region containment first and raises access fault (5/7) |
+| Sv39 cross-page store faulting on the second page | FROST validates both pages before writing and reports `mem_wmask = 0`. Sail writes the lower page before translating the upper page and reports a nonzero `mem_wmask`. [`--page-transitions`](#page-transitions) replays `sd` with a separate check of each side. |
+| Sv39 cross-page access in or into low BRAM or a device window | Sail splits at the 4 KiB page boundary before checking per-region `misaligned_exceptions`, allowing accesses with naturally aligned halves (`+0xFFF` for 2 bytes, `+0xFFE` for 4 bytes, `+0xFFC` for 8 bytes). An upper-page alignment trap reports the upper page base in Sail's `xtval`. FROST checks the whole access alignment and uses the original virtual address for an alignment trap. |
+| Bare-mode misaligned access straddling the upper edge of DDR into unmapped space | FROST writes the upper sector base to `xtval` for the access fault. Sail writes the starting address. |
+| Bare-mode misaligned access straddling the upper edge of low BRAM or a device window into unmapped space | FROST checks the lower part first and raises address-misaligned (4/6). Sail checks whole-range region containment first and raises access fault (5/7). |
 
 ## Page transitions
 
@@ -608,8 +636,8 @@ engine: the PC, next PC, privilege and trap of every word, its instruction bits
 unless the fetch faulted, and a literal value for every labelled read. Both
 implementations must therefore match the expected values as well as each other.
 
-At a `split_store` fault, FROST has written nothing and Sail 0.16 has written
-the lower page. The runner checks each side against its own lower image. Then,
+At a `split_store` fault, FROST leaves the lower page intact. Sail commits
+the lower-page write. The runner checks each side against its own lower image. Then,
 in Sail's replies only, it clears the store fields of the trapping `sd` and
 replaces the value read back from the lower page with FROST's. The retried
 store must leave the same bytes on both sides, and those replies are not
@@ -679,7 +707,7 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_state_results.S`](vector_state_results.S) | `misa.V`, vector CSRs, `mstatus.VS`, `vsetivli`, `vsetvl`, `vcpop.m`, `vfirst.m`, `vfmv.f.s`, and selected trap outcomes |
 | [`vector_fractional_lmul.S`](vector_fractional_lmul.S) | `vl`/`vtype` and arithmetic at `e8/mf8`, `e16/mf4`, and `e32/mf2`, widening, `tu`/`ta`/`ma` readouts, and illegal `e64/mf2` and `e32/mf8` `vill` recovery |
 | [`vector_fp_results_flags.S`](vector_fp_results_flags.S) | Single- and double-precision vector add, multiply, and divide results, canonical NaN, all five `fflags`, and masked sNaN flag suppression |
-| [`vector_fli_h.S`](vector_fli_h.S) | All 32 Zfa `fli.h` encodings, NaN-boxing, `frm` independence, `mstatus.FS` dirtying, and nonzero `funct3` / `FS = Off` traps |
+| [`vector_fli_h.S`](vector_fli_h.S) | All 32 Zfa `fli.h` encodings with `mstatus.VS = Off`, NaN-boxing, `frm` independence, `mstatus.FS` dirtying, and nonzero `funct3` / `FS = Off` traps |
 | [`vector_fma.S`](vector_fma.S) | Single-width FP32/FP64 vector-vector and vector-scalar FMA single rounding, `RNE`/`RUP` rounding, masked `0 * inf` flag suppression, and canonical NaN |
 | [`vector_fp_compare.S`](vector_fp_compare.S) | FP32/FP64 vector-vector and vector-scalar comparisons via mask readback, qNaN/sNaN flags, and masked NaN suppression |
 | [`vector_fp_convert.S`](vector_fp_convert.S) | FP/integer and widening/narrowing FP conversions, rounding modes including round-to-odd narrowing, overflow, and mask-undisturbed NaN handling |
@@ -709,23 +737,14 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_int_mul_add.S`](vector_int_mul_add.S) | All 8 base-V integer multiply-add encodings (`vmacc`, `vnmsac`, `vmadd`, `vnmsub` in `.vv`/`.vx`) across `e8..e64`, wraparound, masks, overlaps, and traps |
 | [`vector_int_vx_merge.S`](vector_int_vx_merge.S) | The remaining 18 base-V single-width integer encodings (16 `.vx` ALU/mul/div/rem forms plus `vmerge.vvm` and `vmerge.vxm`) across `e8..e64`, division corners, masks, overlaps, and traps |
 
-Two reserved vector overlap encodings trap as illegal instructions in FROST
-and Spike under RVV 1.0, while Sail 0.16 allows them, so they are not
-compared in TestRIG:
+The carry/borrow and mask traces compare illegal-instruction traps for
+`vmadc` and `vmsbc` whose mask destination overlaps an upper register of
+a multi-register source group. They also cover `viota.m` whose source mask
+occupies an upper register of the destination group.
 
-- carry-out and borrow-out mask operations (`vmadc`, `vmsbc` with
-  `LMUL > 1`) whose destination mask register overlaps an upper register of
-  a multi-register source group (`vs2` or `vs1` beyond its lowest register);
-- `viota.m` with `LMUL > 1` whose source mask register is an upper register
-  of the destination group (for example `viota.m v8, v9` at `m2`).
+Additional vector-extension behaviors are not compared against Sail:
 
-Additional vector-extension behaviors are not compared against Sail 0.16:
-
-- `fli.h` with `mstatus.VS = Off`: the vector Sail overlays enable `Zvfh` and
-  `Zvfhmin` to match the `VECTOR=1` core, and Sail 0.16 gates `Zvfh` on
-  `mstatus.VS != Off`, so `vector_fli_h.S` keeps `VS` enabled alongside `FS`.
-  The `vec_fp_test` program covers `fli.h` with `VS = Off` on RTL and Spike.
-- `Zvkt` data-independent execution timing: Sail 0.16 is an instruction-level
+- `Zvkt` data-independent execution timing: Sail is an instruction-level
   functional model and has no cycle counts, so TestRIG cannot observe timing.
   The [relational execution proofs](../../formal/operand_independence.md)
   check completion and handshakes for independent operands, including FP
@@ -735,16 +754,9 @@ Additional vector-extension behaviors are not compared against Sail 0.16:
   `vec_crypto_exec_v{128,256,512}`
   (`verif/cocotb_tests/vector/test_vec_crypto_exec.py:crypto_families`), and
   the `vec_int_lane` and `vec_mul_lane` unit benches.
-- `Zvknha`/`Zvknhb` (`vsha2ms.vv`, `vsha2cl.vv`, `vsha2ch.vv`) with `vl == 0`
-  and `LMUL * VLEN < EGW` (at `VLEN = 128`: `e32, mf2` or `e64, m1`): Sail
-  0.16 retires these without trapping, whereas RVV Crypto 1.0, FROST and
-  Spike raise an illegal-instruction trap. This case is covered outside
-  TestRIG by the whole-SoC test `vec_crypto_exec_test_v128`
-  (`sw/apps/vec_crypto_exec_test/main.c`) and the Spike legality comparator
-  `tests/test_vector_legality_reference.py --forms crypto`.
 - `Zvbc` (`vclmul`/`vclmulh`) with nonzero `vstart > 0` and `OP-VE` crypto
-  instructions with `vstart >= vl` (for example `vstart == vl == 4`): Sail
-  0.16 traps these as permitted by RVV 1.0, while FROST supports element
+  instructions with `vstart >= vl` (for example `vstart == vl == 4`).
+  Sail traps these as permitted by RVV 1.0. FROST supports element
   restart on `Zvbc` and empty group restarts on `OP-VE`. Legal `OP-VE`
   restarts with `vstart < vl` (`vstart == 4, vl == 8`) are compared in
   TestRIG; the excluded `vstart` cases are covered outside TestRIG by
@@ -754,7 +766,7 @@ Additional vector-extension behaviors are not compared against Sail 0.16:
   `tests/test_vector_legality_reference.py --forms crypto`.
 - Vector stores that trap part-way (after performing one or more elements):
   `verif/testrig/run_stats.py` clears Sail's memory payload only for retiring
-  (`trap == 0`) vector stores. On a trapping partial vector store, Sail 0.16
+  (`trap == 0`) vector stores. On a trapping partial vector store, Sail
   emits the last performed element's store fields while FROST's RVFI emits
   none, so TestRIG cannot check vector stores that trap part-way. These cases
   are covered outside TestRIG by `vec_vstart_irq_test_v{128,256,512}`
@@ -768,7 +780,7 @@ The `--vector-ext` option replays eight directed RVA23 vector extension traces:
 | [`vector_zvfhmin.S`](vector_zvfhmin.S) | Both Zvfhmin FP16/FP32 conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) and all 6 base-V `SEW = 16` int16/FP32 conversions. Covers all five `frm` modes for `vfncvt.f.f.w`, plus subnormals, overflow, NaNs, scalar `Zfhmin` NaN-boxing, and traps |
 | [`vector_zvbb.S`](vector_zvbb.S) | All 16 Zvbb/Zvkb mnemonics (17 encoding slots: `vandn`, `vbrev8`, `vrev8`, `vbrev`, `vclz`, `vctz`, `vcpop.v`, `vrol`, `vror`, `vwsll`) across `e8..e64`, shift/rotate masking, `imm[5] = 1`, overlaps, and traps |
 | [`vector_zvbc_zvkned_zvkg.S`](vector_zvbc_zvkned_zvkg.S) | All 4 Zvbc (`vclmul`/`vclmulh`), 11 Zvkned AES-128/256, and 2 Zvkg GHASH encodings, FIPS-197 and NIST GCM vectors, `vstart = 4 < vl = 8` group restarts, and `OP-VE`/EGW traps |
-| [`vector_zvknhb.S`](vector_zvknhb.S) | All 3 Zvknhb SHA-2 encodings (`vsha2ms.vv`, `vsha2cl.vv`, `vsha2ch.vv`) for SHA-256 (`SEW = 32`) and SHA-512 (`SEW = 64`), FIPS-180-4 vectors, `vstart = 4` restarts, and EGW/overlap traps |
+| [`vector_zvknhb.S`](vector_zvknhb.S) | All 3 Zvknhb SHA-2 encodings (`vsha2ms.vv`, `vsha2cl.vv`, `vsha2ch.vv`) for SHA-256 (`SEW = 32`) and SHA-512 (`SEW = 64`), FIPS-180-4 vectors, `vstart = 4` restarts, and overlap and element-group width traps, including `vl = 0` |
 | [`vector_zvfh_arith_fma.S`](vector_zvfh_arith_fma.S) | 29 Zvfh `SEW = 16` modes: 13 arithmetic/div/sqrt/rec7/rsqrt7 encodings and all 16 single-width FMA encodings across all five `frm` modes, FP16 subnormals, canonical NaN, `fflags`, masks, and traps |
 | [`vector_zvfh_cmp_misc_red.S`](vector_zvfh_cmp_misc_red.S) | 33 Zvfh `SEW = 16` modes: 17 min/max/sgnj/class/merge/move/slide1, 10 comparison, and 6 reduction encodings across all 10 `vfclass.v` classes, NaN-boxing, `frm` modes, and traps |
 | [`vector_zvfh_widen.S`](vector_zvfh_widen.S) | All 18 Zvfh FP16-to-FP32 widening add/sub/mul/FMA modes, with all five `frm` modes for operations that round, plus subnormals, NaN-boxing, masks, overlaps, and traps |
@@ -867,9 +879,8 @@ the engine's mnemonic table and any counterexamples there. Replay with
 to replay the entire corpus.
 
 The standard Sail vector overlays enable vector BF16. The BF16 MAC cases keep
-wide destinations separate from narrow sources and use finite scalar
-operands in the `.vf` form. Sail 0.16 widens the scalar before examining
-active elements, so an inactive signaling NaN can raise NV in that model.
+wide destinations separate from narrow sources. The `.vf` operands include
+finite values, infinity and both quiet and signaling NaNs.
 Cryptographic instructions use the functional comparison with legal
 element groups. Tests for execution timing are listed above. A faulting
 `cbo.zero` fits the Sail recorder's protocol. Successful block zeroing
@@ -934,7 +945,7 @@ Several architectural and harness rules keep the comparison deterministic:
   and formal proofs). On systems with a coherent DDR cache, CPU and device
   accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still hit
   there.
-- Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+- Sail caches translations in a 64-entry direct-mapped, ASID-tagged TLB
   that only `SFENCE.VMA` and `SINVAL.VMA` flush, whereas FROST caches
   translations across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache,
   2,048-entry L2 TLB, superpage array, and walk cache; without a covering
@@ -944,11 +955,11 @@ Several architectural and harness rules keep the comparison deterministic:
   leaf in the fault handler and drain committed stores via `mret` or `sret`
   without a fence.
 - When a 32-bit instruction straddles a page boundary onto an unmapped second
-  page, FROST writes `PC + 2` to `xtval` while Sail 0.16's `rvfi_fetch` passes
+  page, FROST writes `PC + 2` to `xtval` while Sail's `rvfi_fetch` passes
   `PC` in `F_Error(e, PC)`. Those strands compare `xepc` and `xcause` and clear
   `xtval`; 16-bit parcels at `0xFFE` followed by a fault at `0x1000` compare
   `xtval` directly.
-- Sail 0.16's RVFI-DII write recorder asserts a 16-byte maximum write width
+- Sail's RVFI-DII write recorder asserts a 16-byte maximum write width
   (`core/rvfi_dii.sail`), so retiring a 64-byte `cbo.zero` aborts Sail.
   `cmo.py` exercises `cbo.zero` across `CBZE` privilege gates and Bare and Sv39
   access and page faults; retiring 64-byte zeroing is checked by the Zicboz

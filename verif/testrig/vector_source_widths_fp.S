@@ -25,7 +25,11 @@
 .4byte 0xf6889857  # vfwnmacc.vv old vd/vs1 alias: reserved
 .4byte 0x34202573  # csrr a0,mcause
 .4byte 0xfa805857  # vfwmsac.vf with disjoint narrow source and wide accumulator
+.assert trap == 0 "vfwmsac.vf with disjoint registers retires"
+.4byte 0xfb105857  # vfwmsac.vf v16,f0,v17: old vd/vs2 alias is reserved
+.assert trap == 1 "vfwmsac.vf accumulator and narrow source overlap traps"
 .4byte 0x34202573  # csrr a0,mcause
+.assert rd_wdata == 0x2 "vfwmsac.vf overlapping registers raise illegal instruction"
 .4byte 0x00805857  # vfadd.vf v16,v8,f0,v0.t: legal scalar f0 source
 .4byte 0xc3141857  # vfwadd.vv v16,v17,v8: legal upper destination overlap
 .4byte 0x43002557  # vmv.x.s a0,v16

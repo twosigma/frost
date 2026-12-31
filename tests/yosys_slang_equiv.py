@@ -471,6 +471,7 @@ def changed_sources(base: str | None) -> set[str] | None:
             "Dockerfile",
             ".dockerignore",
             "docker_entrypoint.py",
+            "scripts/prepare_sail.py",
             "scripts/frost.py",
             "tests/test_yosys_equivalence.py",
             "tests/test_run_yosys.py",

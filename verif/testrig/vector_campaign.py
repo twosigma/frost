@@ -260,9 +260,7 @@ def _bfloat(trace: _Trace) -> None:
     if subop == "vv":
         trace.fill(SOURCE_B, trace.rng.choice(BF16_VALUES))
     elif subop == "vf":
-        # Sail widens the scalar before checking active elements. Finite values
-        # keep that step from setting NV on an inactive signaling NaN.
-        trace.li(DATA, trace.rng.choice(BF16_VALUES[:6]))
+        trace.li(DATA, trace.rng.choice(BF16_VALUES))
         trace.emit(fp_ext.op_fp(fp_ext.FMV_H_X, 0, DATA, 0, 6), "fmv.h.x f6, t0")
     trace.configure(16, group, trace.sample_vl(16, group))
     trace.fp_status()

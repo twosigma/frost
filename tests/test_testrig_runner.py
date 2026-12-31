@@ -64,6 +64,29 @@ def test_frost_misa_matches_sail_configuration(
     assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == "0"
 
 
+@pytest.mark.parametrize(
+    "reported", ("rv64imafdcby", "rv64imafdcbv_zyhybrid", "rv32iy_zyhybrid")
+)
+def test_reject_incompatible_sail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reported: str
+) -> None:
+    """A stale scalar or vector model must fail even for an integer-only trace."""
+    config = tmp_path / "sail.json"
+
+    def query(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        assert command == [
+            "model",
+            "--config-override",
+            str(config),
+            "--print-isa-string",
+        ]
+        return SimpleNamespace(returncode=0, stdout=reported)
+
+    monkeypatch.setattr(testrig.subprocess, "run", query)
+    with pytest.raises(ValueError, match="RV64Y and Zyhybrid"):
+        testrig.check_sail_isa("model", config)
+
+
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """Replace child processes and wire counters with controlled results."""
@@ -139,6 +162,7 @@ def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
             pass
 
     monkeypatch.setattr(testrig.subprocess, "Popen", popen)
+    monkeypatch.setattr(testrig, "check_sail_isa", lambda sail, config: None)
     monkeypatch.setattr(testrig, "start_frost", start_frost)
 
     def stop(process: Process | None, **kwargs: Any) -> int | None:
@@ -410,7 +434,7 @@ def test_vector_source_widths_require_complete_replies(
         session.run(["--vector", "12", "--vector-source-widths", "--seed", "42"]) == 1
     )
     output = capsys.readouterr().out
-    assert "TestRIG FAIL: expected at least 15 traces and 3466 instructions" in output
+    assert "TestRIG FAIL: expected at least 15 traces and 3467 instructions" in output
     assert diagnostic in output
 
 

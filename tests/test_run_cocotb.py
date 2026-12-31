@@ -174,10 +174,6 @@ HYBRID_INCOMPATIBLE_TAG_TABLE_PROBE = (
     "table. Run without RVY or define FROST_RVY_EXTERNAL_TAGS=1 in "
     "Verilator and match it in software."
 )
-HYBRID_INCOMPATIBLE_PUBLIC_SAIL = (
-    "Compares against the public Sail 0.16 reference model, which lacks RVY. "
-    "Run without RVY."
-)
 HYBRID_INCOMPATIBLE_PURECAP_STARTUP = (
     "On hybrid hardware debug_rvy_test needs purecap hello_world startup to "
     "set PCC permissions. Set FROST_PURECAP=1 and point FROST_RVY_LLVM at the "
@@ -5159,6 +5155,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
         verilator_extra_args=(
             "+define+FROST_RVFI_DII",
+            "+define+FROST_RVY=1",
+            "+define+FROST_RVY_HYBRID=1",
+            # The RVFI platform connects the bridge's tag bits directly to
+            # the behavioral DDR model. Its full aperture is addressable.
+            "+define+FROST_RVY_EXTERNAL_TAGS=1",
             "-DFROST_WIDE_DDR_TEST",
             "-GL1_CACHE_BYTES=4096",
             "-GL1I_CACHE_BYTES=4096",
@@ -5169,7 +5170,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             # unused for the sparse address range but keeps the old budget.
             "-GDDR_MODEL_BYTES=1073741824",
         ),
-        hybrid_incompatible_reason=HYBRID_INCOMPATIBLE_PUBLIC_SAIL,
     ),
     "rvfi_memory": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_memory",

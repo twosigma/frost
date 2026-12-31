@@ -443,6 +443,9 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
         )
         + "\n"
     )
+    sail_input = tmp_path / "scripts" / "prepare_sail.py"
+    sail_input.parent.mkdir()
+    sail_input.write_text("# Sail build input\n")
     entrypoint = tmp_path / "docker_entrypoint.py"
     entrypoint.write_text("#!/usr/bin/env python3\n")
     pins = dockerfile_version_pins(dockerfile)
@@ -457,6 +460,7 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
         "fingerprints": {
             "Dockerfile": sha256_file(dockerfile),
             "docker_entrypoint.py": sha256_file(entrypoint),
+            "scripts/prepare_sail.py": sha256_file(sail_input),
         },
         "tools": tools,
     }
@@ -485,6 +489,7 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
     assert image_fingerprint_problems(tmp_path, probe) == [
         "embedded Dockerfile differs from the checkout",
         "image does not embed docker_entrypoint.py",
+        "image does not embed scripts/prepare_sail.py",
     ]
     tools["yosys"] = {"version": "Yosys 0.64"}
     assert tool_version_problems(probe, pins) == ["yosys expected 0.69, got Yosys 0.64"]
@@ -794,6 +799,9 @@ def test_doctor_successfully_aggregates_a_valid_image_inventory(
     dockerfile.write_text(
         "".join(f"ARG {name}={version}\n" for name, version in versions.items())
     )
+    sail_input = tmp_path / "scripts" / "prepare_sail.py"
+    sail_input.parent.mkdir()
+    sail_input.write_text("# Sail build input\n")
     entrypoint = tmp_path / "docker_entrypoint.py"
     entrypoint.write_text("#!/usr/bin/env python3\n")
     tools = {
@@ -808,6 +816,7 @@ def test_doctor_successfully_aggregates_a_valid_image_inventory(
             "fingerprints": {
                 "Dockerfile": sha256_file(dockerfile),
                 "docker_entrypoint.py": sha256_file(entrypoint),
+                "scripts/prepare_sail.py": sha256_file(sail_input),
             },
             "tools": tools,
         }

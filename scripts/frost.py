@@ -38,7 +38,7 @@ from pathlib import Path
 
 DEFAULT_IMAGE = "frost"
 FAST_TEST_MARKERS = "not cocotb and not synthesis and not formal and not slow"
-IMAGE_INPUT_FILES = ("Dockerfile", "docker_entrypoint.py")
+IMAGE_INPUT_FILES = ("Dockerfile", "docker_entrypoint.py", "scripts/prepare_sail.py")
 DOCTOR_TIMEOUT_SECONDS = 30
 IMAGE_REFERENCE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$")
 APP_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -237,7 +237,7 @@ for key, distribution in {
         tools[key] = {"error": str(error)}
 
 fingerprints = {}
-for filename in ("Dockerfile", "docker_entrypoint.py"):
+for filename in ("Dockerfile", "docker_entrypoint.py", "scripts/prepare_sail.py"):
     path = os.path.join("/usr/local/share/frost-image-inputs", filename)
     try:
         with open(path, "rb") as source:

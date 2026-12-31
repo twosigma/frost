@@ -14,7 +14,7 @@
 
 """Random Sv39 MMU, ASID, SFENCE.VMA, and Sstvala tests for TestRIG.
 
-Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+Sail caches translations in a 64-entry direct-mapped, ASID-tagged TLB
 that only SFENCE.VMA and SINVAL.VMA flush, whereas FROST caches translations
 across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache, 2,048-entry L2 TLB,
 32-entry superpage side array, and upper-level walk cache; without a covering
@@ -1336,7 +1336,7 @@ class Generator:
             insns += load_u64(TMP_A, VA_STRADDLE_OK + 0xFFE)
             if rng.random() < 0.5:
                 # 32-bit instruction at page_end - 2 followed by V=0:
-                # xepc = 0x0022_5FFE, xcause = 12. Sail 0.16's rvfi_fetch writes
+                # xepc = 0x0022_5FFE, xcause = 12. Sail's rvfi_fetch writes
                 # PC instead of PC + 2 to xtval here, so check xepc/xcause and
                 # clear xtval.
                 jalr_idx = len(insns)

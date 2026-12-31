@@ -2650,3 +2650,14 @@
 .4byte 0x34302573  # csrr a0, mtval
 .assert rd_addr == 10 "vadc under vill=1 mtval writes a0"
 .assert rd_wdata == 0x40430457 "vadc under vill=1 mtval matches instruction"
+
+# A mask destination may overlap only the lowest register of a wider source.
+.4byte 0xc1127657  # vsetivli a2, 4, e32, m2, tu, mu
+.4byte 0x444302d7  # vmadc.vvm v5, v4, v6, v0
+.assert trap == 1 "vmadc mask destination overlaps upper vs2 register"
+.4byte 0x34202573  # csrr a0, mcause
+.assert rd_wdata == 0x2 "vmadc upper overlap raises illegal instruction"
+.4byte 0x4c4303d7  # vmsbc.vvm v7, v4, v6, v0
+.assert trap == 1 "vmsbc mask destination overlaps upper vs1 register"
+.4byte 0x34202573  # csrr a0, mcause
+.assert rd_wdata == 0x2 "vmsbc upper overlap raises illegal instruction"
