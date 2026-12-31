@@ -5081,6 +5081,12 @@ the set, use
 `./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl --simulator native --pattern bf16 --vlen 256`.
 The generator checks whole-register results. The directed
 [`vec_bf16_test`](../sw/apps/vec_bf16_test) also checks floating-point flags.
+The local `vec_bf16_test_rolling_v256` run enables the 30 checks from
+`formal/bf16_retire.sv` on the running processor. A reproducible stream
+of eight masked and unmasked widening MAC pairs overlaps source replacement
+with loads and saves both versions of each destination with stores.
+It checks the stored elements, untouched tails and the whole register
+file. This simulation complements the six-cycle startup search.
 
 The narrowing and widening floating-point conversions each include the raw
 operands from both V and Zvfhmin. Each extra conversion starts at RNE with cleared flags and a distinct byte pattern
