@@ -1974,6 +1974,11 @@ def _validate_model_arguments(args: list[str], config: dict[str, str]) -> None:
     """Require the Makefile parameters and planned overrides in precedence order."""
     top = config["TOPLEVEL"]
     extra = config.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+    rvy = rvy_enabled(" ".join(extra))
+    # An off plan has no RVY arguments to find in the command below. Reject
+    # an enabled model even if all the remaining parameters match.
+    if rvy_enabled(" ".join(args)) != rvy:
+        raise ValueError("cached simulator RVY setting differs")
     planned = []
     if top == "frost":
         if config.get("FROST_CPU_PERIOD_PS"):
@@ -1989,15 +1994,19 @@ def _validate_model_arguments(args: list[str], config: dict[str, str]) -> None:
     planned.extend(extra)
     # Standalone parameterized benches lack the parent that passes RVY
     # through from riscv_pkg. Match RVY_PARAMETER_TOPLEVELS in tests/Makefile.
-    if top in {
-        "coherence_array",
-        "coherence_home_array",
-        "coherence_store_buffer",
-        "cpu_axi_master",
-        "cpu_memory_fabric",
-        "line_port_axi_bridge",
-        "axi_behavioral_memory",
-    } and rvy_enabled(" ".join(extra)):
+    if (
+        top
+        in {
+            "coherence_array",
+            "coherence_home_array",
+            "coherence_store_buffer",
+            "cpu_axi_master",
+            "cpu_memory_fabric",
+            "line_port_axi_bridge",
+            "axi_behavioral_memory",
+        }
+        and rvy
+    ):
         planned.append("-GRVY=1")
         if top in ("cpu_axi_master", "cpu_memory_fabric"):
             planned.append("-GUSER_BITS=4")
