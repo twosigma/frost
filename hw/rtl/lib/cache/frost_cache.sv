@@ -1277,12 +1277,15 @@ module frost_cache #(
   // Each array read is either a hit response (kind 0) or a victim read bound
   // for a writeback slot (kind 1), from T (the L1s) or W (the L2), or the
   // flush walk.
-  logic [DATA_READ_LATENCY-1:0] rp_valid_q;
-  logic [DATA_READ_LATENCY-1:0] rp_victim_q;
+  (* dont_touch = "true" *) logic [DATA_READ_LATENCY-1:0] rp_valid_q;
+  (* dont_touch = "true" *) logic [DATA_READ_LATENCY-1:0] rp_victim_q;
   logic [DATA_READ_LATENCY-1:0] rp_valid_d, rp_victim_d;
   // One copy of the last stage's read purpose per 64 bits of response data.
   localparam int unsigned RespGroups = (LineBits + 63) / 64;
   (* dont_touch = "true" *) logic [RespGroups-1:0] rp_data_valid_q, rp_data_victim_q;
+  // The outgoing control fields select the same hit as the arbiter.
+  localparam int unsigned ValidPort = 0, IdPort = 1, ErrorPort = 2;
+  (* dont_touch = "true", keep = "true" *) logic [2:0] rp_ctrl_valid_q, rp_ctrl_victim_q;
   logic [UP_ID_BITS-1:0] rp_id_q[DATA_READ_LATENCY];
   logic [WbBits-1:0] rp_wb_q[DATA_READ_LATENCY];
 
@@ -1369,6 +1372,19 @@ module frost_cache #(
     end
   end
 
+  // Separate registers keep each field's final select local.
+  for (genvar field = 0; field < 3; field++) begin : gen_ctrl_hit
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        rp_ctrl_valid_q[field]  <= 1'b0;
+        rp_ctrl_victim_q[field] <= 1'b0;
+      end else begin
+        rp_ctrl_valid_q[field]  <= rp_valid_d[DATA_READ_LATENCY-1];
+        rp_ctrl_victim_q[field] <= rp_victim_d[DATA_READ_LATENCY-1];
+      end
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       rp_valid_q       <= '0;
@@ -1431,10 +1447,12 @@ module frost_cache #(
   logic                mshr_resp_any;
   logic [MshrBits-1:0] mshr_resp_sel;
   logic                mshr_resp_fire;
-  // Arbitration, ID and error use the original choice. Each group of data
-  // bits gets the same choice on the same edge, including a held response.
-  (* max_fanout = 64 *)logic [NUM_MSHR-1:0] mshr_resp_onehot_q;
+  // The arbiter owns advancement. The output fields and data groups
+  // take the same choice on that edge and hold it through any loss.
+  (* max_fanout = 64, dont_touch = "true" *) logic [NUM_MSHR-1:0] mshr_resp_onehot_q;
   logic [NUM_MSHR-1:0] mshr_in_resp_next, mshr_resp_onehot_d;
+  (* dont_touch = "true", keep = "true" *) logic [NUM_MSHR-1:0] valid_choice_q, error_choice_q;
+  logic [MshrBits-1:0] id_slot;
   logic [MshrBits-1:0] mshr_data_sel[RespGroups];
   logic mshr_resp_advance;
   function automatic logic [MshrBits-1:0] resp_index(input logic [NUM_MSHR-1:0] choice);
@@ -1445,6 +1463,17 @@ module frost_cache #(
   endfunction
   assign mshr_resp_any = |mshr_resp_onehot_q;
   assign mshr_resp_sel = resp_index(mshr_resp_onehot_q);
+  // Slot zero contributes no set bits to an index.
+  if (NUM_MSHR > 1) begin : gen_id_choice
+    (* dont_touch = "true", keep = "true" *) logic [NUM_MSHR-1:1] id_choice_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) id_choice_q <= '0;
+      else if (mshr_resp_advance) id_choice_q <= mshr_resp_onehot_d[NUM_MSHR-1:1];
+    end
+    assign id_slot = resp_index({id_choice_q, 1'b0});
+  end else begin : gen_one_id
+    assign id_slot = '0;
+  end
   for (genvar g = 0; g < int'(RespGroups); g++) begin : gen_resp_group
     if (NUM_MSHR > 1) begin : gen_pick
       // Slot zero contributes no bits to the index.
@@ -1486,16 +1515,26 @@ module frost_cache #(
   assign mshr_resp_is_waiter =
       mshr_write_q[mshr_resp_sel] || mshr_resp_primary_done_q[mshr_resp_sel];
 
-  assign o_up_resp_valid = resp_data_now || probe_ack_any || ack_nonempty || mshr_resp_any;
-  assign o_up_resp_id = resp_data_now ? rp_out_id :
-      probe_ack_fire ? probe_id_q[probe_ack_sel] :
-      ack_pop ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] :
-      (mshr_resp_is_waiter ? mshr_waiter_id_q[mshr_resp_sel][0] : mshr_id_q[mshr_resp_sel]);
+  // Prepare each slot's ID before the winner selects it. A hit always
+  // wins. An owed miss bypasses both kinds of acknowledgement.
+  (* keep = "true" *) wire [UP_ID_BITS-1:0] slot_id[NUM_MSHR];
+  for (genvar slot = 0; slot < NUM_MSHR; slot++) begin : gen_slot_id
+    assign slot_id[slot] = (mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
+        mshr_waiter_id_q[slot][0] : mshr_id_q[slot];
+  end
+  (* keep = "true" *) wire [2:0] ctrl_hit;
+  assign ctrl_hit = rp_ctrl_valid_q & ~rp_ctrl_victim_q;
+  assign o_up_resp_valid = ctrl_hit[ValidPort] || probe_ack_any || ack_nonempty || |valid_choice_q;
+  assign o_up_resp_id = ctrl_hit[IdPort] ? rp_out_id :
+      (!resp_owed_q && probe_ack_any) ? probe_id_q[probe_ack_sel] :
+      (!resp_owed_q && ack_nonempty) ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] : slot_id[id_slot];
   for (genvar gb = 0; gb < int'(LINE_BYTES); gb++) begin : gen_resp_byte
     assign o_up_resp_rdata[gb*8+:8] = (rp_data_valid_q[gb/8] && !rp_data_victim_q[gb/8]) ?
         data_rdata[gb*8+:8] : mshr_data_q[mshr_data_sel[gb/8]][gb*8+:8];
   end
-  assign o_up_resp_error = mshr_resp_fire && mshr_error_q[mshr_resp_sel];
+  assign o_up_resp_error = !ctrl_hit[ErrorPort] && (|error_choice_q) &&
+      (resp_owed_q || (!probe_ack_any && !ack_nonempty)) &&
+      mshr_error_q[resp_index(error_choice_q)];
 
   // ===========================================================================
   // Downstream request arbitration: fills first, then writebacks, with a
@@ -1770,9 +1809,9 @@ module frost_cache #(
   assign mshr_resp_onehot_d = next_mshr(mshr_in_resp_next, mshr_resp_any, mshr_resp_sel);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      mshr_resp_onehot_q <= '0;
+      {valid_choice_q, error_choice_q, mshr_resp_onehot_q} <= '0;
     end else if (mshr_resp_advance) begin
-      mshr_resp_onehot_q <= mshr_resp_onehot_d;
+      {valid_choice_q, error_choice_q, mshr_resp_onehot_q} <= {3{mshr_resp_onehot_d}};
     end
   end
 
@@ -2638,6 +2677,19 @@ module frost_cache #(
       p_ack_push_is_write_decode :
       assert (ack_push == (t_done && (t_is_write_hit || (t_is_alloc && t_write_q) || t_is_merge)));
       p_mshr_resp_onehot_exact : assert (mshr_resp_onehot_q == resp_onehot_ref);
+      p_ctrl_valid_copy : assert (rp_ctrl_valid_q == {3{rp_out_valid}});
+      p_ctrl_victim_copy : assert (rp_ctrl_victim_q == {3{rp_out_victim}});
+      p_ctrl_valid :
+      assert (o_up_resp_valid == (resp_data_now || probe_ack_any || ack_nonempty || mshr_resp_any));
+      p_ctrl_choice : assert ({valid_choice_q, error_choice_q} == {2{mshr_resp_onehot_q}});
+      p_ctrl_id_slot : assert (id_slot == mshr_resp_sel);
+      p_ctrl_error : assert (o_up_resp_error == (mshr_resp_fire && mshr_error_q[mshr_resp_sel]));
+      // Before the first miss even the unused ID can contain unknown bits.
+      p_ctrl_id :
+      assert (o_up_resp_id === (resp_data_now ? rp_out_id :
+        probe_ack_fire ? probe_id_q[probe_ack_sel] :
+        ack_pop ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] :
+        mshr_resp_is_waiter ? mshr_waiter_id_q[mshr_resp_sel][0] : mshr_id_q[mshr_resp_sel]));
       p_response_valid_copies : assert (rp_data_valid_q == {RespGroups{rp_out_valid}});
       p_response_victim_copies : assert (rp_data_victim_q == {RespGroups{rp_out_victim}});
       for (int g = 0; g < int'(RespGroups); g++) begin

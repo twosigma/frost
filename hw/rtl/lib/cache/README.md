@@ -2366,9 +2366,12 @@ decision, the L2 in the write stage.
 - A read hit returns data with the data array's output. In `frost_cache`,
   each 64 bits of response data uses a copy of the final read-valid and
   victim bits to select the array or a miss buffer. The same group also
-  samples the chosen miss slot and holds it until served. The original
-  bits still govern arbitration. The L1s' one-cycle tags stream one hit
-  per cycle. The L2's delayed tags decide one request at a time.
+  samples the chosen miss slot and holds it until served. Response valid,
+  ID and error each use their own copies of the hit and miss controls.
+  Each slot prepares the ID of its primary or first waiter before the
+  chosen slot selects the ID. The arbiter retains the original controls
+  and determines when all copies advance. The L1s' one-cycle tags stream
+  one hit per cycle. The L2's delayed tags decide one request at a time.
 - A write hit writes the strobed bytes and marks the line dirty.
 - A miss takes one of `NUM_MSHR` miss-status slots and a victim way, and the
   slots fetch from the level below concurrently. A dirty victim moves into
