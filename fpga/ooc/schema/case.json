@@ -302,6 +302,9 @@
         "has_rvy": {
           "type": "boolean"
         },
+        "has_reply_keys": {
+          "type": "boolean"
+        },
         "has_rvy_hybrid": {
           "type": "boolean"
         }

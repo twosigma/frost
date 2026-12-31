@@ -131,6 +131,8 @@ module cluster_alias_read_tb (
       .i_coherent_r_valid(reply_valid_q),
       .o_coherent_r_ready(reply_ready),
       .i_coherent_r(reply_q),
+      .i_coherent_r_key({coherence_pkg::HomeResults{reply_q.tid,
+          reply_q.addr[riscv_pkg::PhysAddrBits-1:5]}}),
       .i_coherent_w_valid(1'b0),
       .o_coherent_w_ready(),
       .i_coherent_w('0),

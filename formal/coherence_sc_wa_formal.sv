@@ -756,6 +756,7 @@ module coherence_sc_wa_formal #(
     end
   end
 
+  coh_r_t home_r_obs;
   coherence_home #(
       .ADDR_WIDTH(AddrWidth),
       .LINE_BYTES(LineBytes),
@@ -785,6 +786,7 @@ module coherence_sc_wa_formal #(
       .i_r_valid(home_r_valid),
       .o_r_ready(home_r_ready),
       .i_r(home_r),
+      .i_r_key({home_r_obs.tid, home_r_obs.addr[AddrWidth-1:5]}),
       .i_w_valid(home_w_valid),
       .o_w_ready(home_w_ready),
       .i_w(home_w),
@@ -825,7 +827,7 @@ module coherence_sc_wa_formal #(
   // Read-only observation of production coherence_home internals for invariants and covers.
   coh_g_t  l1d_grant;
   coh_wa_t l1d_wa_pkt;
-  coh_r_t  home_r_obs, l1d_r_pkt;
+  coh_r_t  l1d_r_pkt;
   coh_w_t  home_put_pkt[2];
   coh_p_t  home_fill_probe;
   coh_wa_t home_fill_ack;

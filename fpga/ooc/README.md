@@ -56,6 +56,12 @@ one bit to each fetch-request address on receivers with the 2 GiB Svpbmt
 alias. h1 exercises steering. Branch pairing itself requires an enclosing
 consumer.
 
+Receivers with per-engine probe reply keys expose one extra registered
+output on h3 and h9 and one extra registered input on h5. Each bank carries
+eight copies of the transaction ID and sector address. The bank has 264
+bits at DDR 30 and 272 at DDR 31 with the 2 GiB alias. Earlier receivers
+keep their original ports.
+
 ## Focused views
 
 h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and

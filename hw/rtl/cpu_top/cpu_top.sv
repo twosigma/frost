@@ -514,6 +514,7 @@ module cpu_top #(
   logic coherent_r_valid;
   logic coherent_r_ready;
   logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] coherent_r;
+  logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] coherent_r_key;
   logic coherent_w_valid;
   logic coherent_w_ready;
   logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] coherent_w;
@@ -910,6 +911,7 @@ module cpu_top #(
       .o_coherent_r_valid(coherent_r_valid),
       .i_coherent_r_ready(coherent_r_ready),
       .o_coherent_r(coherent_r),
+      .o_coherent_r_key(coherent_r_key),
       .o_coherent_w_valid(coherent_w_valid),
       .i_coherent_w_ready(coherent_w_ready),
       .o_coherent_w(coherent_w),
@@ -1032,6 +1034,7 @@ module cpu_top #(
       .i_coherent_r_valid(cm_r_valid),
       .o_coherent_r_ready(cm_r_ready),
       .i_coherent_r(cm_r),
+      .i_coherent_r_key(coherent_r_key),
       .i_coherent_w_valid(cm_w_valid),
       .o_coherent_w_ready(cm_w_ready),
       .i_coherent_w(cm_w),

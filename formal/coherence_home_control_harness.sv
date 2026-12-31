@@ -207,6 +207,7 @@ module coherence_home_control_harness #(
       .i_r_valid,
       .o_r_ready(`FROST_CMO_OBSERVE(witness_r_ready)),
       .i_r(reply),
+      .i_r_key({2{reply.tid, reply.addr[31:5]}}),
       .i_w_valid,
       .o_w_ready(),
       .i_w(put),

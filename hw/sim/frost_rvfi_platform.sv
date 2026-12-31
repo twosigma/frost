@@ -2493,6 +2493,7 @@ module frost_rvfi_platform #(
     coh_p_t hart_p;
     logic hart_p_valid, hart_p_ready;
     coh_r_t hart_r;
+    logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] hart_r_key;
     logic hart_r_valid, hart_r_ready;
     coh_w_t hart_w;
     logic hart_w_valid, hart_w_ready;
@@ -2594,6 +2595,7 @@ module frost_rvfi_platform #(
         .o_r_valid(hart_r_valid),
         .i_r_ready(hart_r_ready),
         .o_r(hart_r),
+        .o_r_key(hart_r_key),
         .o_w_valid(hart_w_valid),
         .i_w_ready(hart_w_ready),
         .o_w(hart_w),
@@ -2830,6 +2832,7 @@ module frost_rvfi_platform #(
         .i_r_valid(hart_r_valid),
         .o_r_ready(hart_r_ready),
         .i_r(hart_r),
+        .i_r_key(hart_r_key),
         .i_w_valid(hart_w_valid),
         .o_w_ready(hart_w_ready),
         .i_w(hart_w),

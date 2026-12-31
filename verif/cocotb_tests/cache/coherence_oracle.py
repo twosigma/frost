@@ -34,6 +34,16 @@ def unpack(value: int, widths: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(reversed(fields))
 
 
+def reply_keys(packet: int, address_bits: int, bus_bits: int) -> int:
+    """Repeat the R transaction ID and sector number once per engine."""
+    width = address_bits + 1
+    count, leftover = divmod(bus_bits, width)
+    assert count and not leftover
+    _, tid, _, address, _ = unpack(packet, (2, 6, 2, address_bits, 265 + CTAG_BITS))
+    key = (tid << (address_bits - 5)) | (address >> 5)
+    return sum(key << (engine * width) for engine in range(count))
+
+
 def merge(old: int, data: int, mask: int) -> int:
     """Merge enabled little-endian bytes."""
     bits = sum(255 << (8 * i) for i in range(mask.bit_length()) if mask >> i & 1)

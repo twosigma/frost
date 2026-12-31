@@ -31,7 +31,7 @@ module coherence_home #(
     parameter int unsigned WAYS = 4,
     parameter int unsigned NUM_WB = 4,
     parameter int unsigned COMPLETIONS = coherence_pkg::completion_count(1),
-    parameter int unsigned RESULTS = 8,
+    parameter int unsigned RESULTS = coherence_pkg::HomeResults,
     parameter int unsigned FILLS = 8,
     // Fills a prefetch leaves free for demand misses: a prefetch allocates a
     // fill only while more than PREFETCH_RESERVE fills are free.
@@ -85,6 +85,8 @@ module coherence_home #(
     input logic i_r_valid,
     output logic o_r_ready,
     input logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] i_r,
+    // Each key is {R transaction ID, R sector address} on this same edge.
+    input logic [RESULTS-1:0][ADDR_WIDTH:0] i_r_key,
     input logic i_w_valid,
     output logic o_w_ready,
     input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_w,
@@ -638,6 +640,14 @@ module coherence_home #(
   end
   assign incoming_put = i_w;
   assign reply = i_r;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  always_ff @(posedge i_clk) begin
+    if (sim_reset_seen_q && !rst_self && i_r_valid)
+      p_engine_keys : assert (i_r_key == {RESULTS{reply.tid, reply.addr[ADDR_WIDTH-1:5]}});
+  end
+`endif
+`endif
   always_comb begin
     image_data = {256{image_select[RESULTS]}} & forward_data_q;
     for (int engine = 0; engine < RESULTS; engine++)
@@ -771,6 +781,13 @@ module coherence_home #(
   end
   for (genvar engine = 0; engine < RESULTS; engine++) begin : gen_engine
     logic engine_lookup_ready;
+    // Only the resident engines use the local copies. Fill recalls and
+    // write-back continue to match the shared packet.
+    coh_r_t engine_reply;
+    always_comb begin
+      engine_reply = reply;
+      {engine_reply.tid, engine_reply.addr[ADDR_WIDTH-1:5]} = i_r_key[engine];
+    end
     coherence_home_engine #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .LINE_BYTES(LINE_BYTES),
@@ -812,7 +829,7 @@ module coherence_home #(
         .o_p(probe_payload[engine]),
         .i_r_valid,
         .o_r_ready(engine_r_ready[engine]),
-        .i_r,
+        .i_r(engine_reply),
         .o_wa_valid(ack_valid[engine]),
         .i_wa_ready(ack_ready[engine]),
         .o_wa(ack_payload[engine]),

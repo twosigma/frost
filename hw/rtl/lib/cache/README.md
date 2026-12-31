@@ -1567,6 +1567,16 @@ byte in the sibling sector. A miss reads the victim and fills the
 requested row before applying the write. GrantAck has zero data.
 
 The home arbitrates held probe packets from engines and fill controls.
+The L1D registers one copy of the R transaction ID and sector address
+(`addr[P-1:5]`) per resident engine on the same edge as the reply.
+These keys clear with the reply and hold with it under backpressure.
+The direct link carries them on separate wires. A registered link supplies
+the keys from the arriving R packet. Fill recalls use the shared R fields.
+Each engine checks the full address and identity and selects the replying
+sector separately for each 64-bit word. On the same edge a dirty reply
+overrides the row read, and a completing DMA write overrides just its
+enabled bytes.
+
 The fatal stop qualifies probe service. The L1D checks probe validity, opcode,
 probe and reply occupancy, the local turn and the registered stop condition
 in parallel with the Idle decode. An eligible invalidation in Idle asserts the

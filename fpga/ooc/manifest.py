@@ -462,6 +462,7 @@ def normalized_case(case, staged):
         "has_zvvm",
         "has_rvy",
         "has_rvy_hybrid",
+        "has_reply_keys",
     }
     options = {"has_rolling", "has_dot_pair", "has_bf16"}
     if capabilities.keys() | options == older:
@@ -616,7 +617,15 @@ def capabilities(root):
         has_rvy_hybrid=bool(
             re.search(r"`ifdef\s+FROST_RVY_HYBRID\b", bare(files[NARROW[0]]))
         ),
+        has_reply_keys="o_r_key" in modules["coherence_l1d"][1],
     )
+    for owner, port in (
+        ("coherent_hart_cache", "o_r_key"),
+        ("frost_hart", "o_coherent_r_key"),
+        ("frost_cluster_memory", "i_coherent_r_key"),
+        ("coherence_home", "i_r_key"),
+    ):
+        require((port in modules[owner][1]) == f.has_reply_keys, port)
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
     for owner, port in (
@@ -726,6 +735,15 @@ def expected_counts(c, f):
     if f.has_pairing:
         bi += 12 * (c.h in (2, 5))
         bo += 12 * (c.h == 1)
+    if f.has_reply_keys and c.h in (3, 5, 9):
+        # Each engine gets a six-bit ID and the address above bit four.
+        width = 8 * (33 + int(c.ddr == 31 and f.has_ddr31_alias))
+        if c.h == 5:
+            ni += 1
+            bi += width
+        else:
+            no += 1
+            bo += width
     if f.has_deep_ras and c.h == 8:  # one recovery packet, two IF packets
         bi += 2
         bo += 4
@@ -931,6 +949,7 @@ def associations(c, f, modules, text, defines):
         == (0, 122, 203, 94, 90, 356, 100, 201, 219, 209)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
         + (1 if f.has_filter and c.h == 9 else 0)
+        + (1 if f.has_reply_keys and c.h in (3, 5, 9) else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0)
         + (1 if f.has_uncached_pbmt and c.h in (2, 5, 6) else 0)
         + (2 if f.has_uncached_pbmt and c.h == 9 else 0)
@@ -1595,6 +1614,7 @@ def projections(case, action):
         has_zvvm=False,
         has_rvy=False,
         has_rvy_hybrid=False,
+        has_reply_keys=False,
     )
     require(
         asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],

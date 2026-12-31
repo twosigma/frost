@@ -98,6 +98,7 @@ module coherence_home_harness #(
       .i_r_valid(r_valid),
       .o_r_ready(r_ready),
       .i_r(reply),
+      .i_r_key({2{reply.tid, reply.addr[31:5]}}),
       .i_w_valid(1'b0),
       .o_w_ready(),
       .i_w('0),

@@ -175,7 +175,7 @@ joint: chformal -assert -remove t:$check r:FLAVOR=assert %i c:hart.p_local_faile
 joint: chformal -assert2assume c:p_route_home_array_format c:*p_route_old_line_format c:*p_route_probe_epoch c:*p_route_fill_ack_packet c:*p_route_engine_ack_packet c:gen_route_engine_ack*.p_route_ack_error c:gen_route_fill_ack*.p_route_ack_error c:p_sc_released_not_live c:p_sc_put_busy_exact c:p_route_private_probe_epoch c:p_route_private_reply_header
 joint: chformal -assert2assume c:*p_route_zero_class c:*p_route_identity c:*p_route_zero_opcode c:*p_route_store_class c:*p_route_nonzero_opcode
 joint:
-~routing: select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d
+~routing: select -assert-count 328 t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d
 --
 # Prove D/C arbitration, DMA packet routing and home completion ownership
 # through the returns to each endpoint. The read/store match has its own proof.
@@ -184,8 +184,9 @@ joint: select -set routing_checks c:p_route_dma_* c:p_route_darb_* c:p_route_car
 joint: select -assert-count 106 @routing_checks
 joint: select -set match_check c:hart.p_snap_line_read_match t:$check %i r:FLAVOR=assert %i
 joint: select -assert-count 1 @match_check
-joint: select -set probe_checks c:p_route_run_active c:p_route_reply_format c:p_route_captured_probe_format c:p_route_probe_owner c:p_route_captured_probe_owner c:p_route_reply_identity c:p_route_reply_opcode c:p_route_probe_operation c:p_route_probe_response c:p_route_probe_phase c:p_sc_check_reply c:gen_route_engine_packet* c:p_route_check_probe c:p_route_check_observed c:p_route_freeze_operation %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
-joint: select -assert-count 16 @probe_checks
+joint: select -set probe_checks c:p_route_reply_keys c:p_route_run_active c:p_route_reply_format c:p_route_captured_probe_format c:p_route_probe_owner c:p_route_captured_probe_owner c:p_route_reply_identity c:p_route_reply_opcode c:p_route_probe_operation c:p_route_probe_response c:p_route_probe_phase c:p_sc_check_reply c:gen_route_engine_packet* c:p_route_check_probe c:p_route_check_observed c:p_route_freeze_operation %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+joint: select -assert-count 17 @probe_checks
+joint: select -assert-count 1 @probe_checks c:p_route_reply_keys %i
 joint: select -assert-none @routing_checks @match_check %i
 joint: select -assert-none @routing_checks @match_check %u @probe_checks %i
 routing: chformal -assert -remove t:$check r:FLAVOR=assert %i @routing_checks %d
@@ -195,7 +196,7 @@ match: chformal -assert -remove t:$check r:FLAVOR=assert %i @match_check %d
 match: select -assert-count 1 t:$check r:FLAVOR=assert %i
 probe: chformal -assert2assume @routing_checks
 probe: chformal -assert -remove t:$check r:FLAVOR=assert %i @probe_checks %d
-probe: select -assert-count 16 t:$check r:FLAVOR=assert %i
+probe: select -assert-count 17 t:$check r:FLAVOR=assert %i
 partition: chformal -assert2assume @routing_checks
 partition: chformal -assert2assume @match_check
 partition: chformal -assert2assume @probe_checks

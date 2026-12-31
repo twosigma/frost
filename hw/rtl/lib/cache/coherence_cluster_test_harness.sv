@@ -207,8 +207,17 @@ module coherence_cluster_test_harness #(
   logic g_valid, g_ready, hart_g_ready, home_c_valid, home_c_ready;
   logic u_valid, u_ready, hart_u_ready;
   // The L1D's side of each channel; equal to the home's side without stages.
-  coh_p_t  l1d_probe;
-  coh_r_t  l1d_reply;
+  coh_p_t l1d_probe;
+  coh_r_t l1d_reply;
+  logic [coherence_pkg::HomeResults-1:0][ADDR_WIDTH:0] l1d_reply_key;
+  logic [HOME_RESULTS-1:0][ADDR_WIDTH:0] reply_key;
+  for (genvar engine = 0; engine < HOME_RESULTS; engine++) begin : gen_reply_key
+    if (LINK_STAGES == 0 && engine < coherence_pkg::HomeResults) begin : gen_direct
+      assign reply_key[engine] = l1d_reply_key[engine];
+    end else begin : gen_packet
+      assign reply_key[engine] = {reply.tid, reply.addr[ADDR_WIDTH-1:5]};
+    end
+  end
   coh_w_t  l1d_put;
   coh_wa_t l1d_ack;
   coh_g_t  l1d_grant;
@@ -401,6 +410,7 @@ module coherence_cluster_test_harness #(
       .o_r_valid(l1d_r_valid),
       .i_r_ready(l1d_r_ready),
       .o_r(l1d_reply),
+      .o_r_key(l1d_reply_key),
       .o_w_valid(l1d_w_valid),
       .i_w_ready(l1d_w_ready),
       .o_w(l1d_put),
@@ -921,6 +931,7 @@ module coherence_cluster_test_harness #(
       .i_r_valid(r_valid),
       .o_r_ready(r_ready),
       .i_r(reply),
+      .i_r_key(reply_key),
       .i_w_valid(w_valid),
       .o_w_ready(w_ready),
       .i_w(put),

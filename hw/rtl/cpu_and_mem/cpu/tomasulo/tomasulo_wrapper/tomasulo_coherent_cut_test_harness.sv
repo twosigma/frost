@@ -603,6 +603,7 @@ module tomasulo_coherent_cut_test_harness #(
       .o_r_valid(o_reply_valid),
       .i_r_ready(i_reply_ready),
       .o_r(o_reply),
+      .o_r_key(),
       .o_w_valid(),
       .i_w_ready(1'b0),
       .o_w(),

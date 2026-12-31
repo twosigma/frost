@@ -1864,9 +1864,9 @@ def test_bit_level_stage_proves_offset_writes(
 ) -> None:
     """Prove the bit-level write cone and reject an incorrect offset.
 
-    coherence_home_engine writes bytes at a run-time half-line offset. Its
-    word-level SAT queries keep every 512-bit shift whole; after bit-level
-    mapping the offsets fold and ABC reduces each comparison.
+    The masked DMA merge in coherence_home_engine selects a sector at run
+    time. Word-level SAT keeps each variable shift whole. In this reduced
+    example, bit-level mapping folds the offsets before ABC compares them.
     """
     module = "byte_write"
     source = """module byte_write(input upper, input [3:0] mask, input [31:0] wdata,

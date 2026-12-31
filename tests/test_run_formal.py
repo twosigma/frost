@@ -10699,7 +10699,10 @@ SBY_TASKS = [
     ("request_prove", "Unbounded coherent endpoint safety"),
     ("path_prove", "Prove hit-path request read slots before the joint home proof."),
     ("routing_prove", "Prove direct L1D routing and home completion ownership."),
-    ("probe_prove", "Prove direct L1D probe and reply routing."),
+    (
+        "probe_prove",
+        "Prove direct L1D probe routing and all eight reply keys against the packet.",
+    ),
     ("store_ring_prove", "Prove direct L1D store-ring occupancy and ownership."),
     ("store_pair_prove", "Prove direct L1D store-pair reservations and ordering."),
     ("store_shape_prove", "Prove direct L1D store-record field consistency."),
@@ -18768,21 +18771,19 @@ TWIN_COMPARISONS = {
         gate_only_free=1410 + RVY_DTLB_ALIAS_FREE,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
-        primitive_points=1,
-        all_points=2751,
+        primitive_points=263,
+        all_points=3262,
         top="coherence_home_engine",
         gold_inputs=HOME_ENGINE_TWIN_GOLD,
         gate_inputs=HOME_ENGINE_TWIN_GATE,
         registers=18,
         clock="i_clk",
-        gold_only_free=106,
-        gate_only_free=106,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
     ("coherence_home_engine_twin", "home_engine_twin64"): TwinComparison(
-        primitive_points=1,
-        all_points=3295,
+        primitive_points=523,
+        all_points=3944,
         top="coherence_home_engine",
         gold_inputs=(
             *HOME_ENGINE_TWIN_GOLD,
@@ -18794,14 +18795,12 @@ TWIN_COMPARISONS = {
         ),
         registers=18,
         clock="i_clk",
-        gold_only_free=207,
-        gate_only_free=207,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
     ("coherence_home_engine_twin", "home_engine_twin40"): TwinComparison(
-        primitive_points=1,
-        all_points=2840,
+        primitive_points=263,
+        all_points=3362,
         top="coherence_home_engine",
         gold_inputs=(
             *HOME_ENGINE_TWIN_GOLD,
@@ -18813,44 +18812,42 @@ TWIN_COMPARISONS = {
         ),
         registers=18,
         clock="i_clk",
-        gold_only_free=106,
-        gate_only_free=106,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
     ),
     ("coherence_home_twin", "home_twin_small"): TwinComparison(
-        primitive_points=4177,
-        all_points=66351,
+        primitive_points=5223,
+        all_points=66999,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
         registers=325,
         clock="i_clk",
-        gold_only_free=745,
-        gate_only_free=745,
+        gold_only_free=331,
+        gate_only_free=331,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=2,
         delete_after_copy=True,
     ),
     ("coherence_home_twin", "home_twin_four"): TwinComparison(
-        primitive_points=5261,
-        all_points=120395,
+        primitive_points=6830,
+        all_points=121367,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
         registers=519,
         clock="i_clk",
-        gold_only_free=1626,
-        gate_only_free=1626,
+        gold_only_free=1005,
+        gate_only_free=1005,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
         delete_after_copy=True,
     ),
     ("coherence_home_twin", "home_twin_addr40"): TwinComparison(
-        primitive_points=4177,
-        all_points=68457,
+        primitive_points=5223,
+        all_points=69121,
         top="coherence_home",
         gold_inputs=(
             *HOME_TWIN_GOLD_READS,
@@ -18864,8 +18861,8 @@ TWIN_COMPARISONS = {
         ),
         registers=325,
         clock="i_clk",
-        gold_only_free=745,
-        gate_only_free=745,
+        gold_only_free=331,
+        gate_only_free=331,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=2,
@@ -19012,7 +19009,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=37513,
+        all_points=38041,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19022,7 +19019,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=705,
+        registers=706,
         clock="i_clk",
         paired_free=552,
         gold_only_free=81,
@@ -19036,7 +19033,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=243,
-        all_points=47864,
+        all_points=48392,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19046,7 +19043,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=763,
+        registers=764,
         clock="i_clk",
         paired_free=589,
         gold_only_free=59,
@@ -19060,7 +19057,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_four"): TwinComparison(
         primitive_points=245,
-        all_points=80905,
+        all_points=81433,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19070,7 +19067,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 5 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 64 -set GRANT_LAUNCH 1 -set WRITE_OVERLAP 1 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=947,
+        registers=948,
         clock="i_clk",
         paired_free=978,
         gold_only_free=60,
@@ -19084,7 +19081,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=245,
-        all_points=72528,
+        all_points=73056,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19094,7 +19091,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=888,
+        registers=889,
         clock="i_clk",
         paired_free=645,
         gold_only_free=59,
@@ -19108,7 +19105,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=245,
-        all_points=72482,
+        all_points=73010,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -19118,7 +19115,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=878,
+        registers=879,
         clock="i_clk",
         paired_free=644,
         gold_only_free=60,
@@ -24799,9 +24796,9 @@ def test_store_home_cover_budgets() -> None:
 def test_home_twin_snapshot_budget() -> None:
     """Equivalence construction releases saved copies without changing geometry."""
     for task, blk_floor, all_floor, timeout in (
-        ("home_twin_small", 4177, 66351, 900),
-        ("home_twin_four", 5261, 120395, 3000),
-        ("home_twin_addr40", 4177, 68457, 900),
+        ("home_twin_small", 5223, 66999, 900),
+        ("home_twin_four", 6830, 121367, 3000),
+        ("home_twin_addr40", 5223, 69121, 900),
     ):
         config = formal_task_config("coherence_home_twin", task)
         options = dict(line.split(None, 1) for line in config["[options]"])
@@ -28775,6 +28772,7 @@ def test_l1d_home_composition_contract() -> None:
         "p_sc_atomic_probe",
         "p_sc_checked_identity",
         "p_route_probe_format",
+        "p_route_reply_keys",
         "p_route_l1d_grant_class",
         "p_route_l1d_zero_class",
         "p_route_l1d_modified_class",
@@ -28974,7 +28972,7 @@ def test_l1d_home_composition_contract() -> None:
         ("path_prove", 32),
         ("routing_prove", 106),
         ("match_prove", 1),
-        ("probe_prove", 16),
+        ("probe_prove", 17),
     ):
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
@@ -28998,12 +28996,16 @@ def test_l1d_home_composition_contract() -> None:
         assert "depth 3" in configs[task]["[options]"]
         if task != "routing_prove":
             assert (
-                "select -assert-count 327 t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d"
+                "select -assert-count 328 t:$check r:FLAVOR=assert %i @lookup_facts %d @pair_aux %d"
                 in scripts[task]
             )
         assert "select -assert-count 106 @routing_checks" in scripts[task]
         assert "select -assert-count 1 @match_check" in scripts[task]
-        assert "select -assert-count 16 @probe_checks" in scripts[task]
+        assert "select -assert-count 17 @probe_checks" in scripts[task]
+        assert (
+            "select -assert-count 1 @probe_checks c:p_route_reply_keys %i"
+            in scripts[task]
+        )
         assert "select -assert-none @routing_checks @match_check %i" in scripts[task]
         assert (
             "select -assert-none @routing_checks @match_check %u @probe_checks %i"

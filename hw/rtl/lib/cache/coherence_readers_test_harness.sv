@@ -152,6 +152,7 @@ module coherence_readers_test_harness (
       .o_r_valid(),
       .i_r_ready('0),
       .o_r(),
+      .o_r_key(),
       .o_w_valid(),
       .i_w_ready('0),
       .o_w(),

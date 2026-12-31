@@ -19,6 +19,8 @@
 package coherence_pkg;
   localparam int unsigned QBits = 9;
   localparam int unsigned TidBits = 6;
+  // Each resident engine gets a private R transaction ID and sector address.
+  localparam int unsigned HomeResults = 8;
   localparam int unsigned SectorBytes = 32;
   localparam int unsigned DataBits = 256;
   // RVY build switch as the channel types see it (coherence_types.svh), and

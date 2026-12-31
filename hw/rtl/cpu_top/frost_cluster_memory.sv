@@ -95,6 +95,7 @@ module frost_cluster_memory #(
     input logic i_coherent_r_valid,
     output logic o_coherent_r_ready,
     input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_coherent_r,
+    input logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] i_coherent_r_key,
     input logic i_coherent_w_valid,
     output logic o_coherent_w_ready,
     input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] i_coherent_w,
@@ -546,6 +547,14 @@ module frost_cluster_memory #(
     end else begin : gen_no_pause_perf
       assign pf_pause_q = 1'b0;
     end
+    // Direct R uses the L1D's copies. A pipelined R takes every key from
+    // the arriving packet, so no key bypasses a link stage.
+    coh_r_t linked_reply;
+    assign linked_reply = i_coherent_r;
+    wire [coherence_pkg::HomeResults*(riscv_pkg::PhysAddrBits+1)-1:0] reply_key =
+        MEMORY_LINK_STAGES == 0 ? i_coherent_r_key :
+        {coherence_pkg::HomeResults{linked_reply.tid,
+            linked_reply.addr[riscv_pkg::PhysAddrBits-1:5]}};
     coherence_home #(
         .PERF_COUNTERS(PERF_COUNTERS),
         .RESET_LEAVES(RESET_LEAVES),
@@ -579,6 +588,7 @@ module frost_cluster_memory #(
         .i_r_valid(i_coherent_r_valid),
         .o_r_ready(o_coherent_r_ready),
         .i_r(i_coherent_r),
+        .i_r_key(reply_key),
         .i_w_valid(i_coherent_w_valid),
         .o_w_ready(o_coherent_w_ready),
         .i_w(i_coherent_w),

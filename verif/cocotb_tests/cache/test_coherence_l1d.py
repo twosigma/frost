@@ -21,6 +21,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import reply_keys
 
 from config import RVY
 
@@ -106,6 +107,9 @@ class Private:
             await self.set(i_clk=1)
             await self.set(i_clk=0)
             perf = self.get("o_perf_events")
+            assert self.get("o_r_key") == reply_keys(
+                self.get("o_r"), self.p, len(self.dut.o_r_key)
+            )
             assert perf == expected_perf, (
                 f"Performance stream at cycle {self.cycles}: "
                 f"{perf:#06x} != {expected_perf:#06x}"
