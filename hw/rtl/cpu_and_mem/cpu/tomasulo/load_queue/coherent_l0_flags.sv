@@ -46,7 +46,6 @@ module coherent_l0_flags #(
     output logic [DEPTH-1:0] o_next
 );
   localparam int unsigned Groups = (DEPTH + 7) / 8;
-  logic [DEPTH-1:0] choices[4];
   // Each group's fill: the late kill meets the early group decode here, so it
   // drives Groups gates rather than every entry's select.
   (* keep = "true" *) logic [Groups-1:0] fill_group;
@@ -54,44 +53,40 @@ module coherent_l0_flags #(
     assign fill_group[group] = i_fill_write && !i_fill_kill &&
         (32'(i_fill_index) >> 3) == group;
   end
-  for (genvar stored = 0; stored < 2; stored++) begin : gen_store_choice
-    for (genvar filled = 0; filled < 2 - stored; filled++) begin : gen_fill_choice
-      localparam bit Store = stored != 0;
-      localparam bit Fill = filled != 0;
-      (* keep = "true" *) logic [DEPTH-1:0] choice;
-      logic [IndexWidth-1:0] block_probe;
-      wire write_valid = Store || Fill;
-      wire [IndexWidth-1:0] write_index = Store ? i_inv_index : i_fill_index;
-      wire [TAG_WIDTH-1:0] write_tag = Store ? i_inv_tag : i_fill_tag;
-      wire inv_fill = i_inv && !Store && write_valid &&
-          write_index == i_inv_index && write_tag == i_inv_tag;
-      wire inv_old = i_inv && !Store && i_valid[i_inv_index] && i_inv_tag_match &&
-          !(write_valid && write_index == i_inv_index && write_tag != i_inv_tag);
-      wire inv2_fill = i_inv2 && write_valid && write_index == i_inv2_index &&
-          write_tag == i_inv2_tag;
-      wire inv2_old = i_inv2 && i_valid[i_inv2_index] && i_inv2_tag_match &&
-          !(write_valid && write_index == i_inv2_index && write_tag != i_inv2_tag);
-      always_comb begin
-        block_probe = '0;
-        choice = i_valid;
-        if (write_valid) choice[write_index] = 1'b1;
-        if (inv_fill || inv_old) choice[i_inv_index] = 1'b0;
-        if (inv2_fill || inv2_old) choice[i_inv2_index] = 1'b0;
-        if (i_line)
-          for (int k = 0; k < 4; k++) choice[{i_line_index, 2'(k)}] = 1'b0;
-        if (i_block)
-          for (int entry = 0; entry < DEPTH; entry++) begin
-            block_probe = IndexWidth'(entry);
-            if ((block_probe >> 3) == (i_block_index >> 3)) choice[entry] = 1'b0;
-          end
-      end
-      assign choices[2*stored+filled] = choice;
-    end
+  // A word invalidation at the write index compares with the incoming
+  // tag. At every other index it sees the old word. A store uses the
+  // first invalidation's address and tag, leaving only the second probe.
+  (* keep = "true" *) wire clear_first;
+  assign clear_first = i_inv && i_inv_tag_match;
+  // The second port's tag match follows an asynchronous tag lookup.
+  // Qualify each group by enable and high index before this match.
+  (* keep = "true" *) wire [Groups-1:0] clear_second;
+  for (genvar g = 0; g < Groups; g++) begin : gen_second_group
+    (* keep = "true" *) wire at_group;
+    assign at_group = i_inv2 && (32'(i_inv2_index) >> 3) == g;
+    assign clear_second[g] = at_group && i_inv2_tag_match;
   end
-  assign choices[3] = choices[2];
+  wire fill_survives = !(i_inv && i_fill_index == i_inv_index && i_fill_tag == i_inv_tag) &&
+      !(i_inv2 && i_fill_index == i_inv2_index && i_fill_tag == i_inv2_tag);
+  wire store_survives = !(i_inv2 && i_inv_index == i_inv2_index && i_inv_tag == i_inv2_tag);
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_next
-    assign o_next[entry] = i_store_update ? choices[2][entry] :
-        fill_group[entry/8] ? choices[1][entry] : choices[0][entry];
+    localparam logic [IndexWidth-1:0] Index = IndexWidth'(entry);
+    wire line_clear = i_line && i_line_index == Index[IndexWidth-1:2];
+    wire block_clear = i_block && (i_block_index >> 3) == (Index >> 3);
+    wire keep_line = !line_clear && !block_clear;
+    wire at_store = i_inv_index == Index;
+    wire old_before_second = i_valid[entry] && keep_line && !(clear_first && at_store);
+    (* keep = "true" *) wire old_valid;
+    wire at_second = i_inv2_index[2:0] == Index[2:0];
+    assign old_valid = old_before_second && !(clear_second[entry/8] && at_second);
+    // The group gate checks the high bits of the fill index.
+    wire at_fill = i_fill_index[2:0] == Index[2:0];
+    (* keep = "true" *) wire store_choice;
+    (* keep = "true" *) wire fill_choice;
+    assign store_choice = at_store ? store_survives && keep_line : old_valid;
+    assign fill_choice = at_fill ? fill_survives && keep_line : old_valid;
+    assign o_next[entry] = i_store_update ? store_choice :
+        fill_group[entry/8] ? fill_choice : old_valid;
   end
 `ifndef SYNTHESIS
   wire i_fill = i_fill_write && !i_fill_kill;

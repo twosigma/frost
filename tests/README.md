@@ -6942,6 +6942,10 @@ cache stores its per-way valid bits in one distributed memory. One
 read supplies the lookup and the other preserves the untouched bits
 of a row during an update.
 
+`test_coherent_l0_flags_lut_budget` maps the 512-entry valid update
+logic. Its LUT limit allows for the grouped fill and the final store
+choice while checking for duplicated invalidation logic.
+
 The multiply lane check `test_vec_mul_lane_byte_dsps` verifies that the
 DSP inference attribute reaches every byte product.
 
