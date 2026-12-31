@@ -671,6 +671,9 @@ async def test_root_digit_boundaries(dut: Any) -> None:
                 # Q = 2**52 - 2 and R = 2*Q. The trial for 7 goes
                 # negative before adding 16*Q back.
                 await inj.run("FSQRT_D", rm, 0x400F_FFFF_FFFF_FFFC)
+                # A large prefix with a small residual exercises the
+                # opposite end of the signed trial for digit seven.
+                await inj.run("FSQRT_D", rm, 0x400F_FFFF_EC67_71EF)
                 # For M = 2**53 - 1, the first digit of (M-1)/(2*M)
                 # is 7 and the next remainder is 2*M - 16.
                 # A subnormal dividend puts the quotient just below

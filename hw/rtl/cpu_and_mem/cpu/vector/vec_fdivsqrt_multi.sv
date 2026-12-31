@@ -389,4 +389,27 @@ module vec_fdivsqrt_multi (
       endcase
     end
   end
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  logic range_reset_seen_q;
+  initial range_reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (i_rst) range_reset_seen_q <= 1'b1;
+    else if (range_reset_seen_q && state == ITER) begin
+      // Only an incoming partial root needs to fit the trial slices.
+      // The last digit expands the result and leaves ITER.
+      if (op_sqrt) begin
+        p_root_fits : assert (q[53:52] == '0 && rem[56:53] == '0 && !q3p1[54]);
+        p_root_rem : assert (rem <= {4'd0, q[51:0], 1'b0});
+        p_root_digit : assert (sq_rem_next <= {2'd0, q[51:0], sq_digit, 1'b0});
+      end else begin
+        p_div_rem : assert (rem < {3'd0, divisor, 1'b0});
+        p_div_reduced : assert (div_rem_next < {3'd0, divisor, 1'b0});
+      end
+    end
+  end
+`endif
+`endif
+
 endmodule

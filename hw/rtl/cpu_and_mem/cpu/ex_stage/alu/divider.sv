@@ -355,6 +355,24 @@ module divider #(
           {{HalfWidth{fast_result_q[HalfWidth-1]}}, fast_result_q[HalfWidth-1:0]} : fast_result_q) :
       computed_result;
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  logic reset_seen_q;
+  initial reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (i_rst) reset_seen_q <= 1'b1;
+    else if (reset_seen_q && !i_kill && running_q) begin
+      // The shifted remainder cannot exceed the dividend prefix.
+      p_prefix : assert (shifted[WIDTH+3:WIDTH] == '0);
+      p_reduced_in : assert (remainder_q < d1_q);
+      p_one_digit : assert ($onehot(select_digit));
+      p_trial_fit : assert (diff[q_digit][WIDTH+4:WIDTH] == '0);
+      p_reduced_out : assert (next_remainder < d1_q);
+    end
+  end
+`endif
+`endif
+
   // ===========================================================================
   // Formal Verification
   // ===========================================================================

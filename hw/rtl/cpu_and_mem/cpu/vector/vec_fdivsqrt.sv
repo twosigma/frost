@@ -336,4 +336,27 @@ module vec_fdivsqrt #(
       !(state == LZ1 || state == LZ2 || state == NORM || state == SETUP || state == ITER ||
         state == R1 || state == R2 || state == R3 || state == R4);
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  logic reset_seen_q;
+  initial reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (i_rst) reset_seen_q <= 1'b1;
+    else if (reset_seen_q && state == ITER) begin
+      p_prefix : assert (!q[P]);
+      if (op_sqrt) begin
+        p_root_rem : assert (rem <= RemW'({q, 1'b0}));
+        p_root_digit : assert ((step_ge ? step_diff : step_a) <= RemW'({q, step_ge, 1'b0}));
+      end else if (divisor == '0) begin
+        // Special results run the same fixed number of steps.
+        p_zero_divisor : assert (b_zero && spec_q);
+      end else begin
+        p_div_rem : assert (rem < RemW'({divisor, 1'b0}));
+        p_div_digit : assert ((step_ge ? step_diff : step_a) < RemW'(divisor));
+      end
+    end
+  end
+`endif
+`endif
+
 endmodule

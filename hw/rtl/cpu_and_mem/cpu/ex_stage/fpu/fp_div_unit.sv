@@ -563,5 +563,26 @@ module fp_div_unit (
   assign o_idle = (state == S_IDLE);
   assign o_done = (state == S_DONE);
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // Check the incoming digit before the trial paths slice Q and R.
+  // For a root prefix Q, the next square is 2Q + 1 above Q squared.
+  logic reset_seen_q;
+  initial reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) reset_seen_q <= 1'b1;
+    else if (reset_seen_q && !i_kill && state == S_DIV) begin
+      if (is_sqrt) begin
+        p_root_prefix : assert (quo[55:52] == '0);
+        p_root_residual : assert (rem <= {6'b0, quo[51:0], 1'b0});
+        p_root_digit : assert (sqrt_rem_next <= {3'b0, quo[51:0], d_sqrt, 1'b0});
+      end else begin
+        p_div_residual : assert (rem < mult[1] && rem[58:54] == '0);
+        p_div_digit : assert (div_rem_next < mult[1]);
+      end
+    end
+  end
+`endif
+`endif
 
 endmodule : fp_div_unit
