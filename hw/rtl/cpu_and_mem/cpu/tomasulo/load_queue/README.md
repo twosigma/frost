@@ -369,8 +369,10 @@ Each row masks the low three address bits by its size to qualify its
 pre-match in parallel with the key lookup. A byte accepts every offset,
 a halfword accepts even offsets, a word accepts 0 or 4 and an LD accepts
 only 0. The arriving address and every possible stored winner must all
-pass. The stored candidates and the arriving load's alignment, beat misses
-and fault status are checked in parallel with PMA and MMIO classification.
+pass. The stored candidates and the arriving load's alignment and beat
+misses are checked in parallel with PMA and MMIO classification. A refused
+address never earns an exclusion; the refusal can arrive last, so it only
+chooses between results prepared for both cases.
 The exclusion test runs alongside issue selection.
 It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
 on the usual capture or replacement edge. A veto uses the original

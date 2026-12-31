@@ -97,16 +97,16 @@ def project_helper(source: str) -> str:
   wire full_complete;
   for (genvar width = 1; width <= XLEN - 18; width++) begin : gen_complete_split
     localparam int unsigned CompleteBits = width;
-    logic complete_without_pma;
+    logic complete_region;
     {split}
-    assign split_complete[width] = (selected_bits == width) && complete_without_pma;
+    assign split_complete[width] = (selected_bits == width) && complete_region;
   end
   if (1) begin : gen_complete_full
-    logic complete_without_pma;
+    logic complete_region;
     {full}
-    assign full_complete = complete_without_pma;
+    assign full_complete = complete_region;
   end
-  assign complete_without_pma = CompleteSplit ? (|split_complete) : full_complete;
+  assign complete_region = CompleteSplit ? (|split_complete) : full_complete;
   """,
     )
     return f"""module store_completion_pm_select_cone (

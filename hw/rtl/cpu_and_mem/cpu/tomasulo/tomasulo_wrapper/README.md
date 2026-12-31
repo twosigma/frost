@@ -359,8 +359,10 @@ page decoder's upper-bit qualifiers are whole groups of base bits, and the
 mode chooses the groups each masked base needs; the completion test reads
 the sum's low bits, which are the same for every mode, and decides the upper
 bits from the operands bit by bit, with the mode choosing between the terms
-of each base. Data fault values use the exact transformation, and the
-misaligned-access engine starts from that value. A senvcfg write updates the
+of each base. The other conditions of the store's issue, among them the
+permission check of the capability builds, meet the region test and the page
+verdict in one last gate. Data fault values use the exact transformation, and
+the misaligned-access engine starts from that value. A senvcfg write updates the
 registered PMM on the CSR write edge, before a younger store can allocate.
 CSR serialization and full flushes prevent an early-address candidate from
 surviving a mode change.
@@ -514,7 +516,9 @@ permission decoder. For the default bounded map, the decoder classifies the
 low 33 address bits and applies the high-address match afterward, including
 the full-width wrap from the last page into page zero. Wider or relocated
 maps retain the full configured predicate. SC and `cbo.zero` select the
-atomic map, which excludes devices. Both implementations preserve the same
+atomic map, which excludes devices. The bounded decoder prepares the memory
+and device verdicts for both carries, and the operation joins them in the
+gate that applies the carry. Both implementations preserve the same
 combinational permission and fault priority.
 
 The MEM adapter's input gives priority to the registered store fault, then the

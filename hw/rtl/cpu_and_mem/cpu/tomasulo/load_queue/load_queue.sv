@@ -4859,6 +4859,10 @@ module load_queue #(
 
   logic sq_exclude_hit;
   logic [DEPTH-1:0] stored_clear_q;
+  // Only initialize the two existing staged bits. In particular the late
+  // take still selects prepared data and the empty-SQ indication elsewhere
+  // retains its original meaning (including the write buffer).
+  (* keep = "true" *) wire sq_capture_clear;
   if (CACHE_NORMAL_MEMORY) begin : gen_sq_exclusion
     // Prepare the beat exclusions one edge early. Qualify each pre-match
     // alongside the key lookup, without waiting for the issue winner. The
@@ -4898,25 +4902,18 @@ module load_queue #(
     // key bit [8:3], so aliases of a beat always match both groups.
     wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
         riscv_pkg::pma_cached_ok(i_addr_update.address);
-`ifdef FROST_RVY
-    // A refusal can arrive after the beat and region checks. Prepare
-    // those together, then qualify both capture and storage with the
-    // final fault result. A refused address never earns an exclusion.
-    (* keep = "true" *) wire beat_prechecked;
-    assign beat_prechecked = sq_exclude_clear && wbuf_clear && !i_addr_update.is_mmio &&
+    // Alignment is part of the pre-match. Join the beat's miss in the SQ and
+    // in the write buffer to the region checks. A refusal can arrive after
+    // all of them, so capture and storage prepare their results without it
+    // and the fault selects last. A refused address never earns an exclusion.
+    (* keep = "true" *) wire update_prechecked, update_refused;
+    assign update_prechecked = sq_exclude_clear && wbuf_clear && !i_addr_update.is_mmio &&
         (coherent_update_class[3] || cached_load);
-    wire update_clear = beat_prechecked && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-`else
-    // Alignment is part of the pre-match. Keep the beat's miss in the SQ and
-    // in the write buffer and the fault check in parallel with the late PMA
-    // and MMIO classification.
-    (* keep = "true" *) wire beat_prechecked;
-    assign beat_prechecked = sq_exclude_clear && wbuf_clear &&
-        i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-    (* keep = "true" *) wire update_clear;
-    assign update_clear = beat_prechecked && !i_addr_update.is_mmio &&
-        (coherent_update_class[3] || cached_load);
-`endif
+    assign update_refused = i_addr_update.fault_kind != riscv_pkg::DFAULT_NONE;
+    wire update_clear = update_prechecked && !update_refused;
+    (* keep = "true" *) wire [DEPTH-1:0] stored_clear_set;
+    assign stored_clear_set = addr_update_pre_match_q &
+        {DEPTH{i_addr_update.valid && update_prechecked}};
 
     // A negative stays true for the life of this load. No later dispatch
     // creates an older store. An older store that enters the write buffer
@@ -4927,7 +4924,7 @@ module load_queue #(
       for (int e = 0; e < DEPTH; e++) begin
         if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
         else if (!lq_addr_valid[e])
-          stored_clear_q[e] <= i_addr_update.valid && addr_update_pre_match_q[e] && update_clear;
+          stored_clear_q[e] <= stored_clear_set[e] && !update_refused;
       end
     end
     // Require a negative for *every* possible winner. Counting even a
@@ -4938,28 +4935,44 @@ module load_queue #(
     (* keep = "true" *) wire stored_candidates_clear;
     assign stored_candidates_clear = !(|(stored_waiting & ~stored_clear_q));
     assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
+    (* keep = "true" *) wire capture_clear_accepted, capture_clear_refused;
+    assign capture_clear_accepted = i_sq_empty ||
+        (stored_candidates_clear && (!i_addr_update.valid || update_prechecked));
+    assign capture_clear_refused = i_sq_empty ||
+        (stored_candidates_clear && !i_addr_update.valid);
+    assign sq_capture_clear = update_refused ? capture_clear_refused : capture_clear_accepted;
 `ifdef FROST_RVY
 `ifdef COHERENT_LQ_PARKED_PROOF
-    // Check both the value saved for a later pick and the live choice.
+    // Check the live choice and the value each entry saves for a later pick
+    // against the incoming fault and beat. Both take the refusal in their own
+    // last gate, so compare the drivers themselves: the staged bits' input now
+    // and the saved bits after the edge that loads them.
     wire blocked = i_addr_update.fault_kind != riscv_pkg::DFAULT_NONE ||
         i_addr_update.is_mmio || !(coherent_update_class[3] || cached_load) ||
         !sq_exclude_clear || !wbuf_clear;
+    wire choice_blocked = |(stored_waiting & ~stored_clear_q) || (i_addr_update.valid && blocked);
+    logic f_saved_valid = 1'b0;
+    logic [DEPTH-1:0] f_saved_clear;
+    always_ff @(posedge i_clk) begin
+      f_saved_valid <= 1'b1;
+      for (int e = 0; e < DEPTH; e++) begin
+        if (!i_rst_n || i_flush_all || !lq_valid[e]) f_saved_clear[e] <= 1'b0;
+        else if (lq_addr_valid[e]) f_saved_clear[e] <= stored_clear_q[e];
+        else f_saved_clear[e] <= i_addr_update.valid && addr_update_pre_match_q[e] && !blocked;
+      end
+    end
     always_comb
       p_parked_fault_exclusion_exact :
-      assert (update_clear == !blocked &&
-          sq_exclude_hit == !(|(stored_waiting & ~stored_clear_q) ||
-              (i_addr_update.valid && blocked)));
+      assert (update_clear == !blocked && sq_exclude_hit == !choice_blocked &&
+          sq_capture_clear == (i_sq_empty || !choice_blocked) &&
+          (!f_saved_valid || stored_clear_q == f_saved_clear));
 `endif
 `endif
   end else begin : gen_no_sq_exclusion
     assign sq_exclude_hit = 1'b0;
     assign stored_clear_q = '0;
+    assign sq_capture_clear = i_sq_empty;
   end
-  // Only initialize the two existing staged bits. In particular the late
-  // take still selects prepared data and the empty-SQ indication elsewhere
-  // retains its original meaning (including the write buffer).
-  (* keep = "true" *) wire sq_capture_clear;
-  assign sq_capture_clear = i_sq_empty || sq_exclude_hit;
 
   if (1'b1) begin : gen_coherent_stage_control
     wire take = coherent_stage_take[0];
@@ -5012,15 +5025,16 @@ module load_queue #(
     end
 
 `ifndef SYNTHESIS
-    logic reference_pending, reference_no_older, reference_phase2;
+    logic reference_pending, reference_no_older, reference_phase2, reference_clear;
     logic [DEPTH-1:0] reference_mask;
     always_comb begin
       reference_pending = sq_check_capture || sq_check_replace ||
           (sq_check_pending && !sq_check_flushed && !sq_check_stage_clears);
-      reference_no_older = ((sq_check_capture || sq_check_replace) && sq_capture_clear) ||
+      reference_clear = i_sq_empty || sq_exclude_hit;
+      reference_no_older = ((sq_check_capture || sq_check_replace) && reference_clear) ||
           (sq_check_no_older_store_q && !sq_check_flushed &&
            !(sq_check_capture || sq_check_replace));
-      reference_phase2 = ((sq_check_capture || sq_check_replace) && sq_capture_clear) ||
+      reference_phase2 = ((sq_check_capture || sq_check_replace) && reference_clear) ||
           (!(sq_check_capture || sq_check_replace) && !sq_check_flushed &&
            (sq_check_phase2 ||
             (!sq_check_stage_clears &&
