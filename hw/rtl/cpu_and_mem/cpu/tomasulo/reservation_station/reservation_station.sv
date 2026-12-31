@@ -2665,8 +2665,6 @@ module reservation_station #(
       (* keep = "true" *) logic [NumGroupSlots-1:0] group_any_choice[4];
       (* keep = "true" *) logic [GroupIdxWidth-1:0] group_idx_choice[4];
       (* keep = "true" *) logic [3:0] any_ready_choice;
-      (* keep = "true" *) logic [NumGroupSlots*4-1:0] group_b2b_choice[4];
-      (* keep = "true" *) logic [NumGroupSlots*4-1:0] group_bypass_choice[4];
       (* keep = "true" *) logic [3:0] win_b2b_choice[4];
       (* keep = "true" *) logic [3:0] win_bypass_choice[4];
       (* keep = "true", dont_touch = "true" *) logic [1:0] group_pick_src1_lo[NumGroupSlots];
@@ -2680,40 +2678,53 @@ module reservation_station #(
       // These two half-word selects implement the same function. Preserve
       // the mux boundary during synthesis, but allow implementation to
       // remove a buffer between copies or replicate the driver.
+      // Per source, src1 in the low bits: issue_b2b_*[1] takes an ALU lane and
+      // issue_b2b_*[0] is set for lane 0; issue_bypass_* has a bit per CDB lane.
       (* keep = "true", max_fanout = 32 *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
       (* keep = "true", max_fanout = 32 *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
-      (* keep = "true" *) logic [ValW-1:0] issue_src1_non_b2b;
-      (* keep = "true" *) logic [ValW-1:0] issue_src2_non_b2b;
+      (* keep = "true" *) logic [ValW-1:0] issue_src1_alu, issue_src2_alu;
+      (* keep = "true" *) logic [ValW-1:0] issue_src1_cdb, issue_src2_cdb;
+
+      // Each row's forwarding flags in the order of {issue_bypass_*, issue_b2b_*},
+      // padded to whole groups.
+      logic [7:0] row_forward[4*NumGroupSlots];
+      for (genvar row = 0; row < 4 * NumGroupSlots; row++) begin : gen_row_forward
+        if (row < DEPTH) begin : gen_in_range
+          assign row_forward[row] = {
+            src2_cdb1_match[row],
+            src2_cdb0_match[row],
+            src1_cdb1_match[row],
+            src1_cdb0_match[row],
+            src2_b2b_1[row] || src2_b2b_0[row],
+            src2_b2b_0[row],
+            src1_b2b_1[row] || src1_b2b_0[row],
+            src1_b2b_0[row]
+          };
+        end else begin : gen_pad
+          assign row_forward[row] = '0;
+        end
+      end
+
+      // Age pick: the flags in which a row differs from row zero.
+      localparam int unsigned FlipGroups = (DEPTH + 1) / 3;
+      (* keep = "true" *) logic [7:0] row_differs[DEPTH];
+      for (genvar row = 0; row < DEPTH; row++) begin : gen_row_differs
+        assign row_differs[row] = AGE_BRANCH_SCHED ? row_forward[row] ^ row_forward[0] : '0;
+      end
 
       for (genvar valids = 0; valids < 4; valids++) begin : gen_case
         localparam bit Valid0 = (valids & 1) != 0;
         localparam bit Valid1 = (valids & 2) != 0;
+        // The flags that this case can set, in row_forward's order.
+        localparam logic [7:0] CaseLanes = {{2{LANE1_ISSUE_BYPASS && Valid1, Valid0}}, 4'hF};
         for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group
           logic [3:0] ready_bits;
-          logic [3:0] g_s1_b0, g_s1_b1, g_s2_b0, g_s2_b1;
-          logic [3:0] g_s1_c0, g_s1_c1, g_s2_c0, g_s2_c1;
           for (genvar j = 0; j < 4; j++) begin : gen_entry
             if (4 * g + j < DEPTH) begin : gen_in_range
               assign ready_bits[j] = AGE_BRANCH_SCHED ?
                   age_p0_oh_choice[valids][4*g+j] : issue_ready_choice_b2b[valids][4*g+j];
-              assign g_s1_b0[j] = src1_b2b_0[4*g+j];
-              assign g_s1_b1[j] = src1_b2b_1[4*g+j];
-              assign g_s2_b0[j] = src2_b2b_0[4*g+j];
-              assign g_s2_b1[j] = src2_b2b_1[4*g+j];
-              assign g_s1_c0[j] = Valid0 ? src1_cdb0_match[4*g+j] : 1'b0;
-              assign g_s1_c1[j] = (LANE1_ISSUE_BYPASS && Valid1) ? src1_cdb1_match[4*g+j] : 1'b0;
-              assign g_s2_c0[j] = Valid0 ? src2_cdb0_match[4*g+j] : 1'b0;
-              assign g_s2_c1[j] = (LANE1_ISSUE_BYPASS && Valid1) ? src2_cdb1_match[4*g+j] : 1'b0;
             end else begin : gen_pad
               assign ready_bits[j] = 1'b0;
-              assign g_s1_b0[j] = 1'b0;
-              assign g_s1_b1[j] = 1'b0;
-              assign g_s2_b0[j] = 1'b0;
-              assign g_s2_b1[j] = 1'b0;
-              assign g_s1_c0[j] = 1'b0;
-              assign g_s1_c1[j] = 1'b0;
-              assign g_s2_c0[j] = 1'b0;
-              assign g_s2_c1[j] = 1'b0;
             end
           end
           if (AGE_BRANCH_SCHED) begin : gen_age_pick
@@ -2728,63 +2739,43 @@ module reservation_station #(
             assign pick_choice[valids][2*g+:2] = g_pick;
           end
           assign group_any_choice[valids][g] = |ready_bits;
-          if (AGE_BRANCH_SCHED) begin : gen_grant
-            // The rank output is one-hot or empty even if the age
-            // relation contains a cycle. Preserve the encoded selector's
-            // row-zero fallback whenever no bit wins.
-            wire [3:0] grant = ready_bits | {3'b0, (g == 0) && !(|age_p0_oh_choice[valids])};
-            assign group_b2b_choice[valids][4*g+:4] = {
-              |(g_s2_b1 & grant),
-              |(g_s2_b0 & grant),
-              |(g_s1_b1 & grant),
-              |(g_s1_b0 & grant)
-            };
-            assign group_bypass_choice[valids][4*g+:4] = {
-              |(g_s2_c1 & grant),
-              |(g_s2_c0 & grant),
-              |(g_s1_c1 & grant),
-              |(g_s1_c0 & grant)
-            };
-          end else begin : gen_picked
-            assign group_b2b_choice[valids][4*g+:4] = {
-              g_s2_b1[pick_choice[valids][2*g+:2]],
-              g_s2_b0[pick_choice[valids][2*g+:2]],
-              g_s1_b1[pick_choice[valids][2*g+:2]],
-              g_s1_b0[pick_choice[valids][2*g+:2]]
-            };
-            assign group_bypass_choice[valids][4*g+:4] = {
-              g_s2_c1[pick_choice[valids][2*g+:2]],
-              g_s2_c0[pick_choice[valids][2*g+:2]],
-              g_s1_c1[pick_choice[valids][2*g+:2]],
-              g_s1_c0[pick_choice[valids][2*g+:2]]
-            };
-          end
         end
         if (AGE_BRANCH_SCHED) begin : gen_age_group_idx
           assign any_ready_choice[valids] = age_p0_valid_choice[valids];
           assign group_idx_choice[valids] = age_p0_gidx_choice[valids];
+          // The pick is one-hot or empty, even if the age relation contains a
+          // cycle, and an empty pick reads row zero as the encoded one does.
+          // Start from row zero's flags and flip those that differ in the
+          // picked row, three rows per group. This needs no test for an
+          // empty pick, and the late pick enters one gate of each group.
+          (* keep = "true" *) logic [7:0] group_flip[FlipGroups];
           always_comb begin
-            win_b2b_choice[valids] = '0;
-            win_bypass_choice[valids] = '0;
-            for (int g = 0; g < int'(NumGroupSlots); g++) begin
-              win_b2b_choice[valids] |= group_b2b_choice[valids][4*g+:4];
-              win_bypass_choice[valids] |= group_bypass_choice[valids][4*g+:4];
+            {win_bypass_choice[valids], win_b2b_choice[valids]} = row_forward[0] & CaseLanes;
+            for (int group = 0; group < int'(FlipGroups); group++) begin
+              group_flip[group] = '0;
+              for (int row = 3 * group + 1; row < 3 * group + 4; row++)
+              if (row < int'(DEPTH))
+                group_flip[group] |= row_differs[row] & CaseLanes &
+                    {8{age_p0_oh_choice[valids][row]}};
+              {win_bypass_choice[valids], win_b2b_choice[valids]} ^= group_flip[group];
             end
           end
         end else begin : gen_lowest_group_idx
           assign any_ready_choice[valids] = |group_any_choice[valids];
+          // Preserve each group's flags for the second selection step.
+          (* keep = "true" *) logic [7:0] group_forward[NumGroupSlots];
+          for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_forward
+            assign group_forward[g] = CaseLanes & row_forward[4*g+32'(pick_choice[valids][2*g+:2])];
+          end
           always_comb begin
             group_idx_choice[valids] = '0;
             for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
               if (group_any_choice[valids][g]) group_idx_choice[valids] = GroupIdxWidth'(g);
             end
-            win_b2b_choice[valids] = '0;
-            win_bypass_choice[valids] = '0;
+            {win_bypass_choice[valids], win_b2b_choice[valids]} = '0;
             for (int g = 0; g < int'(NumGroupSlots); g++) begin
-              if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
-                win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
-                win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
-              end
+              if (group_idx_choice[valids] == GroupIdxWidth'(g))
+                {win_bypass_choice[valids], win_b2b_choice[valids]} = group_forward[g];
             end
           end
         end
@@ -2827,8 +2818,8 @@ module reservation_station #(
         // Scan the live grant outside the prepared group reductions. A
         // missing winner must still select row zero for both halves.
         wire [3:0] f_b2b = {
-          src2_b2b_1[issue_idx_scan], src2_b2b_0[issue_idx_scan],
-          src1_b2b_1[issue_idx_scan], src1_b2b_0[issue_idx_scan]
+          src2_b2b_1[issue_idx_scan] || src2_b2b_0[issue_idx_scan], src2_b2b_0[issue_idx_scan],
+          src1_b2b_1[issue_idx_scan] || src1_b2b_0[issue_idx_scan], src1_b2b_0[issue_idx_scan]
         };
         wire [3:0] f_bypass = {
           src2_cdb_bypass_l1[issue_idx_scan], src2_cdb_bypass[issue_idx_scan],
@@ -2923,43 +2914,31 @@ module reservation_station #(
       end
       assign {issue_src2_bypass_l1, issue_src2_bypass, issue_src1_bypass_l1, issue_src1_bypass} =
           issue_bypass_lo;
-      assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} =
-          issue_b2b_lo;
+      assign {issue_src2_b2b_0, issue_src1_b2b_0} = {issue_b2b_lo[2], issue_b2b_lo[0]};
+      assign issue_src1_b2b_1 = issue_b2b_lo[1] && !issue_b2b_lo[0];
+      assign issue_src2_b2b_1 = issue_b2b_lo[3] && !issue_b2b_lo[2];
 
-      // Resolve resident/CDB values first, then apply the back-to-back ALU
-      // result at the final mux stage.
-      assign issue_src1_non_b2b[HalfFlen-1:0] =
-          (issue_src1_resident[HalfFlen-1:0] &
-           {HalfFlen{!issue_bypass_lo[0] && !issue_bypass_lo[1]}}) |
-          (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[0]}}) |
-          (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[1]}});
-      assign issue_src1_non_b2b[ValW-1:HalfFlen] =
-          (issue_src1_resident[ValW-1:HalfFlen] &
-           {(ValW - HalfFlen){!issue_bypass_hi[0] && !issue_bypass_hi[1]}}) |
-          (i_cdb.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[0]}}) |
-          (i_cdb_2.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[1]}});
-      assign issue_src2_non_b2b[HalfFlen-1:0] =
-          (issue_src2_resident[HalfFlen-1:0] &
-           {HalfFlen{!issue_bypass_lo[2] && !issue_bypass_lo[3]}}) |
-          (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[2]}}) |
-          (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[3]}});
-      assign issue_src2_non_b2b[ValW-1:HalfFlen] =
-          (issue_src2_resident[ValW-1:HalfFlen] &
-           {(ValW - HalfFlen){!issue_bypass_hi[2] && !issue_bypass_hi[3]}}) |
-          (i_cdb.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[2]}}) |
-          (i_cdb_2.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[3]}});
-      assign issue_src1_final[HalfFlen-1:0] =
-          issue_b2b_lo[0] ? i_b2b_value[HalfFlen-1:0] :
-          issue_b2b_lo[1] ? i_b2b_value_2[HalfFlen-1:0] : issue_src1_non_b2b[HalfFlen-1:0];
-      assign issue_src1_final[ValW-1:HalfFlen] =
-          issue_b2b_hi[0] ? i_b2b_value[ValW-1:HalfFlen] :
-          issue_b2b_hi[1] ? i_b2b_value_2[ValW-1:HalfFlen] : issue_src1_non_b2b[ValW-1:HalfFlen];
-      assign issue_src2_final[HalfFlen-1:0] =
-          issue_b2b_lo[2] ? i_b2b_value[HalfFlen-1:0] :
-          issue_b2b_lo[3] ? i_b2b_value_2[HalfFlen-1:0] : issue_src2_non_b2b[HalfFlen-1:0];
-      assign issue_src2_final[ValW-1:HalfFlen] =
-          issue_b2b_hi[2] ? i_b2b_value[ValW-1:HalfFlen] :
-          issue_b2b_hi[3] ? i_b2b_value_2[ValW-1:HalfFlen] : issue_src2_non_b2b[ValW-1:HalfFlen];
+      // Port 0 forms the common data bus (CDB) and ALU candidates alongside the stored operand
+      // read. The final choice fits in one six-input lookup table per bit.
+      // An ALU lane precedes the CDB, and two CDB matches are ORed.
+      for (genvar half = 0; half < 2; half++) begin : gen_operand_half
+        localparam int unsigned Lsb = (half == 0) ? 0 : HalfFlen;
+        localparam int unsigned Width = (half == 0) ? HalfFlen : ValW - HalfFlen;
+        wire [3:0] b2b = (half == 0) ? issue_b2b_lo : issue_b2b_hi;
+        wire [3:0] bypass = (half == 0) ? issue_bypass_lo : issue_bypass_hi;
+        assign issue_src1_alu[Lsb+:Width] =
+            b2b[0] ? i_b2b_value[Lsb+:Width] : i_b2b_value_2[Lsb+:Width];
+        assign issue_src2_alu[Lsb+:Width] =
+            b2b[2] ? i_b2b_value[Lsb+:Width] : i_b2b_value_2[Lsb+:Width];
+        assign issue_src1_cdb[Lsb+:Width] = (i_cdb.value[Lsb+:Width] & {Width{bypass[0]}}) |
+            (i_cdb_2.value[Lsb+:Width] & {Width{bypass[1]}});
+        assign issue_src2_cdb[Lsb+:Width] = (i_cdb.value[Lsb+:Width] & {Width{bypass[2]}}) |
+            (i_cdb_2.value[Lsb+:Width] & {Width{bypass[3]}});
+        assign issue_src1_final[Lsb+:Width] = b2b[1] ? issue_src1_alu[Lsb+:Width] :
+            |bypass[1:0] ? issue_src1_cdb[Lsb+:Width] : issue_src1_resident[Lsb+:Width];
+        assign issue_src2_final[Lsb+:Width] = b2b[3] ? issue_src2_alu[Lsb+:Width] :
+            |bypass[3:2] ? issue_src2_cdb[Lsb+:Width] : issue_src2_resident[Lsb+:Width];
+      end
     end else begin : gen_direct_group_select
       (* keep = "true" *) logic [3:0] group_bypass[NumGroupSlots];
       (* keep = "true" *) logic [3:0] group_b2b[NumGroupSlots];

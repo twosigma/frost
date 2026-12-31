@@ -320,9 +320,10 @@ ranks the four CDB-valid combinations in parallel
 (`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=0`). For each row, every branch
 outranks a non-branch and age breaks ties within a class. These comparisons
 can run before wakeup completes. A ready row wins port 0 if no higher-ranked
-row is ready. Its one-hot bit gates the back-to-back and CDB forwarding
-flags directly. An empty mask preserves the encoded pick's row-zero
-fallback. Operand data still uses the four-entry group pick and index.
+row is ready. The back-to-back and CDB forwarding flags start as row
+zero's, and the one-hot bit flips those that differ in the picked row. An
+empty mask thus keeps the encoded pick's row-zero fallback. Operand data
+still uses the four-entry group pick and index.
 
 Port 1 compares non-branches by age. It can select the oldest non-branch
 beside a branch, or use the candidate with exactly one older ready
@@ -347,8 +348,11 @@ that ranks the two classes separately using live readiness. The local proof
 uses split inputs for its independent port 1 reference.
 
 Port 0 prepares separate low and high half-word selects for CDB and
-back-to-back forwarding. Port 1 does the same for back-to-back forwarding,
-with the low select also feeding the shift amount. Each pair has identical
+back-to-back forwarding. Port 0 forms the common data bus (CDB) and ALU
+candidates alongside the stored operand read. The final choice fits in one
+six-input lookup table per bit. Port 1 prepares such selects for
+back-to-back forwarding, with the low select also feeding the shift amount.
+Each pair has identical
 logic. During synthesis, `KEEP` preserves the mux boundary and `MAX_FANOUT`
 requests 32 loads per driver. Leaving off `DONT_TOUCH` allows implementation
 to remove a buffer between copies. Simulation checks each pair on issue.
