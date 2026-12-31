@@ -1,8 +1,8 @@
 # Copyright (c) 2026 John Goodacre.
 #
 # Flash invalidate (frost_cache FLASH_INVALIDATE, the L1I): with the
-# simulation bulk clear, every tag read returns the RAM's valid bits from the
-# flip-flops once a sweep has cleared both; on the hardware path an
+# simulation bulk clear, every tag read sees the same validity in the tag
+# RAM and in the live rows after a sweep clears both. In hardware an
 # invalidate-all sweep lasts one cycle. A 256-byte cache with 8-byte lines
 # (8 sets at four ways, 32 sets direct-mapped) with free inputs, from any
 # register state, with the L1I's two miss and two writeback slots.
@@ -10,7 +10,7 @@
 # accepted invalidate-all, even before any observed installation. Covers
 # witness a miss in that case and also installation, hit, invalidation,
 # miss, reinstallation and hit in fast, hardware and direct-mapped modes.
-# Reset and sweep clear every valid bit, reset clears the read register,
+# A flat array checks all writes and clears. Reset clears the read register
 # and other reads return the selected set's pre-write valid bits.
 # With ADDR_WIDTH=24 the four-way tasks have the X3's 18-bit tags.
 # This selects the separate valid check after six full compare groups.

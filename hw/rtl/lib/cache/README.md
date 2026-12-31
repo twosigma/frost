@@ -2472,11 +2472,13 @@ pipeline stage is empty:
   marks them clean; the lines stay valid. `o_maint_busy` falls once those
   writebacks are acknowledged. The walk covers only the set span dirtied
   since the previous writeback-all.
-- Invalidate-all clears every line. The L1I keeps its valid bits in
-  flip-flops beside the tag RAM (`FLASH_INVALIDATE`), so invalidate-all
-  clears them all in one cycle. Reset clears the valid flip-flops and their
-  read register at the clock edge. Invalid lines' tag and replacement
-  fields do not affect lookup results. Without
+- Invalidate-all clears every line. With `FLASH_INVALIDATE`, the L1I
+  packs up to eight sets of valid bits per distributed RAM row. One
+  live flag per row clears on reset or sweep, invalidating every set in
+  one cycle. The first write to a cleared row starts with all bits zero,
+  so untouched sets and ways stay invalid. A read returns the pre-write
+  bits and reset clears the read register. Invalid lines' tag and
+  replacement fields do not affect lookup results. Without
   `FLASH_INVALIDATE` it reruns the reset sweep, which clears one set's tags
   and replacement state per cycle. It discards dirty data, so only the
   read-only L1I uses it.
@@ -2963,7 +2965,7 @@ allocation takes a way outside the tag stage's ownership mask, the
 timing-factored decision equals its reference, a touched way is never the
 next pseudo-LRU victim, and the restricted walk picks the pseudo-LRU way
 whenever it is unowned), and the L1I's flash invalidate (`cache_flash_valid`:
-reset and sweep clear all valid flip-flops, the registered read returns the
+row writes and clears match a flat array, the registered read returns the
 pre-write value, valid reads agree with the bulk-cleared tag RAM after a
 sweep, and invalidate-all lasts one cycle); see the
 [formal guide](../../../../formal/README.md).
