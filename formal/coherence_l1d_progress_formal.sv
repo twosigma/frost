@@ -342,6 +342,11 @@ module coherence_l1d_progress_formal #(
 
   logic [7:0] load_age_q[4], store_age_q[3];
   logic [3:0] returned_q, installed_loads_q, installed_stores_q, load_wait_q;
+  // This burst issues ID n exactly once, at cycle 6 + n for n in 0..3.
+  // Check the full ID even on a stalled response. A repeated
+  // handshake cannot set a different bit in the completion mask.
+  wire read_issued = !read_id[2] && cycle_q > 8'd6 + 8'(read_id);
+  logic unexpected_read_q;
   logic [2:0] store_wait_q;
   logic [3:0] load_install, store_install;
   logic [3:0][3:0] load_install_ep, store_install_ep;
@@ -374,6 +379,7 @@ module coherence_l1d_progress_formal #(
   always_ff @(posedge i_clk) begin
     if (rst) begin
       returned_q <= 0;
+      unexpected_read_q <= 0;
       installed_loads_q <= 0;
       installed_stores_q <= 0;
       load_wait_q <= 0;
@@ -388,7 +394,8 @@ module coherence_l1d_progress_formal #(
       for (int slot = 0; slot < 4; slot++) load_age_q[slot] <= 0;
       for (int ep = 0; ep < 3; ep++) store_age_q[ep] <= 0;
     end else begin
-      if (read_valid && read_ready) returned_q[read_id[1:0]] <= 1;
+      if (read_valid && !read_issued) unexpected_read_q <= 1;
+      if (read_valid && read_ready && read_issued) returned_q[read_id[1:0]] <= 1;
       installed_loads_q  <= installed_loads_q | load_install;
       installed_stores_q <= installed_stores_q | store_install;
       if (watch_borrowed && watch_waiting && watch_priority_block) begin
@@ -427,14 +434,15 @@ module coherence_l1d_progress_formal #(
       p_load_progress : assert (&load_within_bound);
       p_store_progress : assert (&store_within_bound);
       p_store_admission : assert (!store_offer || $past(store_ready));
-      p_no_error : assert (!fatal && !(read_valid && read_error));
+      p_no_error : assert (!fatal && !(read_valid && (read_error || !read_issued)));
       if (cycle_q >= 156)
         p_burst_progress : assert (&installed_loads_q && &installed_stores_q && &returned_q);
       if (cycle_q >= 158) p_priority_progress : assert (!watch_priority_block);
       c_progress_witness :
       cover (borrowed_wait_seen_q && !watch_priority_block && store_completed_q && &load_wait_q &&
           look_resumed_q && look_turn_seen_q && deadline_seen_q && writeback_completed_q &&
-          &installed_loads_q && &installed_stores_q && &returned_q &&
+          &installed_loads_q && &installed_stores_q &&
+          &returned_q && !unexpected_read_q && !read_valid &&
           load_age_q[0] <= LoadBound && load_age_q[1] <= LoadBound &&
           load_age_q[2] <= LoadBound && load_age_q[3] <= LoadBound);
     end

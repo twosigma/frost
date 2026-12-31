@@ -1,0 +1,5 @@
+{
+  "local-burst-replies": {
+    "description": "Elapsed wall seconds for individual pytest cases in the project image, including collection, solving and witness checks. Each reported container memory peak is an upper bound for its task."
+  }
+}

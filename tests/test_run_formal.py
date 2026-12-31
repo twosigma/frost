@@ -804,7 +804,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_buffer_lemma_withdraw_prove"): 600,
     ("coherence_l1d", "coh_l1d_buffer_lemma_stream_prove"): 600,
     ("coherence_l1d", "coh_l1d_wide_cover"): 900,
-    ("coherence_l1d_progress", "progress_bmc"): 2400,
+    ("coherence_l1d_progress", "progress_bmc"): 5400,
     ("coherence_l1d_progress", "progress_cover"): 180,
     ("l2tlb", "cancel_prove"): 120,
     ("l2tlb", "cancel_cover"): 120,
@@ -2961,7 +2961,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_l1d_progress.sby",
-        "Bounded load, borrowed-store and eligible look-ahead progress under channel deadlines.",
+        "Full response IDs and bounded load, borrowed-store and eligible look-ahead "
+        "progress under channel deadlines.",
         tasks=("progress_bmc", "progress_cover"),
     ),
     FormalTarget(
@@ -24107,6 +24108,10 @@ def test_coherence_l1d_arbitration_and_progress() -> None:
         assert any("L1D_REPLY_OPPORTUNITIES" in line for line in script)
     assert not any("L1D_REPLY_OPPORTUNITIES" in line for line in burst)
     harness = (root / "coherence_l1d_progress_formal.sv").read_text()
+    assert "read_issued = !read_id[2] && cycle_q > 8'd6 + 8'(read_id)" in harness
+    assert "read_valid && (read_error || !read_issued)" in harness
+    assert "read_valid && read_ready && read_issued" in harness
+    assert "&returned_q && !unexpected_read_q && !read_valid" in harness
     checks = (root / "coherence_l1d_arbitration.svh").read_text()
     reply_blocks = re.findall(
         r"(?ms)^[ \t]*`ifdef[ \t]+L1D_REPLY_OPPORTUNITIES\b[^\n]*\n"
