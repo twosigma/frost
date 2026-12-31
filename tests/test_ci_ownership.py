@@ -124,9 +124,6 @@ LOCAL_GROUPS = {
         "vec_matrix_engine_v512",
         "vec_matrix_bf16_engine_v512",
     ],
-    "Combined matrix engine at VLEN 512 needs a separate build": [
-        "vec_matrix_dual_engine_v512",
-    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",
@@ -206,7 +203,7 @@ LOCAL_GROUPS = {
     "Additional widths of VLEN 256 checks require separate vector builds and boot timings": [
         f"vec_{base}_test_v{width}"
         for base in """alloc_fault arith csr_order device_shield ff fp index integer
-            mem_reserved_forms mem_source_eew mem order page_reuse segment source_eew
+            mem_reserved_forms mem_source_eew mem page_reuse segment source_eew
             state stride uncached_grant uncached vsetvl vstart_irq vstart_reload
             vtype_handoff""".split()
         for width in (128, 512)
@@ -383,18 +380,22 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
     full = "needs.gate.outputs.full == 'true'"
     models = "!cancelled() && needs.build-docker.result == 'success' && "
     opt_in = "github.event_name == 'workflow_dispatch' && inputs."
+    extended = (
+        "(github.event_name == 'schedule' && inputs.campaign == 'complete') || "
+        f"({opt_in}extended_cocotb && {full})"
+    )
     guards = {
         "test-verilator": models + f"({full} || inputs.toggle_coverage)",
         "test-pa-width": models + full,
         "test-testrig": models + full,
-        "test-cocotb-extended": opt_in + "extended_cocotb && " + full,
+        "test-cocotb-extended": models + f"({extended})",
         "test-service-captures": opt_in + "service_captures && " + full,
         "test-required": full,
     }
     for name, condition in guards.items():
         job = jobs[name]
         needs = {"build-docker", "gate"}
-        if condition.startswith(models):
+        if name in {"test-verilator", "test-pa-width", "test-testrig"}:
             needs.add("build-sim-models")
         assert set(job["needs"]) == needs, name
         assert job["if"] == "${{ " + condition + " }}", name
@@ -425,7 +426,9 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
         selectors["verilator"]["env"]["TOGGLE_COVERAGE"]
         == "${{ inputs.toggle_coverage }}"
     )
-    assert selectors["extended-cocotb"]["if"] == jobs["test-cocotb-extended"]["if"]
+    assert selectors["extended-cocotb"]["if"] == "${{ " + extended + " }}", (
+        "test-cocotb-extended selector"
+    )
     planner = selectors["models"]
     assert "if" not in planner
     assert planner["env"]["PA_WIDTH_SWEEP"] == (
@@ -557,12 +560,17 @@ def _assert_registry_owners(jobs: dict[str, Any], ordinary: Counter[str]) -> Non
         row["case"]
         for row in expand_matrix(jobs["test-service-captures"]["strategy"]["matrix"])
     ]
+    # Svnapot has both a standalone scheduled run and a manual VM run.
+    weekly = [r["cases"] for r in ci_verilator.weekly_job_matrix()["include"]]
+    assert set(weekly).intersection(_extended_cases()) == {"rv64ssvnapot_ddr"}
+    weekly.remove("rv64ssvnapot_ddr")
     owners = ordinary + Counter(
         [
             *boundary,
             *captures,
             "rvfi_dii",
             *_extended_cases(),
+            *weekly,
             *NEGATIVE_PROBES,
         ]
     )
@@ -589,10 +597,10 @@ def test_registry_owners(ordinary_owners: Counter[str]) -> None:
     _assert_registry_owners(workflow_jobs(), ordinary_owners)
 
 
-@pytest.mark.parametrize("mode", ["regular", "toggle", "extended"])
+@pytest.mark.parametrize("mode", ["regular", "toggle", "extended", "weekly"])
 def test_matrix_step_output(tmp_path: Path, mode: str) -> None:
     """Execute the workflow selector and read the matrix as the consumer does."""
-    selector = "extended-cocotb" if mode == "extended" else "verilator"
+    selector = "extended-cocotb" if mode in ("extended", "weekly") else "verilator"
     steps = workflow_jobs()["build-docker"]["steps"]
     (step,) = (s for s in steps if s.get("id") == selector)
     output = tmp_path / "output"
@@ -602,6 +610,9 @@ def test_matrix_step_output(tmp_path: Path, mode: str) -> None:
         env={
             **os.environ,
             "GITHUB_OUTPUT": str(output),
+            "GITHUB_EVENT_NAME": "schedule"
+            if mode == "weekly"
+            else "workflow_dispatch",
             "TOGGLE_COVERAGE": str(toggle).lower(),
         },
         cwd=Path(__file__).resolve().parents[1],
@@ -610,6 +621,30 @@ def test_matrix_step_output(tmp_path: Path, mode: str) -> None:
     (line,) = output.read_text().splitlines()
     name, _, matrix = line.partition("=")
     assert name == "matrix"
+    if mode == "weekly":
+        assert json.loads(matrix) == ci_verilator.weekly_job_matrix()
+        rows = json.loads(matrix)["include"]
+        assert len(rows) == 4
+        matrix, napot = rows[2:]
+        assert matrix["cases"] == "vec_matrix_dual_engine_v512"
+        assert matrix["mem_config"] == "bram" and not matrix["submodules"]
+        engine = TEST_REGISTRY[matrix["cases"]]
+        assert engine.hdl_toplevel_module == "vec_engine"
+        assert engine.required_cases == ("vec_engine_matrix_integration",)
+        assert {"--assert", "-GVLEN=512"} <= set(engine.verilator_extra_args)
+        assert napot["cases"] == "rv64ssvnapot_ddr"
+        assert napot["mem_config"] == "ddr"
+        assert napot["submodules"] == "sw/apps/riscv_tests/riscv-tests"
+        for row, width in zip(rows[:2], (128, 512), strict=True):
+            assert row["cases"] == f"vec_order_test_v{width}"
+            assert row["mem_config"] == "bram" and not row["submodules"]
+            config = TEST_REGISTRY[row["cases"]]
+            assert config.app_name == "vec_order_test"
+            assert config.required_cases == ("test_real_program",)
+            assert {"--assert", "-GVECTOR=1", f"-GVLEN={width}"} <= set(
+                config.verilator_extra_args
+            )
+        return
     assert json.loads(matrix) == (
         ci_verilator.extended_job_matrix()
         if mode == "extended"
@@ -1244,7 +1279,7 @@ def test_local_dispositions(
         _assert_registry_owners(jobs, ordinary_owners)
 
 
-@pytest.mark.parametrize("fault", ["gate", "matrix", "step", "selector"])
+@pytest.mark.parametrize("fault", ["gate", "matrix", "step", "selector", "weekly"])
 def test_disconnected_consumer(fault: str, ordinary_owners: Counter[str]) -> None:
     """A matrix with all expected keys still needs an enabled consumer."""
     jobs = workflow_jobs()
@@ -1261,7 +1296,10 @@ def test_disconnected_consumer(fault: str, ordinary_owners: Counter[str]) -> Non
         selector = next(
             s for s in jobs["build-docker"]["steps"] if s.get("id") == "extended-cocotb"
         )
-        selector["run"] = selector["run"].replace(" --extended", "")
+        if fault == "weekly":
+            selector["if"] = selector["if"].replace("'schedule'", "'push'")
+        else:
+            selector["run"] = selector["run"].replace(" --extended", "")
     with pytest.raises(
         AssertionError,
         match="test-cocotb-extended|Run the selected Cocotb cases|--extended",
@@ -1283,12 +1321,15 @@ def test_extended_cocotb_job() -> None:
     )
     assert fetch["if"] == f"matrix.submodules == '{riscv_tests}'"
     assert fetch["with"] == {"recursive": riscv_tests}
-    rows = ci_verilator.extended_job_matrix()["include"]
+    rows = [
+        *ci_verilator.extended_job_matrix()["include"],
+        *ci_verilator.weekly_job_matrix()["include"],
+    ]
     assert len({row["shard"] for row in rows}) == len(rows)
     for row in rows:
         keys = row["cases"].split()
         assert keys and row["cases"] == " ".join(keys)
-        vm = row["shard"] == "x3-vm-ddr"
+        vm = row["shard"] in {"x3-vm-ddr", "x3-svnapot-ddr"}
         assert row["submodules"] == (riscv_tests if vm else "")
         assert row["mem_config"] == ("ddr" if vm else "bram")
         for key in keys:

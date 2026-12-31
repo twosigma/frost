@@ -28,6 +28,7 @@ from ci_verilator import (
     UNIT_BUDGET_FILE,
     aperture_matrix,
     extended_job_matrix,
+    weekly_job_matrix,
     job_matrix,
 )
 
@@ -137,6 +138,10 @@ def test_named_budgets() -> None:
         else:
             assert budget["local_seconds"].keys() == budget["case_seconds"].keys()
             order.append((-wall, name))
+    for row in weekly_job_matrix()["include"]:
+        budget = extended.pop(f"{row['shard']}/{row['mem_config']}")
+        _check_budget(budget, row["cases"].split(), row["timeout_minutes"])
+        assert budget["local_seconds"].keys() == budget["case_seconds"].keys()
     assert not extended
     assert order == sorted(order)
 

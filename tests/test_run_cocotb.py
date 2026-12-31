@@ -2725,6 +2725,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_order_test",
         nic_mac_clocks=False,
+        required_cases=("test_real_program",),
         description="Vector store fences, DMA races and translated element order and restart at VLEN 128",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
         include_in_pytest=False,
@@ -2769,6 +2770,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_order_test",
         nic_mac_clocks=False,
+        required_cases=("test_real_program",),
         description="Vector store fences, DMA races and translated element order and restart at VLEN 512",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
         include_in_pytest=False,
@@ -5748,7 +5750,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}"
-                + (" (CLI-only)" if vlen == 512 else "")
+                + (" with disjoint m8 inputs" if vlen == 512 else "")
             ),
             verilator_extra_args=(
                 "--assert",

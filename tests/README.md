@@ -329,6 +329,7 @@ L1I and a 1 GiB DDR model. Both select DDR automatically. Run them separately wi
 `./scripts/frost.py cocotb rv64ssvnapot_ddr`. A UART completion marker
 triggers an independent [low RAM signature check](../verif/cocotb_tests/vm_signature.py).
 The `vm_signature_tests` section of the target selection lists the bodies.
+The weekly schedule also runs the Svnapot case in `x3-svnapot-ddr`.
 These tests are separate from the measured CI matrix above.
 
 * `vm_retry_test` is a FROST companion. It checks Svade repair and retry,
@@ -4315,6 +4316,9 @@ faults with SUM clear, with D clear, and with the malformed superpage. The
 pinned handler sets D in software, executes `SFENCE.VMA`, and retries the
 second store before testing the malformed superpage. To run it individually,
 use `--test rv64si/dirty --mem-config ddr --env p`.
+
+The weekly vector workflow runs `vec_order_test_v128` and `vec_order_test_v512`
+in separate BRAM jobs. Regular CI runs `vec_order_test_v256`.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
@@ -9278,6 +9282,10 @@ once. The original eight retain their 60-minute limits. The added shards
 allow 45 to 360 minutes each. Each runs its keys serially with a clean
 build per key, coverage off and no random startup sweep.
 
+On the weekly schedule this job runs the alternate-width element-order
+programs, the combined matrix engine at VLEN 512 and the Svnapot test in
+DDR. Each gets a separate build. The manual selection above stays available.
+
 The [named job budgets](fixtures/ci_named_cocotb_budgets.json) list the
 extended shards and changed aperture jobs. `case_seconds` gives the cold
 allowance per key. Entries without a `local_seconds` measurement use
@@ -10313,7 +10321,7 @@ loads the image checks the exact exported archive.
   only when their applications use it. Unit and aperture jobs need none.
   Arch Tests alone fetch riscv-arch-test. The riscv-tests, benchmark,
   torture and generated vector jobs fetch riscv-tests and its environment.
-  Among the extended shards only `x3-vm-ddr` fetches this recursive tree.
+  The manual `x3-vm-ddr` and weekly `x3-svnapot-ddr` shards fetch this recursive tree.
   Lint uses those headers, FreeRTOS and both CoreMark trees. The native
   and demo jobs use CoreMark. The Linux image build uses Buildroot and OpenSBI.
   These jobs pass `FROST_SKIP_SUBMODULE_INIT=1` to the development image
@@ -10878,7 +10886,8 @@ combined builds. Each checks a full 16-column product with disjoint
 m8 sources at v0 and v8 and the accumulator at v16.
 The `dual` unit and engine cases use the default build. CI checks the
 combined executor and unit at all three widths, the engine at 128 and
-256 and the disabled engine at 256. The BF16 formal selection includes
+256 and the disabled engine at 256. The weekly schedule also runs
+the combined engine at 512. The BF16 formal selection includes
 the pair, both lanes, a VLEN 256 sequencer partition and the shared
 integer/BF16 ownership check. Use the CLI for additional partitions,
 the debug sweeps, isolated BF16 execution, the arithmetic covers and

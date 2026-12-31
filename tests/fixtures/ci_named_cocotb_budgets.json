@@ -300,6 +300,46 @@
         "directed_atomics": 98.097,
         "tomasulo_wrapper_sc_checker": 81.705
       }
+    },
+    "vec-order-v128/bram": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "vec_order_test_v128": 3600
+      },
+      "local_seconds": {
+        "vec_order_test_v128": 527
+      }
+    },
+    "vec-order-v512/bram": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "vec_order_test_v512": 4380
+      },
+      "local_seconds": {
+        "vec_order_test_v512": 876
+      }
+    },
+    "matrix-engine-v512/bram": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "vec_matrix_dual_engine_v512": 3600
+      },
+      "local_seconds": {
+        "vec_matrix_dual_engine_v512": 119
+      }
+    },
+    "x3-svnapot-ddr/ddr": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "rv64ssvnapot_ddr": 3600
+      },
+      "local_seconds": {
+        "rv64ssvnapot_ddr": 215
+      }
     }
   }
 }
