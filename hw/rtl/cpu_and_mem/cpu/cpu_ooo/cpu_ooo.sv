@@ -2090,18 +2090,32 @@ module cpu_ooo #(
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
-      // This veto depends only on the two decoded packets. Precompute it
-      // separately for the held and advancing ID outputs, ahead of the
-      // late stall mux. The queue moves it with the corresponding bundle.
+      // Precompute the veto separately for the held and advancing ID
+      // outputs, ahead of the late stall mux. Only the advancing packet
+      // belongs to the current PD instruction.
       function automatic logic pair_block_of(input riscv_pkg::id_dispatch_ctrl_t first,
-                                            input riscv_pkg::id_dispatch_ctrl_t second);
-        logic has_dest;
-        has_dest = first.has_fp_dest ||
-                   (first.has_int_dest && first.instruction.dest_reg != 5'd0);
-        pair_block_of = first.is_branch_or_jump &&
+                                            input riscv_pkg::id_dispatch_ctrl_t second,
+                                            input logic advancing);
+        logic jump, control, has_dest;
+        jump = first.is_jump_and_link || first.is_jump_and_link_register;
+        if (advancing) begin
+          // ID substitutes a NOP on reset, flush, bubble or fetch fault.
+          // The jump flags already check the encoding. For a branch,
+          // exclude reserved funct3 values 010 and 011. Only PD can
+          // mark one of these legal encodings illegal. A jump writes
+          // a link exactly when rd is nonzero.
+          control = !from_pd_to_id.illegal_instruction &&
+              (jump || (first.instruction.opcode == riscv_pkg::OPC_BRANCH &&
+                        first.instruction.funct3[2:1] != 2'b01));
+          has_dest = first.instruction.dest_reg != 5'd0;
+        end else begin
+          control = first.is_branch_or_jump;
+          has_dest = first.has_fp_dest ||
+                     (first.has_int_dest && first.instruction.dest_reg != 5'd0);
+        end
+        pair_block_of = control &&
             (!riscv_pkg::PairBranchFallthrough ||
-             ((first.is_jump_and_link || first.is_jump_and_link_register) &&
-              (!first.btb_predicted_taken || has_dest)) ||
+             (jump && (!first.btb_predicted_taken || has_dest)) ||
              second.is_branch_or_jump || second.is_csr_instruction || second.is_fence ||
              second.is_fence_i || second.is_amo_instruction || second.is_mret || second.is_wfi);
       endfunction
@@ -2116,22 +2130,22 @@ module cpu_ooo #(
       logic [ShadowWidth-1:0] shadow_out, shadow_out_next;
       logic [riscv_pkg::RegAddrWidth-1:0] queue_base2_next;
       assign slice = {
-        pair_block_of(producer_ctrl, producer_ctrl_2),
+        pair_block_of(producer_ctrl, producer_ctrl_2, 1'b0),
         copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
       };
       assign slice_next = {
-        pair_block_of(producer_ctrl_next, producer_ctrl_next_2),
+        pair_block_of(producer_ctrl_next, producer_ctrl_next_2, 1'b0),
         pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
         producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
         producer_ctrl_next_2, producer_ctrl_next
       };
       assign slice_next_go = {
-        pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2),
+        pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2, 1'b1),
         copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
         producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
       };
       assign slice_next_hold = {
-        pair_block_of(producer_ctrl_next_hold, producer_ctrl_next_hold_2),
+        pair_block_of(producer_ctrl_next_hold, producer_ctrl_next_hold_2, 1'b0),
         copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
         producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
       };
@@ -2212,6 +2226,8 @@ module cpu_ooo #(
           .o_indirect_pending(decoded_queue_indirect_pending)
       );
 `ifndef SYNTHESIS
+      // Compare the advancing veto with full decode even on stalled cycles.
+      wire pair_go_reference = pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2, 1'b0);
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
 `ifdef FORMAL
@@ -2232,6 +2248,11 @@ module cpu_ooo #(
           assert ((((frontend_stall_without_pa_hold || fetch_pa_hold) && !flush_pipeline) ==
                    pipeline_ctrl.stall) &&
                   (fetch_pa_hold_copy == {riscv_pkg::FetchPaHoldCopies{fetch_pa_hold}}));
+        end
+        if (reset_seen_q && !rst_self && !$isunknown(
+                {pair_go_reference, slice_next_go[SliceWidth-1]}
+            )) begin
+          p_queue_pair_go_exact : assert (slice_next_go[SliceWidth-1] == pair_go_reference);
         end
         if (reset_seen_q && !rst_self && !$isunknown(
                 {pipeline_ctrl.stall, shadow_next, shadow_next_go, shadow_next_hold}
