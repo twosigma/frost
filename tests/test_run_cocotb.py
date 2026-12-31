@@ -5656,6 +5656,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
                 "vec_unit_matrix_memory_order",
+                "vec_unit_matrix_handoffs",
             ),
             include_in_pytest=False,
         )
@@ -5770,6 +5771,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
                 "vec_unit_matrix_memory_order",
+                "vec_unit_matrix_handoffs",
             ),
             include_in_pytest=False,
         )
