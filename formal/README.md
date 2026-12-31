@@ -12,6 +12,10 @@ in `FORMAL_TARGETS`. An explicit `--target` also selects an entry's
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 
+When a model build fails, the runner prints the Yosys step and its
+return code or the termination notice from SymbiYosys. If the step
+created a log, the runner shows up to 20 lines from its last 16 KiB,
+keeping the final 512 bytes of each line.
 To diagnose a local run, pass `--keep-failed DIRECTORY` along with the target
 and task. The runner saves the staged sources, generated models, logs and any
 witness for a failure or timeout. It also saves both attempts when automatic

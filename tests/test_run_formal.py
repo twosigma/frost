@@ -31486,6 +31486,36 @@ def _output_has_engine_pass(output: str) -> bool:
     )
 
 
+def _report_model_failure(workdir: Path) -> None:
+    """Show the failing Yosys step before SBY's temporary directory goes away."""
+    try:
+        with (workdir / "logfile.txt").open(errors="replace") as transcript:
+            for line in transcript:
+                match = re.search(
+                    r"(?:^|\] )(base|prep|smt2\w*|btor\w*|aig(?:_fold)?): "
+                    r"(?:finished \(returncode=-?[1-9]\d*\)|terminating process)$",
+                    line,
+                )
+                if match:
+                    print(line.rstrip(), file=sys.stderr)
+                    # SBY labels the AIGER export "aig" in its transcript.
+                    step = match[1].replace("aig", "aiger", 1)
+                    name = "design.log" if step == "base" else f"design_{step}.log"
+                    path = workdir / "model" / name
+                    with path.open("rb") as log:
+                        # A single Yosys line can contain a whole netlist selection.
+                        log.seek(max(0, path.stat().st_size - 16384))
+                        tail = log.readlines()[-20:]
+                    print(f"{name} (last 20 lines, 512 bytes each)", file=sys.stderr)
+                    for row in tail:
+                        data = row.rstrip(b"\r\n")[-512:]
+                        print(data.decode(errors="replace"), file=sys.stderr)
+                    return
+    except OSError:
+        # A crash before opening the log must not mask the SBY failure.
+        return
+
+
 def _yosys_memid_prep_crash(
     result: subprocess.CompletedProcess[str], workdir: Path
 ) -> bool:
@@ -32137,6 +32167,8 @@ class FormalRunner:
                     )
                     workdir = workdir.with_name(f"{workdir.name}_retry")
                     result = run_sby(workdir, remaining)
+            if result.returncode in (1, 8, 16):
+                _report_model_failure(workdir)
             if check_fatal_frame and not capture_output:
                 print(result.stdout or "", end="")
                 print(result.stderr or "", end="", file=sys.stderr)
@@ -32257,6 +32289,71 @@ class FormalRunner:
             else:
                 info["passed"] = True
         return info
+
+
+@pytest.mark.parametrize(
+    ("name", "step", "filename"),
+    [
+        ("fp_pipe_lzc", "base", "design.log"),
+        ("rob_serializer", "aig", "design_aiger.log"),
+    ],
+)
+def test_model_build_failure_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    step: str,
+    filename: str,
+) -> None:
+    """A quiet Yosys failure still identifies the child exit and final log lines."""
+    yosys = tmp_path / "yosys"
+    yosys.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "log = Path(sys.argv[sys.argv.index('-ql') + 1])\n"
+        f"if log.name != {filename!r}:\n"
+        "    os.execvp('yosys', ['yosys', *sys.argv[1:]])\n"
+        "log.write_text(''.join(f'row {i}\\n' for i in range(22)))\n"
+        "raise SystemExit(37)\n"
+    )
+    yosys.chmod(0o755)
+    monkeypatch.setattr(
+        sys.modules[__name__], "write_yosys_header_wrapper", lambda *a, **kw: yosys
+    )
+    target = next(item for item in FORMAL_TARGETS if item.name == name)
+    result = FormalRunner().run_formal(target, "prove")
+    assert result.returncode == 16
+    error = capsys.readouterr().err
+    assert f"{step}: finished (returncode=37)" in error
+    assert error.splitlines()[-21:] == [
+        f"{filename} (last 20 lines, 512 bytes each)",
+        *(f"row {i}" for i in range(2, 22)),
+    ]
+
+
+def test_model_build_timeout_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SBY can terminate a model step without reporting a child return code."""
+
+    def timeout(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        directory = Path(command[command.index("-d") + 1])
+        (directory / "model").mkdir(parents=True)
+        (directory / "logfile.txt").write_text(
+            "base: finished (returncode=0)\naig_fold: terminating process\n"
+        )
+        log = directory / "model/design_aiger_fold.log"
+        log.write_bytes(b"x" * 200000 + b"\nlast\n")
+        return subprocess.CompletedProcess(command, 8, "", "")
+
+    monkeypatch.setattr(formal_process, "run", timeout)
+    target = next(item for item in FORMAL_TARGETS if item.name == "fp_pipe_lzc")
+    assert FormalRunner().run_formal(target, "prove").returncode == 8
+    error = capsys.readouterr().err
+    assert error.startswith("aig_fold: terminating process\ndesign_aiger_fold.log ")
+    assert error.split("\n", 2)[2] == "x" * 512 + "\nlast\n"
 
 
 @pytest.mark.parametrize("outcome", ("pass", "fail", "timeout", "retry"))
