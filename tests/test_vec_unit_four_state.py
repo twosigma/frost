@@ -18,7 +18,8 @@ Verilator gives each register a known start value. Yosys sim keeps it unknown
 until something writes it, and an assertion on an unknown value fails there.
 A short vl leaves tail bytes unknown, and a packed dot may accumulate into a
 register that no instruction has written. Both are legal, so the checks of
-vec_unit and vec_engine must accept them.
+vec_unit and vec_engine must accept them. The idle FP reader can also
+have an unknown owner while this program runs.
 """
 
 from pathlib import Path
@@ -169,6 +170,7 @@ def test_unknown_result_bytes(tmp_path: Path) -> None:
             "chformal -lower",
             "select -assert-count 1 c:*.p_pair_group_write",
             "select -assert-count 1 c:*.p_pair_aux_write",
+            "select -assert-count 1 c:*.p_return_ready",
             "sim -clock i_clk -n 64",
         )
     )

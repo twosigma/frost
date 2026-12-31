@@ -38,10 +38,16 @@ module vec_fp_forward #(
 );
   logic [Beats-1:0] valid_q[2];
   logic [LANES-1:0][63:0] data_q[2][Beats];
-  logic returning;
-  assign returning = i_return && i_return_id == i_read_id && i_return_beat == i_read_beat;
-  assign o_ready = returning || valid_q[i_read_id][i_read_beat];
-  assign o_data = returning ? i_data : data_q[i_read_id][i_read_beat];
+  // The bypass selects an entire beat. Check availability separately
+  // for each owner so a sum can reserve its write as the beat returns.
+  wire same_beat = i_return_beat == i_read_beat;
+  wire returning = i_return && i_return_id == i_read_id && same_beat;
+  (* keep = "true" *) logic [1:0] ready;
+  for (genvar k = 0; k < 2; k++) begin : gen_ready
+    assign ready[k] = valid_q[k][i_read_beat] || (i_return && i_return_id == 1'(k) && same_beat);
+  end
+  assign o_ready = ready[i_read_id];
+  assign o_data  = returning ? i_data : data_q[i_read_id][i_read_beat];
   always_ff @(posedge i_clk) begin
     for (int k = 0; k < 2; k++) begin
       if (i_rst || (i_allocate && i_allocate_id == 1'(k))) valid_q[k] <= '0;
@@ -61,6 +67,10 @@ module vec_fp_forward #(
         assert (!(i_allocate && i_allocate_id == i_return_id));
       end
       assert (int'(i_read_beat) < Beats);
+      // The owner and beat can be unknown before the first FP issue.
+      // Only compare indexed reads when both selectors are defined.
+      if ((^{i_read_id, i_read_beat}) !== 1'bx)
+        p_return_ready : assert (o_ready == (returning || valid_q[i_read_id][i_read_beat]));
     end
   end
 `endif
