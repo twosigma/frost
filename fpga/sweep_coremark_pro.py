@@ -70,6 +70,7 @@ import subprocess
 import sys
 import termios
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -261,14 +262,20 @@ def drain(fd: int, seconds: float = 0.3) -> None:
             pass
 
 
-def read_available(fd: int) -> bytes:
-    """Read whatever the UART has buffered without blocking."""
+def read_available(
+    fd: int, *, on_partial: Callable[[bytes], None] | None = None
+) -> bytes:
+    """Read buffered UART bytes and deliver partial data before a read error."""
     chunks = []
     while True:
         try:
             data = os.read(fd, 4096)
         except BlockingIOError:
             break
+        except OSError:
+            if chunks and on_partial is not None:
+                on_partial(b"".join(chunks))
+            raise
         if not data:
             break
         chunks.append(data)
