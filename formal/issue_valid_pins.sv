@@ -54,6 +54,7 @@ module issue_valid_pins #(
   issue_valid_portable p ();
   issue_valid_side x ();
   wire occupied1 = occupied[1];
+  wire store_valid = store.valid;
   wire [1:0] p_live, x_live;
   wire riscv_pkg::cdb_broadcast_t p0, p1, x0, x1;
   wire riscv_pkg::cdb_broadcast_t p_late0, p_late1, x_late0, x_late1;

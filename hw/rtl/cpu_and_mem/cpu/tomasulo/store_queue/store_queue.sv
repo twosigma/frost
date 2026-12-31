@@ -258,6 +258,8 @@ module store_queue #(
     input logic i_uncached_sc_success = 1'b0,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_uncached_sc_tag = '0,
     output riscv_pkg::fu_complete_t o_uncached_store_complete,
+    // One valid bit per wakeup merge, in station order {FP, MEM, MUL, INT}.
+    output logic [3:0] o_uncached_store_wakeup_valid,
     input logic i_uncached_store_result_ready = 1'b0,
 
     // =========================================================================
@@ -1353,6 +1355,9 @@ module store_queue #(
   // in-order response FIFO identifies the exact store, including failed SC.
   // A precise zero block completes on its last beat's response and reports
   // an error from any of its beats.
+  // Keep the station selects separate from the wide MEM adapter mux.
+  (* dont_touch = "true" *) logic [3:0] uncached_store_wakeup_valid_q;
+  assign o_uncached_store_wakeup_valid = uncached_store_wakeup_valid_q;
   logic uncached_zero_error_q;
   logic uncached_done_precommit;
   logic uncached_done_error;
@@ -1362,9 +1367,13 @@ module store_queue #(
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       o_uncached_store_complete <= '0;
+      uncached_store_wakeup_valid_q <= '0;
       uncached_zero_error_q <= 1'b0;
     end else begin
-      if (i_uncached_store_result_ready) o_uncached_store_complete.valid <= 1'b0;
+      if (i_uncached_store_result_ready) begin
+        o_uncached_store_complete.valid <= 1'b0;
+        uncached_store_wakeup_valid_q <= '0;
+      end
       if (uncached_done_precommit && !write_completes_entry) begin
         uncached_zero_error_q <= uncached_done_error;
       end
@@ -1372,6 +1381,7 @@ module store_queue #(
         uncached_zero_error_q <= 1'b0;
         o_uncached_store_complete <= '0;
         o_uncached_store_complete.valid <= 1'b1;
+        uncached_store_wakeup_valid_q <= '1;
         o_uncached_store_complete.tag <= sq_rob_tag[write_entry_idx];
         o_uncached_store_complete.exception <= uncached_done_error;
         o_uncached_store_complete.exc_cause <= uncached_done_error ?
@@ -1379,6 +1389,15 @@ module store_queue #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && i_rst_n) begin
+      p_uncached_store_wakeup_matches :
+      assert (o_uncached_store_wakeup_valid == {4{o_uncached_store_complete.valid}});
+    end
+  end
+`endif
 
   logic coherent_selected_sc, coherent_credit_ok;
   (* keep = "true" *) logic launch_without_store_ready, complete_without_store_ready;

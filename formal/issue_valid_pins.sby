@@ -59,7 +59,7 @@ cd issue_valid_pins
 select -set original_free t:$anyseq
 cutpoint w:*.*.mem_source_live w:*.*.int_rs_issue_cdb_valid w:*.*.int_rs_issue_cdb_2_valid
 cutpoint w:*.*.int_rs_issue_cdb_tag w:*.*.int_rs_issue_cdb_2_tag
-cutpoint w:*.*.lq_fu_complete_staged w:*.*.lq_fu_complete w:*.*.uncached_store_complete
+cutpoint w:*.*.lq_fu_complete_staged w:*.*.lq_fu_complete w:*.*.int_store_reply
 cutpoint w:*.*.store_misalign_fu_complete_reg w:*.*.sc_valid_wakeup_q w:*.*.mem_adapter_result_pending
 product: cutpoint w:*.early.mul_shim_out w:*.early.int_b2b_allow_q w:*.early.gen_cl_wakeup.int_cl_tag_prepared_q w:*.early.cdb_bus_2_int_rs_valid
 delete t:$anyseq @original_free %d
@@ -73,7 +73,7 @@ connect -nounset -set p.early.int_rs_issue_cdb_tag,p.late.int_rs_issue_cdb_tag t
 connect -nounset -set p.early.int_rs_issue_cdb_2_tag,p.late.int_rs_issue_cdb_2_tag tag1,tag1
 connect -nounset -set p.early.lq_fu_complete_staged,p.late.lq_fu_complete_staged staged,staged
 connect -nounset -set p.early.lq_fu_complete,p.late.lq_fu_complete load,load
-connect -nounset -set p.early.uncached_store_complete,p.late.uncached_store_complete store,store
+connect -nounset -set p.early.int_store_reply,p.late.int_store_reply store_valid,store_valid
 connect -nounset -set p.early.store_misalign_fu_complete_reg,p.late.store_misalign_fu_complete_reg misaligned,misaligned
 connect -nounset -set p.early.sc_valid_wakeup_q,p.late.sc_valid_wakeup_q sc_valid,sc_valid
 connect -nounset -set p.early.mem_adapter_result_pending,p.late.mem_adapter_result_pending adapter_pending,adapter_pending
@@ -85,7 +85,7 @@ connect -nounset -set x.early.int_rs_issue_cdb_tag,x.late.int_rs_issue_cdb_tag t
 connect -nounset -set x.early.int_rs_issue_cdb_2_tag,x.late.int_rs_issue_cdb_2_tag tag1,tag1
 connect -nounset -set x.early.lq_fu_complete_staged,x.late.lq_fu_complete_staged staged,staged
 connect -nounset -set x.early.lq_fu_complete,x.late.lq_fu_complete load,load
-connect -nounset -set x.early.uncached_store_complete,x.late.uncached_store_complete store,store
+connect -nounset -set x.early.int_store_reply,x.late.int_store_reply store_valid,store_valid
 connect -nounset -set x.early.store_misalign_fu_complete_reg,x.late.store_misalign_fu_complete_reg misaligned,misaligned
 connect -nounset -set x.early.sc_valid_wakeup_q,x.late.sc_valid_wakeup_q sc_valid,sc_valid
 connect -nounset -set x.early.mem_adapter_result_pending,x.late.mem_adapter_result_pending adapter_pending,adapter_pending

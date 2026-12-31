@@ -96,6 +96,8 @@ class WritePeer:
                 assert not self.queue and self.bus is None and self.result is None
                 continue
             completion = unpack_fu_complete(int(dut.o_uncached_store_complete.value))
+            expected_wakeup_block = 0 if self.result is None else 0b1111
+            assert int(dut.o_uncached_store_wakeup_valid.value) == expected_wakeup_block
             if self.result is None:
                 assert not completion.valid, completion
             else:

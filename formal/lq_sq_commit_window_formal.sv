@@ -291,6 +291,7 @@ module lq_sq_commit_window_formal #(
       .i_uncached_sc_success(1'b0),
       .i_uncached_sc_tag('0),
       .o_uncached_store_complete(),
+      .o_uncached_store_wakeup_valid(),
       .i_uncached_store_result_ready(1'b0),
       .o_cache_invalidate_valid(sq_inval_valid),
       .o_cache_invalidate_addr(sq_inval_addr),

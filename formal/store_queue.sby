@@ -37,8 +37,8 @@ trusted: chparam -set TRUST_DISPATCH_VALID 1 -set CACHE_NORMAL_MEMORY 1 -set PRE
 hierarchy -top store_queue
 script free_undefined.ys
 prep -top store_queue
-~rvy: select -assert-count 141 t:$check r:FLAVOR=assert %i
-rvy: select -assert-count 144 t:$check r:FLAVOR=assert %i
+~rvy: select -assert-count 142 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 145 t:$check r:FLAVOR=assert %i
 select -assert-count 31 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

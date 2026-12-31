@@ -2061,6 +2061,7 @@ module tomasulo_wrapper #(
   riscv_pkg::fu_complete_t sc_fu_complete;
   riscv_pkg::fu_complete_t sc_resolution;
   riscv_pkg::fu_complete_t uncached_store_complete;
+  logic int_store_reply, mul_store_reply, mem_store_reply, fp_store_reply;
   logic uncached_store_result_ready;
   // A Normal SC can update L0 unless a full clear takes priority. With Normal
   // caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success.
@@ -3885,13 +3886,18 @@ module tomasulo_wrapper #(
   riscv_pkg::cdb_broadcast_t mem_rs_wakeup_0, mem_rs_wakeup_1;
   riscv_pkg::cdb_broadcast_t mem_rs_cdb_0, mem_rs_cdb_1;
   logic mem_rs_early_load_injected;
-  logic mem_rs_early_wakeup_enable;
+  logic early_wakeup_without_store_reply;
+  logic int_rs_early_wakeup_enable, mul_rs_early_wakeup_enable;
+  logic mem_rs_early_wakeup_enable, fp_rs_early_wakeup_enable;
   logic [2:0] mem_rs_pre_issue_raw_valid;
   // The early token must use the same completion ownership as the MEM mux.
   // A simultaneous uncached-store B response delays the staged load.
-  assign mem_rs_early_wakeup_enable = EARLY_LOAD_WAKEUP && !sc_valid_wakeup_q &&
-      !uncached_store_complete.valid && !store_misalign_fu_complete_reg.valid &&
-      !mem_adapter_result_pending;
+  assign early_wakeup_without_store_reply = EARLY_LOAD_WAKEUP && !sc_valid_wakeup_q &&
+      !store_misalign_fu_complete_reg.valid && !mem_adapter_result_pending;
+  assign int_rs_early_wakeup_enable = early_wakeup_without_store_reply && !int_store_reply;
+  assign mul_rs_early_wakeup_enable = early_wakeup_without_store_reply && !mul_store_reply;
+  assign mem_rs_early_wakeup_enable = early_wakeup_without_store_reply && !mem_store_reply;
+  assign fp_rs_early_wakeup_enable = early_wakeup_without_store_reply && !fp_store_reply;
   assign mem_rs_pre_issue_raw_valid = {
     mem_rs_early_wakeup_enable && lq_fu_complete_staged && !lq_fu_complete.exception,
     cdb_bus_2_mem_qualified.valid,
@@ -3902,15 +3908,14 @@ module tomasulo_wrapper #(
   // other conditions first so the reply meets registered occupancy
   // at the last gate. Keep the payload from the usual lane merge.
   (* keep = "true" *) wire mem_load_without_store_reply;
-  assign mem_load_without_store_reply = EARLY_LOAD_WAKEUP && !sc_valid_wakeup_q &&
-      !store_misalign_fu_complete_reg.valid && !mem_adapter_result_pending &&
+  assign mem_load_without_store_reply = early_wakeup_without_store_reply &&
       lq_fu_complete_staged && !lq_fu_complete.exception;
   (* keep = "true" *) wire [1:0] mem_lane_valid;
   assign mem_lane_valid[0] = cdb_bus_mem_qualified.valid ||
-      (mem_load_without_store_reply && !uncached_store_complete.valid);
+      (mem_load_without_store_reply && !mem_store_reply);
   assign mem_lane_valid[1] = cdb_bus_2_mem_qualified.valid ||
       (cdb_bus_mem_qualified.valid && mem_load_without_store_reply &&
-       !uncached_store_complete.valid);
+       !mem_store_reply);
   always_comb begin
     mem_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_0 : cdb_bus_mem_qualified;
     mem_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_1 : cdb_bus_2_mem_qualified;
@@ -3977,7 +3982,7 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
-      .i_enable(mem_rs_early_wakeup_enable),
+      .i_enable(int_rs_early_wakeup_enable),
       .i_load(lq_early_wakeup_load),
       .i_registered_0(cdb_bus_int_rs_qualified),
       .i_registered_1(cdb_bus_2_int_rs_qualified),
@@ -3999,7 +4004,7 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
-      .i_enable(mem_rs_early_wakeup_enable),
+      .i_enable(mul_rs_early_wakeup_enable),
       .i_load(lq_early_wakeup_load),
       .i_registered_0(cdb_bus_mul_qualified),
       .i_registered_1(cdb_bus_2_mul_qualified),
@@ -4206,7 +4211,7 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
-      .i_enable(mem_rs_early_wakeup_enable),
+      .i_enable(int_rs_early_wakeup_enable),
       .i_load(lq_early_wakeup_load),
       .i_registered_0(int_rs_issue_registered_0),
       .i_registered_1(int_rs_issue_registered_1),
@@ -4228,7 +4233,7 @@ module tomasulo_wrapper #(
   ) u_int_issue_valid_0 (
       .I0(int_rs_issue_registered_0.valid),
       .I1(int_issue_early_without_store_complete),
-      .I2(uncached_store_complete.valid),
+      .I2(int_store_reply),
       .O (int_issue_valid_0)
   );
   if (ClWakeup) begin : gen_cl_issue_valid
@@ -4240,7 +4245,7 @@ module tomasulo_wrapper #(
         .I0(int_rs_issue_registered_1.valid),
         .I1(int_rs_issue_registered_0.valid),
         .I2(int_issue_early_without_store_complete),
-        .I3(uncached_store_complete.valid),
+        .I3(int_store_reply),
         .I4(int_cl_offer),
         .O (int_issue_valid_1)
     );
@@ -4251,7 +4256,7 @@ module tomasulo_wrapper #(
         .I0(int_rs_issue_registered_1.valid),
         .I1(int_rs_issue_registered_0.valid),
         .I2(int_issue_early_without_store_complete),
-        .I3(uncached_store_complete.valid),
+        .I3(int_store_reply),
         .O (int_issue_valid_1)
     );
   end
@@ -4659,7 +4664,7 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
-      .i_enable(mem_rs_early_wakeup_enable),
+      .i_enable(fp_rs_early_wakeup_enable),
       .i_load(lq_early_wakeup_load),
       .i_registered_0(cdb_bus_fp_qualified),
       .i_registered_1(cdb_bus_2_fp_qualified),
@@ -6853,6 +6858,8 @@ module tomasulo_wrapper #(
       .i_uncached_sc_success        (uncached_sc_success),
       .i_uncached_sc_tag            (sc_resolution.tag),
       .o_uncached_store_complete    (uncached_store_complete),
+      .o_uncached_store_wakeup_valid({fp_store_reply, mem_store_reply, mul_store_reply,
+                                      int_store_reply}),
       .i_uncached_store_result_ready(uncached_store_result_ready),
 
       // L0 cache invalidation (to LQ)

@@ -395,6 +395,7 @@ module vec_scalar_boundary_formal #(
       .i_uncached_sc_success('0),
       .i_uncached_sc_tag('0),
       .o_uncached_store_complete(),
+      .o_uncached_store_wakeup_valid(),
       .i_uncached_store_result_ready(1'b1),
       .o_cache_invalidate_valid(),
       .o_cache_invalidate_addr(),
