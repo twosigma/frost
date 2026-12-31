@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide256_lanes2_prove]": {
+    "seconds": 92.934,
+    "source": "local-vector-pair-and-two-lane",
+    "memory_peak_bytes": 764297216,
+    "memory_source": "local-vector-pair-and-two-lane"
+  }
+}

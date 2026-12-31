@@ -1,0 +1,5 @@
+{
+  "local-vector-pair-and-two-lane": {
+    "description": "One full test_run_formal.py invocation per task in a fresh frost container on a shared host with four build jobs. Wall seconds include the runner. Peak memory is the container cgroup v2 memory.peak in bytes."
+  }
+}

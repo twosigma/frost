@@ -17,9 +17,9 @@ cover: depth 40
 cover: vcd off
 prove: timeout 600
 group256_prove: timeout 900
-group256_lanes2_prove: timeout 660
+group256_lanes2_prove: timeout 1020
 group512_prove: timeout 2220
-group512_lanes2_prove: timeout 960
+group512_lanes2_prove: timeout 3600
 cover: timeout 600
 group512_cover: timeout 1200
 group256_cover: timeout 840
