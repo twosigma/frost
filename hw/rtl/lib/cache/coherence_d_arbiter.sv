@@ -44,7 +44,7 @@ module coherence_d_arbiter #(
 `endif
     output logic [WIDTH-1:0] o_payload
 );
-  localparam int unsigned GroupBits = 4;
+  localparam int unsigned GroupBits = BYPASS_IDLE ? 3 : 4;
   localparam int unsigned Groups = (PORTS + GroupBits - 1) / GroupBits;
   logic selected_q, found, after_next;
   logic [PortBits-1:0] next_q, pick;
@@ -54,13 +54,14 @@ module coherence_d_arbiter #(
   // port's ready is one term of the downstream ready.
   logic [PORTS-1:0] selected_ports_q;
   // later_q[port] holds port >= next_q.
-  logic [PORTS-1:0] later_q, later, later_first, valid_first, pick_ports;
+  logic [PORTS-1:0] later_q, later, pick_ports;
   logic [Groups-1:0] later_groups, valid_groups;
   (* keep = "true" *) logic [Groups-1:0] offer_groups;
   logic [WIDTH-1:0] payload_q, pick_payload;
   // The pick is the first valid port at or after next_q, else the first
-  // valid port. Each port's priority comes from four-port group summaries
-  // and its own group's lower ports; the pick and its payload are one-hot.
+  // valid port. Each port checks the preceding groups and the lower
+  // members of its own group. In bypass mode each group has three ports,
+  // so its three offers and three priority bits fit in one lookup table.
   assign later = i_valid & later_q;
   for (genvar group_index = 0; group_index < Groups; group_index++) begin : gen_group
     localparam int unsigned Base  = group_index * GroupBits;
@@ -86,12 +87,18 @@ module coherence_d_arbiter #(
         valid_below |= i_valid[Group*GroupBits+lower];
       end
     end
-    assign later_first[port_idx] = later[port_idx] && !later_below;
-    assign valid_first[port_idx] = i_valid[port_idx] && !valid_below;
+    if (BYPASS_IDLE) begin : gen_bypass
+      // A winner at or after next_q implies after_next. Only the wrap
+      // case needs that reduction. Decide both cases with the local offer.
+      assign pick_ports[port_idx] = i_valid[port_idx] &&
+          ((later_q[port_idx] && !later_below) || (!after_next && !valid_below));
+    end else begin : gen_held
+      assign pick_ports[port_idx] = after_next ? later[port_idx] && !later_below :
+          i_valid[port_idx] && !valid_below;
+    end
   end
   assign after_next = |later_groups;
   assign found = |valid_groups;
-  assign pick_ports = after_next ? later_first : valid_first;
   always_comb begin
     pick = '0;
     pick_payload = '0;

@@ -18820,7 +18820,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_small"): TwinComparison(
         primitive_points=4177,
-        all_points=66413,
+        all_points=66351,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
@@ -18835,7 +18835,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_four"): TwinComparison(
         primitive_points=5261,
-        all_points=120480,
+        all_points=120395,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
@@ -18850,7 +18850,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_addr40"): TwinComparison(
         primitive_points=4177,
-        all_points=68519,
+        all_points=68457,
         top="coherence_home",
         gold_inputs=(
             *HOME_TWIN_GOLD_READS,
@@ -24799,9 +24799,9 @@ def test_store_home_cover_budgets() -> None:
 def test_home_twin_snapshot_budget() -> None:
     """Equivalence construction releases saved copies without changing geometry."""
     for task, blk_floor, all_floor, timeout in (
-        ("home_twin_small", 4177, 66413, 900),
-        ("home_twin_four", 5261, 120480, 3000),
-        ("home_twin_addr40", 4177, 68519, 900),
+        ("home_twin_small", 4177, 66351, 900),
+        ("home_twin_four", 5261, 120395, 3000),
+        ("home_twin_addr40", 4177, 68457, 900),
     ):
         config = formal_task_config("coherence_home_twin", task)
         options = dict(line.split(None, 1) for line in config["[options]"])

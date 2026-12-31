@@ -114,9 +114,9 @@ select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 home_twin_small: select -assert-min 4177 @blk
 home_twin_four: select -assert-min 5261 @blk
 home_twin_addr40: select -assert-min 4177 @blk
-home_twin_small: select -assert-min 66413 t:$equiv
-home_twin_four: select -assert-min 120480 t:$equiv
-home_twin_addr40: select -assert-min 68519 t:$equiv
+home_twin_small: select -assert-min 66351 t:$equiv
+home_twin_four: select -assert-min 120395 t:$equiv
+home_twin_addr40: select -assert-min 68457 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset
