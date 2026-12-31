@@ -64,26 +64,35 @@ module vec_red_unit #(
     is_signed = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX) || (op == vec_pkg::VR_WSUM);
   endfunction
 
-  // Use the same operation at each node's native width.
+  // Decide once per pair what every result bit should do. The high action
+  // bit selects a single operand for min, max or a masked pair. Otherwise
+  // the two low bits select sum, AND, OR or XOR. As before, an empty pair
+  // passes its right operand. The activity bit travels separately.
   `define VEC_RED_COMBINE(NAME, WIDTH) \
     function automatic logic [WIDTH-1:0] NAME(input vec_pkg::red_op_e op, \
-        input logic [WIDTH-1:0] x, input logic [WIDTH-1:0] y); \
-      logic sgn, want_max, lt, take_y; \
+        input logic ax, input logic ay, input logic [WIDTH-1:0] x, input logic [WIDTH-1:0] y); \
+      logic sgn, want_max, take_y; \
       logic [WIDTH-1:0] xc, yc; \
+      logic [WIDTH-1:0] total; \
+      logic [2:0] action; \
       sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX); \
       want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX); \
       xc = {x[WIDTH-1] ^ sgn, x[WIDTH-2:0]}; \
       yc = {y[WIDTH-1] ^ sgn, y[WIDTH-2:0]}; \
-      lt = xc < yc; \
-      take_y = want_max ? lt : !lt; \
+      total = x + y; \
+      take_y = (xc >= yc) ^ want_max; \
       unique case (op) \
-        vec_pkg::VR_AND: NAME = x & y; \
-        vec_pkg::VR_OR: NAME = x | y; \
-        vec_pkg::VR_XOR: NAME = x ^ y; \
+        vec_pkg::VR_AND: action = 3'd1; \
+        vec_pkg::VR_OR: action = 3'd2; \
+        vec_pkg::VR_XOR: action = 3'd3; \
         vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX: \
-          NAME = take_y ? y : x; \
-        default: NAME = x + y; \
+          action = {2'b10, take_y}; \
+        default: action = 3'd0; \
       endcase \
+      action = !ax ? 3'd5 : !ay ? 3'd4 : action; \
+      NAME = action[2] ? (action[0] ? y : x) : \
+          action[1] ? (action[0] ? x ^ y : x | y) : \
+          action[0] ? x & y : total; \
     endfunction
 
   `VEC_RED_COMBINE(combine10, 10)
@@ -96,6 +105,27 @@ module vec_red_unit #(
   `VEC_RED_COMBINE(combine34, 34)
   `VEC_RED_COMBINE(combine64, 64)
   `undef VEC_RED_COMBINE
+
+  // Keep the accumulator feedback path separate from the tree.
+  function automatic logic [63:0] reduce_acc(input vec_pkg::red_op_e op, input logic [63:0] x,
+                                             input logic [63:0] y);
+    logic sgn, want_max, lt, take_y;
+    logic [63:0] xc, yc;
+    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
+    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
+    xc = {x[63] ^ sgn, x[62:0]};
+    yc = {y[63] ^ sgn, y[62:0]};
+    lt = xc < yc;
+    take_y = want_max ? lt : !lt;
+    unique case (op)
+      vec_pkg::VR_AND: reduce_acc = x & y;
+      vec_pkg::VR_OR: reduce_acc = x | y;
+      vec_pkg::VR_XOR: reduce_acc = x ^ y;
+      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
+      reduce_acc = take_y ? y : x;
+      default: reduce_acc = x + y;
+    endcase
+  endfunction
 
   // Extend element 0 of a word at width sew to 64 bits.
   function automatic logic [63:0] elem0_ext(input logic [63:0] word, input vec_pkg::sew_e sew,
@@ -222,7 +252,7 @@ module vec_red_unit #(
     logic [63:0] se_e1_64, s1_l0_d;
     logic [16:0] se_e2_17, se_e3_17, s1_l1_d;
     logic [9:0] se_e4_10, se_e5_10, se_e6_10, se_e7_10, s1_l2_d, s1_l3_d;
-    assign se_sgn = is_signed(se_op);
+    assign se_sgn   = is_signed(se_op);
     assign se_e1_64 = se_sgn ? 64'($signed(se_e1)) : 64'(se_e1);
     assign se_e2_17 = se_sgn ? 17'($signed(se_e2)) : 17'(se_e2);
     assign se_e3_17 = se_sgn ? 17'($signed(se_e3)) : 17'(se_e3);
@@ -230,18 +260,10 @@ module vec_red_unit #(
     assign se_e5_10 = se_sgn ? 10'($signed(se_e5)) : 10'(se_e5);
     assign se_e6_10 = se_sgn ? 10'($signed(se_e6)) : 10'(se_e6);
     assign se_e7_10 = se_sgn ? 10'($signed(se_e7)) : 10'(se_e7);
-    assign s1_l0_d = !se_act[0] ? se_e1_64 : (!se_act[1] ? se_e0 : combine64(
-        se_op, se_e0, se_e1_64
-    ));
-    assign s1_l1_d = !se_act[2] ? se_e3_17 : (!se_act[3] ? se_e2_17 : combine17(
-        se_op, se_e2_17, se_e3_17
-    ));
-    assign s1_l2_d = !se_act[4] ? se_e5_10 : (!se_act[5] ? se_e4_10 : combine10(
-        se_op, se_e4_10, se_e5_10
-    ));
-    assign s1_l3_d = !se_act[6] ? se_e7_10 : (!se_act[7] ? se_e6_10 : combine10(
-        se_op, se_e6_10, se_e7_10
-    ));
+    assign s1_l0_d  = combine64(se_op, se_act[0], se_act[1], se_e0, se_e1_64);
+    assign s1_l1_d  = combine17(se_op, se_act[2], se_act[3], se_e2_17, se_e3_17);
+    assign s1_l2_d  = combine10(se_op, se_act[4], se_act[5], se_e4_10, se_e5_10);
+    assign s1_l3_d  = combine10(se_op, se_act[6], se_act[7], se_e6_10, se_e7_10);
 
     logic s1_valid, s1_first;
     vec_pkg::red_op_e s1_op;
@@ -271,16 +293,12 @@ module vec_red_unit #(
     logic s1_sgn;
     logic [63:0] s1_l1_64, s2_l0_d;
     logic [10:0] s1_l2_11, s1_l3_11, s2_l1_d;
-    assign s1_sgn = is_signed(s1_op);
+    assign s1_sgn   = is_signed(s1_op);
     assign s1_l1_64 = s1_sgn ? 64'($signed(s1_l1)) : 64'(s1_l1);
     assign s1_l2_11 = s1_sgn ? 11'($signed(s1_l2)) : 11'(s1_l2);
     assign s1_l3_11 = s1_sgn ? 11'($signed(s1_l3)) : 11'(s1_l3);
-    assign s2_l0_d = !s1_act[0] ? s1_l1_64 : (!s1_act[1] ? s1_l0 : combine64(
-        s1_op, s1_l0, s1_l1_64
-    ));
-    assign s2_l1_d = !s1_act[2] ? s1_l3_11 : (!s1_act[3] ? s1_l2_11 : combine11(
-        s1_op, s1_l2_11, s1_l3_11
-    ));
+    assign s2_l0_d  = combine64(s1_op, s1_act[0], s1_act[1], s1_l0, s1_l1_64);
+    assign s2_l1_d  = combine11(s1_op, s1_act[2], s1_act[3], s1_l2_11, s1_l3_11);
 
     logic s2_valid, s2_first;
     vec_pkg::red_op_e s2_op;
@@ -306,9 +324,7 @@ module vec_red_unit #(
     logic [63:0] s2_l1_64, s3_word_d;
     assign s2_sgn = is_signed(s2_op);
     assign s2_l1_64 = s2_sgn ? 64'($signed(s2_l1)) : 64'(s2_l1);
-    assign s3_word_d = !s2_act[0] ? s2_l1_64 : (!s2_act[1] ? s2_l0 : combine64(
-        s2_op, s2_l0, s2_l1_64
-    ));
+    assign s3_word_d = combine64(s2_op, s2_act[0], s2_act[1], s2_l0, s2_l1_64);
 
     logic s3_valid, s3_first, s3_act;
     vec_pkg::red_op_e s3_op;
@@ -328,7 +344,7 @@ module vec_red_unit #(
     // The running value: the scalar operand on an instruction's first step.
     logic [63:0] acc_q, acc_in, acc_next, acc_cut;
     assign acc_in   = s3_first ? s3_init : acc_q;
-    assign acc_next = s3_act ? combine64(s3_op, acc_in, s3_word) : acc_in;
+    assign acc_next = s3_act ? reduce_acc(s3_op, acc_in, s3_word) : acc_in;
     assign acc_cut  = cut_acc(acc_next, s3_op, s3_sew);
     always_ff @(posedge i_clk) begin
       if (i_rst) o_valid <= 1'b0;
@@ -456,28 +472,14 @@ module vec_red_unit #(
     assign se_e13_10 = se_sgn ? 10'($signed(se_e13)) : 10'(se_e13);
     assign se_e14_10 = se_sgn ? 10'($signed(se_e14)) : 10'(se_e14);
     assign se_e15_10 = se_sgn ? 10'($signed(se_e15)) : 10'(se_e15);
-    assign s1_l0_d = !se_act[0] ? se_e1 : (!se_act[1] ? se_e0 : combine64(se_op, se_e0, se_e1));
-    assign s1_l1_d = !se_act[2] ? se_e3_33 : (!se_act[3] ? se_e2_33 : combine33(
-        se_op, se_e2_33, se_e3_33
-    ));
-    assign s1_l2_d = !se_act[4] ? se_e5_17 : (!se_act[5] ? se_e4_17 : combine17(
-        se_op, se_e4_17, se_e5_17
-    ));
-    assign s1_l3_d = !se_act[6] ? se_e7_17 : (!se_act[7] ? se_e6_17 : combine17(
-        se_op, se_e6_17, se_e7_17
-    ));
-    assign s1_l4_d = !se_act[8] ? se_e9_10 : (!se_act[9] ? se_e8_10 : combine10(
-        se_op, se_e8_10, se_e9_10
-    ));
-    assign s1_l5_d = !se_act[10] ? se_e11_10 : (!se_act[11] ? se_e10_10 : combine10(
-        se_op, se_e10_10, se_e11_10
-    ));
-    assign s1_l6_d = !se_act[12] ? se_e13_10 : (!se_act[13] ? se_e12_10 : combine10(
-        se_op, se_e12_10, se_e13_10
-    ));
-    assign s1_l7_d = !se_act[14] ? se_e15_10 : (!se_act[15] ? se_e14_10 : combine10(
-        se_op, se_e14_10, se_e15_10
-    ));
+    assign s1_l0_d = combine64(se_op, se_act[0], se_act[1], se_e0, se_e1);
+    assign s1_l1_d = combine33(se_op, se_act[2], se_act[3], se_e2_33, se_e3_33);
+    assign s1_l2_d = combine17(se_op, se_act[4], se_act[5], se_e4_17, se_e5_17);
+    assign s1_l3_d = combine17(se_op, se_act[6], se_act[7], se_e6_17, se_e7_17);
+    assign s1_l4_d = combine10(se_op, se_act[8], se_act[9], se_e8_10, se_e9_10);
+    assign s1_l5_d = combine10(se_op, se_act[10], se_act[11], se_e10_10, se_e11_10);
+    assign s1_l6_d = combine10(se_op, se_act[12], se_act[13], se_e12_10, se_e13_10);
+    assign s1_l7_d = combine10(se_op, se_act[14], se_act[15], se_e14_10, se_e15_10);
 
     logic s1_valid, s1_first;
     vec_pkg::red_op_e s1_op;
@@ -510,7 +512,7 @@ module vec_red_unit #(
     logic [63:0] s1_l1_64, s2_l0_d;
     logic [17:0] s1_l2_18, s1_l3_18, s2_l1_d;
     logic [10:0] s1_l4_11, s1_l5_11, s1_l6_11, s1_l7_11, s2_l2_d, s2_l3_d;
-    assign s1_sgn = is_signed(s1_op);
+    assign s1_sgn   = is_signed(s1_op);
     assign s1_l1_64 = s1_sgn ? 64'($signed(s1_l1)) : 64'(s1_l1);
     assign s1_l2_18 = s1_sgn ? 18'($signed(s1_l2)) : 18'(s1_l2);
     assign s1_l3_18 = s1_sgn ? 18'($signed(s1_l3)) : 18'(s1_l3);
@@ -518,18 +520,10 @@ module vec_red_unit #(
     assign s1_l5_11 = s1_sgn ? 11'($signed(s1_l5)) : 11'(s1_l5);
     assign s1_l6_11 = s1_sgn ? 11'($signed(s1_l6)) : 11'(s1_l6);
     assign s1_l7_11 = s1_sgn ? 11'($signed(s1_l7)) : 11'(s1_l7);
-    assign s2_l0_d = !s1_act[0] ? s1_l1_64 : (!s1_act[1] ? s1_l0 : combine64(
-        s1_op, s1_l0, s1_l1_64
-    ));
-    assign s2_l1_d = !s1_act[2] ? s1_l3_18 : (!s1_act[3] ? s1_l2_18 : combine18(
-        s1_op, s1_l2_18, s1_l3_18
-    ));
-    assign s2_l2_d = !s1_act[4] ? s1_l5_11 : (!s1_act[5] ? s1_l4_11 : combine11(
-        s1_op, s1_l4_11, s1_l5_11
-    ));
-    assign s2_l3_d = !s1_act[6] ? s1_l7_11 : (!s1_act[7] ? s1_l6_11 : combine11(
-        s1_op, s1_l6_11, s1_l7_11
-    ));
+    assign s2_l0_d  = combine64(s1_op, s1_act[0], s1_act[1], s1_l0, s1_l1_64);
+    assign s2_l1_d  = combine18(s1_op, s1_act[2], s1_act[3], s1_l2_18, s1_l3_18);
+    assign s2_l2_d  = combine11(s1_op, s1_act[4], s1_act[5], s1_l4_11, s1_l5_11);
+    assign s2_l3_d  = combine11(s1_op, s1_act[6], s1_act[7], s1_l6_11, s1_l7_11);
 
     logic s2_valid, s2_first;
     vec_pkg::red_op_e s2_op;
@@ -556,16 +550,12 @@ module vec_red_unit #(
     logic s2_sgn;
     logic [63:0] s2_l1_64, s3_l0_d;
     logic [11:0] s2_l2_12, s2_l3_12, s3_l1_d;
-    assign s2_sgn = is_signed(s2_op);
+    assign s2_sgn   = is_signed(s2_op);
     assign s2_l1_64 = s2_sgn ? 64'($signed(s2_l1)) : 64'(s2_l1);
     assign s2_l2_12 = s2_sgn ? 12'($signed(s2_l2)) : 12'(s2_l2);
     assign s2_l3_12 = s2_sgn ? 12'($signed(s2_l3)) : 12'(s2_l3);
-    assign s3_l0_d = !s2_act[0] ? s2_l1_64 : (!s2_act[1] ? s2_l0 : combine64(
-        s2_op, s2_l0, s2_l1_64
-    ));
-    assign s3_l1_d = !s2_act[2] ? s2_l3_12 : (!s2_act[3] ? s2_l2_12 : combine12(
-        s2_op, s2_l2_12, s2_l3_12
-    ));
+    assign s3_l0_d  = combine64(s2_op, s2_act[0], s2_act[1], s2_l0, s2_l1_64);
+    assign s3_l1_d  = combine12(s2_op, s2_act[2], s2_act[3], s2_l2_12, s2_l3_12);
 
     logic s3_valid, s3_first;
     vec_pkg::red_op_e s3_op;
@@ -591,9 +581,7 @@ module vec_red_unit #(
     logic [63:0] s3_l1_64, s4_word_d;
     assign s3_sgn = is_signed(s3_op);
     assign s3_l1_64 = s3_sgn ? 64'($signed(s3_l1)) : 64'(s3_l1);
-    assign s4_word_d = !s3_act[0] ? s3_l1_64 : (!s3_act[1] ? s3_l0 : combine64(
-        s3_op, s3_l0, s3_l1_64
-    ));
+    assign s4_word_d = combine64(s3_op, s3_act[0], s3_act[1], s3_l0, s3_l1_64);
 
     logic s4_valid, s4_first, s4_act;
     vec_pkg::red_op_e s4_op;
@@ -655,7 +643,7 @@ module vec_red_unit #(
 
     logic [63:0] acc_q, acc_in, acc_next, acc_cut;
     assign acc_in   = fin_first ? fin_init : acc_q;
-    assign acc_next = fin_act ? combine64(fin_op, acc_in, fin_word) : acc_in;
+    assign acc_next = fin_act ? reduce_acc(fin_op, acc_in, fin_word) : acc_in;
     assign acc_cut  = cut_acc(acc_next, fin_op, fin_sew);
     always_ff @(posedge i_clk) begin
       if (i_rst) o_valid <= 1'b0;
@@ -697,7 +685,7 @@ module vec_red_unit #(
         b0 = sgn ? 10'($signed(i_word[16*k+:8])) : 10'(i_word[16*k+:8]);
         b1 = sgn ? 10'($signed(i_word[16*k+8+:8])) : 10'(i_word[16*k+8+:8]);
         se8_act[k] = i_act[2*k] || i_act[2*k+1];
-        se8_val[k] = !i_act[2*k] ? b1 : (!i_act[2*k+1] ? b0 : combine10(i_op, b0, b1));
+        se8_val[k] = combine10(i_op, i_act[2*k], i_act[2*k+1], b0, b1);
       end
 
       unique case (i_sew)
@@ -830,26 +818,14 @@ module vec_red_unit #(
     assign se_e13_17 = se_sgn ? 17'($signed(se_e13)) : 17'(se_e13);
     assign se_e14_17 = se_sgn ? 17'($signed(se_e14)) : 17'(se_e14);
     assign se_e15_17 = se_sgn ? 17'($signed(se_e15)) : 17'(se_e15);
-    assign s1_l0_d = !se_act[0] ? se_e1 : (!se_act[1] ? se_e0 : combine64(se_op, se_e0, se_e1));
-    assign s1_l1_d = !se_act[2] ? se_e3 : (!se_act[3] ? se_e2 : combine64(se_op, se_e2, se_e3));
-    assign s1_l2_d = !se_act[4] ? se_e5_33 : (!se_act[5] ? se_e4_33 : combine33(
-        se_op, se_e4_33, se_e5_33
-    ));
-    assign s1_l3_d = !se_act[6] ? se_e7_33 : (!se_act[7] ? se_e6_33 : combine33(
-        se_op, se_e6_33, se_e7_33
-    ));
-    assign s1_l4_d = !se_act[8] ? se_e9_17 : (!se_act[9] ? se_e8_17 : combine17(
-        se_op, se_e8_17, se_e9_17
-    ));
-    assign s1_l5_d = !se_act[10] ? se_e11_17 : (!se_act[11] ? se_e10_17 : combine17(
-        se_op, se_e10_17, se_e11_17
-    ));
-    assign s1_l6_d = !se_act[12] ? se_e13_17 : (!se_act[13] ? se_e12_17 : combine17(
-        se_op, se_e12_17, se_e13_17
-    ));
-    assign s1_l7_d = !se_act[14] ? se_e15_17 : (!se_act[15] ? se_e14_17 : combine17(
-        se_op, se_e14_17, se_e15_17
-    ));
+    assign s1_l0_d = combine64(se_op, se_act[0], se_act[1], se_e0, se_e1);
+    assign s1_l1_d = combine64(se_op, se_act[2], se_act[3], se_e2, se_e3);
+    assign s1_l2_d = combine33(se_op, se_act[4], se_act[5], se_e4_33, se_e5_33);
+    assign s1_l3_d = combine33(se_op, se_act[6], se_act[7], se_e6_33, se_e7_33);
+    assign s1_l4_d = combine17(se_op, se_act[8], se_act[9], se_e8_17, se_e9_17);
+    assign s1_l5_d = combine17(se_op, se_act[10], se_act[11], se_e10_17, se_e11_17);
+    assign s1_l6_d = combine17(se_op, se_act[12], se_act[13], se_e12_17, se_e13_17);
+    assign s1_l7_d = combine17(se_op, se_act[14], se_act[15], se_e14_17, se_e15_17);
 
     logic s1_valid, s1_first;
     vec_pkg::red_op_e s1_op;
@@ -881,23 +857,17 @@ module vec_red_unit #(
     logic [63:0] s2_l0_d;
     logic [33:0] s1_l2_34, s1_l3_34, s2_l1_d;
     logic [17:0] s1_l4_18, s1_l5_18, s1_l6_18, s1_l7_18, s2_l2_d, s2_l3_d;
-    assign s1_sgn = is_signed(s1_op);
+    assign s1_sgn   = is_signed(s1_op);
     assign s1_l2_34 = s1_sgn ? 34'($signed(s1_l2)) : 34'(s1_l2);
     assign s1_l3_34 = s1_sgn ? 34'($signed(s1_l3)) : 34'(s1_l3);
     assign s1_l4_18 = s1_sgn ? 18'($signed(s1_l4)) : 18'(s1_l4);
     assign s1_l5_18 = s1_sgn ? 18'($signed(s1_l5)) : 18'(s1_l5);
     assign s1_l6_18 = s1_sgn ? 18'($signed(s1_l6)) : 18'(s1_l6);
     assign s1_l7_18 = s1_sgn ? 18'($signed(s1_l7)) : 18'(s1_l7);
-    assign s2_l0_d = !s1_act[0] ? s1_l1 : (!s1_act[1] ? s1_l0 : combine64(s1_op, s1_l0, s1_l1));
-    assign s2_l1_d = !s1_act[2] ? s1_l3_34 : (!s1_act[3] ? s1_l2_34 : combine34(
-        s1_op, s1_l2_34, s1_l3_34
-    ));
-    assign s2_l2_d = !s1_act[4] ? s1_l5_18 : (!s1_act[5] ? s1_l4_18 : combine18(
-        s1_op, s1_l4_18, s1_l5_18
-    ));
-    assign s2_l3_d = !s1_act[6] ? s1_l7_18 : (!s1_act[7] ? s1_l6_18 : combine18(
-        s1_op, s1_l6_18, s1_l7_18
-    ));
+    assign s2_l0_d  = combine64(s1_op, s1_act[0], s1_act[1], s1_l0, s1_l1);
+    assign s2_l1_d  = combine34(s1_op, s1_act[2], s1_act[3], s1_l2_34, s1_l3_34);
+    assign s2_l2_d  = combine18(s1_op, s1_act[4], s1_act[5], s1_l4_18, s1_l5_18);
+    assign s2_l3_d  = combine18(s1_op, s1_act[6], s1_act[7], s1_l6_18, s1_l7_18);
 
     logic s2_valid, s2_first;
     vec_pkg::red_op_e s2_op;
@@ -924,16 +894,12 @@ module vec_red_unit #(
     logic s2_sgn;
     logic [63:0] s2_l1_64, s3_l0_d;
     logic [18:0] s2_l2_19, s2_l3_19, s3_l1_d;
-    assign s2_sgn = is_signed(s2_op);
+    assign s2_sgn   = is_signed(s2_op);
     assign s2_l1_64 = s2_sgn ? 64'($signed(s2_l1)) : 64'(s2_l1);
     assign s2_l2_19 = s2_sgn ? 19'($signed(s2_l2)) : 19'(s2_l2);
     assign s2_l3_19 = s2_sgn ? 19'($signed(s2_l3)) : 19'(s2_l3);
-    assign s3_l0_d = !s2_act[0] ? s2_l1_64 : (!s2_act[1] ? s2_l0 : combine64(
-        s2_op, s2_l0, s2_l1_64
-    ));
-    assign s3_l1_d = !s2_act[2] ? s2_l3_19 : (!s2_act[3] ? s2_l2_19 : combine19(
-        s2_op, s2_l2_19, s2_l3_19
-    ));
+    assign s3_l0_d  = combine64(s2_op, s2_act[0], s2_act[1], s2_l0, s2_l1_64);
+    assign s3_l1_d  = combine19(s2_op, s2_act[2], s2_act[3], s2_l2_19, s2_l3_19);
 
     logic s3_valid, s3_first;
     vec_pkg::red_op_e s3_op;
@@ -959,9 +925,7 @@ module vec_red_unit #(
     logic [63:0] s3_l1_64, s4_word_d;
     assign s3_sgn = is_signed(s3_op);
     assign s3_l1_64 = s3_sgn ? 64'($signed(s3_l1)) : 64'(s3_l1);
-    assign s4_word_d = !s3_act[0] ? s3_l1_64 : (!s3_act[1] ? s3_l0 : combine64(
-        s3_op, s3_l0, s3_l1_64
-    ));
+    assign s4_word_d = combine64(s3_op, s3_act[0], s3_act[1], s3_l0, s3_l1_64);
 
     logic s4_valid, s4_first, s4_act;
     vec_pkg::red_op_e s4_op;
@@ -1018,7 +982,7 @@ module vec_red_unit #(
 
     logic [63:0] acc_q, acc_in, acc_next, acc_cut;
     assign acc_in   = fin_first ? fin_init : acc_q;
-    assign acc_next = fin_act ? combine64(fin_op, acc_in, fin_word) : acc_in;
+    assign acc_next = fin_act ? reduce_acc(fin_op, acc_in, fin_word) : acc_in;
     assign acc_cut  = cut_acc(acc_next, fin_op, fin_sew);
     always_ff @(posedge i_clk) begin
       if (i_rst) o_valid <= 1'b0;
