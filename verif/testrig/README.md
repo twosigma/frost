@@ -123,6 +123,12 @@ Sail. The wrapper must forward `--print-isa-string` and `--rvfi-dii`.
 The runner verifies that the listener belongs to the launched process
 or one of its children and leaves the connection available to `QCVEngine`.
 
+The TestRIG platform passes tag bits between its AXI bridge and the behavioral
+DDR model on the sideband wires. Its entire DDR aperture is addressable.
+In particular, the vector fault-only-first tests cross the 1 GiB aperture's
+upper boundary at `0xc0000000`. A platform that stores tags in the upper
+1/128 of DDR has a different boundary.
+
 The runner reuses a matching `rvfi_dii` build when available. Changes to
 DDR capacity, VLEN or WFI timeout can select a different model or trigger a
 clean rebuild. After model preparation the runner writes `sw.mem` and

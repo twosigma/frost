@@ -250,6 +250,10 @@ def test_sail_ddr_capacity_matches_frost(
     regions = config["memory"]["regions"]
     ddr = [region for region in regions if region["base"]["value"] == "0x80000000"]
     assert len(ddr) == 1
+    # The RVFI bridge uses AXI sideband tags, so the top 1/128 is data too.
+    for vlen in (None, 128, 256, 512):
+        dut = test_testrig.simulator_config(capacity_log2_bytes, vlen)
+        assert "+define+FROST_RVY_EXTERNAL_TAGS=1" in dut.verilator_extra_args
     assert int(ddr[0]["size"]["value"], 16) == 1 << capacity_log2_bytes
     assert len(regions) == len(test_testrig.atomics.load_regions())
     assert config["extensions"]["Zihpm"]["supported"]
