@@ -17,8 +17,9 @@
 """Run board applications and Linux boots, then check DDR ECC state.
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
-CoreMark runs both data sets for each compiler setting and environment.
-The Debian variants follow the checks in the same console session.
+CoreMark runs both data sets for each compiler setting and environment. Record
+sessions take three measurements per data set and retain every run. The
+Debian variants follow the checks in the same console session.
 Interactive diagnostics and apps needing a 10G link partner are excluded.
 The ``debug_port`` stage checks DMI hard reset, halt, dpc and resume through
 OpenOCD (requiring a DTM that clears DMI capture on ``dmihardreset``),
@@ -60,6 +61,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -4249,35 +4251,44 @@ def run_coremark_variant(
     baseline: cm.Record,
     tolerance: float | None,
     keep_going: bool,
+    *,
+    match_baseline_program: bool = False,
 ) -> dict[str, Any]:
-    """Judge each data set separately, retaining failed comparisons in the log."""
+    """Judge one pair in ordinary regression, or three pairs for a record."""
     start = time.monotonic()
     status = "PASS"
     notes = []
     timed_out = False
     env_error: str | None = None
+    linux_variant = variant.startswith("linux-")
+    repeats = None
+    if record.repetitions is not None:
+        repeats = record.repetitions[variant] = cm.Repetitions()
+    count = cm.RECORD_RUNS if repeats is not None else 1
     if tolerance is None:
         tolerance = (
             DEFAULT_SCORE_TOLERANCE_PCT
-            if variant.startswith("linux-")
+            if linux_variant
             else BARE_COREMARK_TOLERANCE_PCT
         )
-    for dataset in CRCS:
+    for run, dataset in product(range(1, count + 1), CRCS):
         print(f"\nCoreMark {variant} {dataset}", flush=True)
-        ran_report = False
+        if repeats is not None:
+            if dataset == "performance":
+                repeats.runs.append({})
+            print(f"CoreMark run {run}/{count}", flush=True)
+        ran_report = not linux_variant or isinstance(linux, LinuxCoreMark)
         try:
-            if variant.startswith("linux-"):
+            if linux_variant:
                 if not isinstance(linux, LinuxCoreMark):
                     raise LinuxEnvironmentError(linux or "Linux checks did not pass")
                 iterations = coremark_iterations(
                     record.board, round(record.cpu_mhz * 1e6)
                 )
-                ran_report = True
                 report = _linux_coremark_report(fd, linux, dataset, timeout, iterations)
                 hashes = {"elf": linux.sha256}
                 options = linux.port_flags
             else:
-                ran_report = True
                 report = _bare_coremark_report(
                     repo,
                     fd,
@@ -4292,6 +4303,23 @@ def run_coremark_variant(
                 hashes, options = cm.bare_build(
                     repo / "sw/apps/coremark", variant, report
                 )
+            if repeats is not None:
+                measured = record.measure(variant, report, hashes, options)
+                repeats.runs[-1][dataset] = measured
+                if run == 1 and match_baseline_program:
+                    reference = next(
+                        m
+                        for m in baseline.measurements
+                        if (m.variant, m.dataset) == (variant, dataset)
+                    )
+                    if (measured.sha256, measured.iterations) != (
+                        reference.sha256,
+                        reference.iterations,
+                    ):
+                        raise ValueError(
+                            "program or iterations differ from the repeat baseline"
+                        )
+                continue
             measured = record.add(variant, report, hashes, options)
             ok, note = record.compare(measured, baseline, tolerance)
             if not ok:
@@ -4328,6 +4356,30 @@ def run_coremark_variant(
             not keep_going or status == ENV_FAIL_STATUS or env_error is not None
         ):
             break
+    if repeats is not None:
+        if status == "PASS":
+            try:
+                middle, selected = repeats.select(variant)
+            except ValueError as error:
+                status = "FAIL"
+                notes.append(str(error))
+            else:
+                print(
+                    f"CoreMark median performance is run {middle}/{count}", flush=True
+                )
+                record.measurements.extend(selected.values())
+                for dataset, measured in selected.items():
+                    ok, note = record.compare(measured, baseline, tolerance)
+                    if not ok:
+                        status = "FAIL"
+                        note = "regression: " + note
+                    notes.append(f"{dataset} {note}")
+        for dataset, spread in repeats.unstable(variant).items():
+            status = "FAIL"
+            notes.append(
+                f"{dataset} unstable: {spread:.4g}% spread "
+                f"(limit {cm.spread_limit_pct(variant):g}%)"
+            )
     result: dict[str, Any] = {
         "stage": f"coremark-{variant}",
         "status": status,
@@ -4654,12 +4706,19 @@ def _main() -> int:
     parser.add_argument(
         "--coremark-json",
         type=Path,
-        help="Destination for a complete record (default: sw/apps/coremark/coremark-results-BOARD.json)",
+        help=(
+            "Write a record to this path. A full CoreMark selection takes three "
+            "runs per data set when this option is supplied."
+        ),
     )
     parser.add_argument(
         "--coremark-baseline",
         type=Path,
-        help="Complete measured CoreMark reference for this board and CPU clock",
+        help=(
+            "Complete measured CoreMark reference for this configuration. "
+            "A full selection takes three runs per data set and requires "
+            "matching programs when confirming the same revision at matching clocks."
+        ),
     )
     parser.add_argument(
         "--keep-going",
@@ -4787,6 +4846,9 @@ def _main() -> int:
 
     if args.coremark_variant:
         args.stages.append("coremark")
+    record_requested = (
+        args.coremark_json is not None or args.coremark_baseline is not None
+    )
     if args.coremark_json is None:
         args.coremark_json = args.repo / cm.BASELINE.with_name(
             f"coremark-results-{board}.json"
@@ -4940,6 +5002,8 @@ def _main() -> int:
             parser.error("--vec-advertise requires a nonzero --vlen")
 
     record = baseline = None
+    match_baseline_program = False
+    repeat_coremark = record_requested and len(variants) == len(cm.VARIANTS)
     if variants:
         if _loader_extra_has_option(
             args.loader_extra, ("--ddr", "--debug", "--skip-build", "--build-only")
@@ -4997,7 +5061,20 @@ def _main() -> int:
                 check=True,
                 timeout=10,
             ).stdout.strip()
-            record = cm.Record(commit, board, vector, hz / 1e6, ddr_mhz)
+            record = cm.Record(
+                commit,
+                board,
+                vector,
+                hz / 1e6,
+                ddr_mhz,
+                repetitions={} if repeat_coremark else None,
+            )
+            match_baseline_program = (
+                repeat_coremark
+                and args.coremark_baseline is not None
+                and baseline.commit == record.commit
+                and record.same_clocks(baseline.cpu_mhz, baseline.ddr_mhz)
+            )
         except (
             OSError,
             KeyError,
@@ -5083,7 +5160,11 @@ def _main() -> int:
             ) as error:
                 assert baseline is not None
                 # Only another GCC version excuses a failed build.
-                if not args.stages and not _is_reference_gcc(args.repo, baseline):
+                if (
+                    not repeat_coremark
+                    and not args.stages
+                    and not _is_reference_gcc(args.repo, baseline)
+                ):
                     skipped_linux[variant] = (
                         f"{error}. Add --skip-coremark or use Buildroot's GCC 16.2"
                     )
@@ -5144,6 +5225,7 @@ def _main() -> int:
                         baseline,
                         args.score_tolerance,
                         args.keep_going,
+                        match_baseline_program=match_baseline_program,
                     )
                     if variant.startswith("linux-"):
                         if result.get("timed_out"):
@@ -5304,7 +5386,11 @@ def _main() -> int:
     finally:
         if serial_fd is not None:
             os.close(serial_fd)
-        if not stages_finished and record is not None and record.measurements:
+        if (
+            not stages_finished
+            and record is not None
+            and (record.measurements or record.repetitions)
+        ):
             destination = record.write(args.coremark_json, success=False)
             print(f"CoreMark record: {destination}", flush=True)
 
