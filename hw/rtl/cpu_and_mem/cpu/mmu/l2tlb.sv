@@ -512,8 +512,12 @@ module l2tlb #(
 
   assign o_req_ready = (state_q == S_IDLE) && !i_discard && !i_flush.en && !flush_busy;
 
-  assign o_ptw_req_valid = (state_q == S_FWD) ||
-                           (((state_q == S_CMP) || spec_hit_req) && !any_hit_all);
+  // The MMU's request and the VPN match settle last. Resolve the state and
+  // the arrays first, so both enter the walker's request in its last gate.
+  (* keep = "true" *) logic walk_req_settled, walk_spec_miss;
+  assign walk_req_settled = (state_q == S_FWD) || ((state_q == S_CMP) && !any_hit_all);
+  assign walk_spec_miss = o_req_ready && !any_hit_all;
+  assign o_ptw_req_valid = walk_req_settled || (walk_spec_miss && i_req_valid && spec_match);
   assign o_ptw_req_vpn = vpn_q;
 
   // The walker's response passes straight through; a hit answers from its register.
