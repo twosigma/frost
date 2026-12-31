@@ -1734,9 +1734,9 @@ module coherence_l1d #(
   localparam int unsigned MaxBorrowedStores =
       Borrowable < STORE_BORROW_LIMIT ? Borrowable : STORE_BORROW_LIMIT;
   logic [EpSlots-1:0] store_grant_head_next;
-  logic [EpSlots-1:0] ep_borrowed_next;
-  logic [3:0] borrowed_count_next;
-  logic borrowed_full_next;
+  logic [3:0] borrowed_kept;
+  (* keep = "true" *) logic [1:0] borrowed_if_kept, borrowed_if_lent;
+  logic borrowed_lend, borrowed_any_next, borrowed_full_next;
   logic borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
@@ -2405,21 +2405,21 @@ module coherence_l1d #(
   // it sets in the second cycle of a load miss's wait for an endpoint, so
   // look-ahead can still start in the first, and it clears a cycle after the
   // wait ends. Otherwise a loop that loads each sector before it stores to it
-  // keeps its load misses ahead of its own store stream, as with a single lent
-  // endpoint. Store streams without load misses lend up to
-  // MaxBorrowedStores endpoints.
+  // keeps its load misses ahead of its own store stream. Store streams without
+  // load misses lend up to MaxBorrowedStores endpoints. A cycle lends at most one
+  // idle endpoint, so the request selects between two prepared results.
   always_comb begin
-    ep_borrowed_next = '0;
-    borrowed_count_next = '0;
-    if (Multi) begin
-      for (int ep = 1; ep < MISSES; ep++) begin
-        ep_borrowed_next[ep] = (live[ep] && ld_store_q[ep] && !ep_release[ep]) ||
-            (ep_accept[ep] && (operation_q == LookaheadOp || operation_q == StoreOp));
-        borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
-      end
+    borrowed_kept = '0;
+    borrowed_lend = 1'b0;
+    for (int ep = 1; ep < MISSES; ep++) begin
+      borrowed_kept = borrowed_kept + 4'(live[ep] && ld_store_q[ep] && !ep_release[ep]);
+      borrowed_lend |= acq_ep_q == EpBits'(ep) && !live[ep] &&
+          (operation_q == LookaheadOp || operation_q == StoreOp);
     end
-    borrowed_full_next = (MaxBorrowedStores == 0) ||
-        (borrowed_count_next >= 4'(MaxBorrowedStores));
+    borrowed_if_kept = {borrowed_kept != 0, int'(borrowed_kept) >= int'(MaxBorrowedStores)};
+    borrowed_if_lent = !borrowed_lend ? borrowed_if_kept :
+        {1'b1, int'(borrowed_kept) + 1 >= int'(MaxBorrowedStores)};
+    {borrowed_any_next, borrowed_full_next} = load_request ? borrowed_if_lent : borrowed_if_kept;
     rd_miss_waiting_next = 1'b0;
     if (MaxBorrowedStores >= 2) begin
       for (int slot = 0; slot < 8; slot++)
@@ -2436,8 +2436,8 @@ module coherence_l1d #(
       rd_miss_waiting_q <= 1'b0;
     end else begin
       borrowed_full_q <= borrowed_full_next;
-      borrowed_any_q <= MaxBorrowedStores >= 2 && |ep_borrowed_next[EpSlots-1:1];
-      borrowed_load_wait_q <= rd_miss_waiting_next && |ep_borrowed_next[EpSlots-1:1];
+      borrowed_any_q <= MaxBorrowedStores >= 2 && borrowed_any_next;
+      borrowed_load_wait_q <= rd_miss_waiting_next && borrowed_any_next;
       rd_miss_waiting_q <= rd_miss_waiting_next;
     end
   end
