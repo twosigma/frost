@@ -76,8 +76,11 @@ module rat_checkpoint_restore_formal #(
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
   localparam int unsigned SeqWidth = TagWidth + 1;
-  localparam int unsigned RatEntryWidth = TagWidth + 2;
+  localparam int unsigned RatEntryWidth = TagWidth + 1;
   localparam int unsigned IntRatSnapshotWidth = NumIntRegs * RatEntryWidth;
+  localparam int unsigned EpochLsb = 2 * IntRatSnapshotWidth;
+  localparam int unsigned OverlayLsb = EpochLsb + RobDepth;
+  localparam int unsigned OverlayWidth = TagWidth + RegAddrWidth + 2;
   localparam int unsigned MetaRasLsb = TagWidth + 1;
   localparam int unsigned MetaRasWidth = XLEN + (RasPtrBits + 1) + RasPtrBits;
 
@@ -1030,10 +1033,24 @@ module rat_checkpoint_restore_formal #(
           dut.u_ckpt_rat_snapshot.ram[c][IntRatSnapshotWidth-1:0];
       wire [IntRatSnapshotWidth-1:0] ram_fp_half =
           dut.u_ckpt_rat_snapshot.ram[c][2*IntRatSnapshotWidth-1:IntRatSnapshotWidth];
-      wire [RatEntryWidth-1:0] snap_int = CHECK_INT ? slice_rat_entry(
-          ram_int_half, watch_int_reg
-      ) : '0;
-      wire [RatEntryWidth-1:0] snap_fp = CHECK_FP ? slice_rat_entry(ram_fp_half, watch_fp_reg) : '0;
+      // Reconstruct the watched {valid, generation, tag} entries directly
+      // from this row, independently of the restore logic and live mask.
+      wire [RobDepth-1:0] epochs = dut.u_ckpt_rat_snapshot.ram[c][EpochLsb+:RobDepth];
+      wire [OverlayWidth-1:0] overlay = dut.u_ckpt_rat_snapshot.ram[c][OverlayLsb+:OverlayWidth];
+      wire [TagWidth-1:0] alloc_tag = overlay[TagWidth-1:0];
+      wire [RegAddrWidth-1:0] alloc_reg = overlay[TagWidth+:RegAddrWidth];
+      wire alloc_int = overlay[OverlayWidth-1];
+      wire alloc_fp = overlay[OverlayWidth-2];
+      wire [RatEntryWidth-1:0] int_entry = slice_rat_entry(ram_int_half, watch_int_reg);
+      wire [RatEntryWidth-1:0] fp_entry = slice_rat_entry(ram_fp_half, watch_fp_reg);
+      wire [TagWidth-1:0] int_tag = int_entry[TagWidth-1:0];
+      wire [TagWidth-1:0] fp_saved_tag = fp_entry[TagWidth-1:0];
+      wire [TagWidth+1:0] snap_int = !CHECK_INT ? '0 :
+          (alloc_int && alloc_reg == watch_int_reg) ? {1'b1, !epochs[alloc_tag], alloc_tag} :
+          {int_entry[TagWidth], epochs[int_tag], int_tag};
+      wire [TagWidth+1:0] snap_fp = !CHECK_FP ? '0 :
+          (alloc_fp && alloc_reg == watch_fp_reg) ? {1'b1, !epochs[alloc_tag], alloc_tag} :
+          {fp_entry[TagWidth], epochs[fp_saved_tag], fp_saved_tag};
       wire [TagWidth-1:0] snap_int_tag = snap_int[TagWidth-1:0];
       wire [TagWidth-1:0] snap_fp_tag = snap_fp[TagWidth-1:0];
       wire [TagWidth-1:0] snap_int_dist = snap_int_tag - head_idx;
@@ -1064,7 +1081,7 @@ module rat_checkpoint_restore_formal #(
                          rob_writes_watch_int[br_tag])) &&
           (own_int_dest == (env_ckpt_branch_has_dest[c] && !env_ckpt_branch_fp_dest[c])) &&
           (!own_int_dest || (own_reg != '0));
-      wire ok_ckpt_x0 = !dut.u_ckpt_rat_snapshot.ram[c][TagWidth+1];
+      wire ok_ckpt_x0 = !ram_int_half[TagWidth] && !(alloc_int && alloc_reg == '0);
       wire ok_ckpt_int_live = (SeqWidth'(p_seq - rob_head_seq) < br_dist) &&
           (snap_int == {1'b1, rob_entry_epoch[p_tag], p_tag}) && rob_writes_watch_int[p_tag];
       wire ok_ckpt_int_dead = !snap_int[TagWidth+1] || !(snap_int_dist < br_dist) ||

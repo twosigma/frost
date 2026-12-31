@@ -197,18 +197,15 @@ module register_alias_table (
   localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;  // 4
 
-  // Checkpoint snapshot entry width: valid (1) + alloc generation (1) + tag.
-  // The active RATs store only {valid, tag}; the generation bit is captured
-  // only in checkpoints so restore can reject recycled ROB tags.
-  localparam int unsigned RatEntryWidth = 2 + ReorderBufferTagWidth;  // 7
-
-  // Checkpoint RAM data widths
-  // INT RAT snapshot: 32 entries x 7 bits = 224 bits
+  // Checkpoint both maps as {valid, tag}. The ROB generation vector
+  // belongs to the whole snapshot. A separate slot-1 rename records
+  // the only producer allocated at the save edge.
+  localparam int unsigned RatEntryWidth = 1 + ReorderBufferTagWidth;
   localparam int unsigned IntRatSnapshotWidth = NumIntRegs * RatEntryWidth;
-  // FP RAT snapshot: 32 entries x 7 bits = 224 bits
   localparam int unsigned FpRatSnapshotWidth = NumFpRegs * RatEntryWidth;
-  // Combined RAT snapshot for single wide RAM
-  localparam int unsigned RatSnapshotWidth = IntRatSnapshotWidth + FpRatSnapshotWidth;
+  localparam int unsigned EpochLsb = IntRatSnapshotWidth + FpRatSnapshotWidth;
+  localparam int unsigned OverlayLsb = EpochLsb + riscv_pkg::ReorderBufferDepth;
+  localparam int unsigned RatSnapshotWidth = OverlayLsb + 2 + RegAddrWidth + ReorderBufferTagWidth;
   // Metadata: branch_tag(5) + branch_epoch(1) + ras_tos(4) + ras_valid_count(5)
   // + ras_top(64) + own_dest_valid(1) + own_dest_reg(5) = 85
   localparam int unsigned CheckpointMetaRasEnd =
@@ -262,7 +259,7 @@ module register_alias_table (
   logic [   NumCheckpoints-1:0] checkpoint_valid;
 
   // Checkpoint RAT snapshots in distributed RAM: one combined INT + FP image,
-  // 448 bits wide, one entry per checkpoint ID.
+  // the ROB generations and the slot-1 rename, one row per checkpoint ID.
   logic                         ckpt_rat_wr_en;
   logic [CheckpointIdWidth-1:0] ckpt_rat_wr_addr;
   logic [ RatSnapshotWidth-1:0] ckpt_rat_wr_data;
@@ -310,7 +307,7 @@ module register_alias_table (
   assign ckpt_meta_wr_en = ckpt_rat_wr_en;
   assign ckpt_meta_wr_addr = i_checkpoint_id;
 
-  // Snapshot entries are {valid, alloc_epoch, tag}, INT below FP.
+  // Snapshot entries are {valid, tag}, INT below FP.
   //
   // A slot-1 conditional saves the live map before both writes. Its younger
   // partner can rename the same register as an older, unretired producer.
@@ -321,38 +318,21 @@ module register_alias_table (
   // i_checkpoint_save_for_slot2 and i_alloc_valid whenever RAM is written.
   logic                             slot2_overlay_int;
   logic                             slot2_overlay_fp;
-  logic [ReorderBufferTagWidth-1:0] slot2_overlay_tag;
-  logic                             slot2_overlay_epoch_next;
   assign slot2_overlay_int = i_checkpoint_slot2_candidate && i_alloc_has_dest &&
                              !i_alloc_dest_rf && (i_alloc_dest_reg != '0);
   assign slot2_overlay_fp = i_checkpoint_slot2_candidate && i_alloc_has_dest && i_alloc_dest_rf;
-  assign slot2_overlay_tag = i_alloc_rob_tag;
-  // cpu_ooo toggles the epoch when slot 1 allocates at this edge.
-  assign slot2_overlay_epoch_next = ~i_rob_entry_epoch[i_alloc_rob_tag];
-
   always_comb begin
     for (int i = 0; i < NumIntRegs; i++) begin
-      if (slot2_overlay_int && (i_alloc_dest_reg == RegAddrWidth'(i))) begin
-        ckpt_rat_wr_data[i*RatEntryWidth+:RatEntryWidth] = {
-          1'b1, slot2_overlay_epoch_next, slot2_overlay_tag
-        };
-      end else begin
-        ckpt_rat_wr_data[i*RatEntryWidth+:RatEntryWidth] = {
-          int_rat_valid[i], i_rob_entry_epoch[int_rat_tag[i]], int_rat_tag[i]
-        };
-      end
+      ckpt_rat_wr_data[i*RatEntryWidth+:RatEntryWidth] = {int_rat_valid[i], int_rat_tag[i]};
     end
     for (int i = 0; i < NumFpRegs; i++) begin
-      if (slot2_overlay_fp && (i_alloc_dest_reg == RegAddrWidth'(i))) begin
-        ckpt_rat_wr_data[IntRatSnapshotWidth+i*RatEntryWidth+:RatEntryWidth] = {
-          1'b1, slot2_overlay_epoch_next, slot2_overlay_tag
-        };
-      end else begin
-        ckpt_rat_wr_data[IntRatSnapshotWidth+i*RatEntryWidth+:RatEntryWidth] = {
-          fp_rat_valid[i], i_rob_entry_epoch[fp_rat_tag[i]], fp_rat_tag[i]
-        };
-      end
+      ckpt_rat_wr_data[IntRatSnapshotWidth+i*RatEntryWidth+:RatEntryWidth] =
+          {fp_rat_valid[i], fp_rat_tag[i]};
     end
+    ckpt_rat_wr_data[EpochLsb+:riscv_pkg::ReorderBufferDepth] = i_rob_entry_epoch;
+    ckpt_rat_wr_data[RatSnapshotWidth-1:OverlayLsb] = {
+      slot2_overlay_int, slot2_overlay_fp, i_alloc_dest_reg, i_alloc_rob_tag
+    };
   end
 
   // The branch allocates with the checkpoint; save its post-allocation epoch.
@@ -381,29 +361,13 @@ module register_alias_table (
   assign ckpt_rat_rd_addr = i_checkpoint_restore_id;
   assign ckpt_meta_rd_addr = i_checkpoint_restore_id;
 
-  // Unpack restored RAT state
-  logic [           NumIntRegs-1:0] restored_int_valid;
-  logic [           NumIntRegs-1:0] restored_int_epoch;
-  logic [ReorderBufferTagWidth-1:0] restored_int_tag   [NumIntRegs];
-  logic [            NumFpRegs-1:0] restored_fp_valid;
-  logic [            NumFpRegs-1:0] restored_fp_epoch;
-  logic [ReorderBufferTagWidth-1:0] restored_fp_tag    [ NumFpRegs];
-
-  always_comb begin
-    for (int i = 0; i < NumIntRegs; i++) begin
-      restored_int_valid[i] = ckpt_rat_rd_data[i*RatEntryWidth+ReorderBufferTagWidth+1];
-      restored_int_epoch[i] = ckpt_rat_rd_data[i*RatEntryWidth+ReorderBufferTagWidth];
-      restored_int_tag[i]   = ckpt_rat_rd_data[i*RatEntryWidth+:ReorderBufferTagWidth];
-    end
-    for (int i = 0; i < NumFpRegs; i++) begin
-      restored_fp_valid[i] =
-          ckpt_rat_rd_data[IntRatSnapshotWidth+i*RatEntryWidth+ReorderBufferTagWidth+1];
-      restored_fp_epoch[i] =
-          ckpt_rat_rd_data[IntRatSnapshotWidth+i*RatEntryWidth+ReorderBufferTagWidth];
-      restored_fp_tag[i] =
-          ckpt_rat_rd_data[IntRatSnapshotWidth+i*RatEntryWidth+:ReorderBufferTagWidth];
-    end
-  end
+  logic [riscv_pkg::ReorderBufferDepth-1:0] saved_epoch;
+  logic overlay_int, overlay_fp;
+  logic [RegAddrWidth-1:0] overlay_reg;
+  logic [ReorderBufferTagWidth-1:0] overlay_tag;
+  assign saved_epoch = ckpt_rat_rd_data[EpochLsb+:riscv_pkg::ReorderBufferDepth];
+  assign {overlay_int, overlay_fp, overlay_reg, overlay_tag} =
+      ckpt_rat_rd_data[RatSnapshotWidth-1:OverlayLsb];
 
   // Unpack restored metadata
   logic [ReorderBufferTagWidth-1:0] restored_branch_tag;
@@ -424,27 +388,25 @@ module register_alias_table (
   assign restored_own_dest_valid = ckpt_meta_rd_data[CheckpointMetaRasEnd];
   assign restored_own_dest_reg   = ckpt_meta_rd_data[CheckpointMetaRasEnd+1+:RegAddrWidth];
 
-  function automatic logic restored_tag_still_live(
-      input logic [ReorderBufferTagWidth-1:0] restored_tag, input logic restored_epoch);
-    logic [ReorderBufferTagWidth:0] tag_age;
-    logic [ReorderBufferTagWidth:0] branch_age;
-    logic                           branch_still_live;
-    begin
-      tag_age = {1'b0, restored_tag} - {1'b0, i_rob_head_tag};
-      branch_age = {1'b0, restored_branch_tag} - {1'b0, i_rob_head_tag};
-      branch_still_live =
-          i_rob_entry_valid[restored_branch_tag] &&
-          (i_rob_entry_epoch[restored_branch_tag] == restored_branch_epoch);
-      // Restore only live producers with matching epochs, strictly older than
-      // a live branch with its saved epoch. Otherwise ROB tag reuse could
-      // revive a stale mapping after the branch retires or the ROB wraps.
-      restored_tag_still_live =
-          branch_still_live &&
-          i_rob_entry_valid[restored_tag] &&
-          (i_rob_entry_epoch[restored_tag] == restored_epoch) &&
-          (tag_age < branch_age);
-    end
+  // Check generation and validity once per ROB tag. Each mapping
+  // selects one bit in parallel with checking its age against the branch.
+  logic [riscv_pkg::ReorderBufferDepth-1:0] same_epoch, restore_live;
+  assign same_epoch = ~(i_rob_entry_epoch ^ saved_epoch);
+  assign restore_live = i_rob_entry_valid & same_epoch;
+
+  // The older tags occupy [head, branch), wrapping at the end of the ROB.
+  function automatic logic before_branch(input logic [ReorderBufferTagWidth-1:0] tag);
+    logic [ReorderBufferTagWidth:0] tag_age, branch_age;
+    tag_age = {1'b0, tag} - {1'b0, i_rob_head_tag};
+    branch_age = {1'b0, restored_branch_tag} - {1'b0, i_rob_head_tag};
+    before_branch = tag_age < branch_age;
   endfunction
+
+  // Slot 1 toggles its ROB generation at the save edge. Use the
+  // post-allocation generation only for the overlaid destination.
+  logic overlay_live;
+  assign overlay_live = i_rob_entry_valid[overlay_tag] && !same_epoch[overlay_tag] &&
+      before_branch(overlay_tag);
 
   // The restoring branch's own destination maps back to the branch while the
   // branch is in flight (early recovery). After it retires (commit-time
@@ -453,11 +415,31 @@ module register_alias_table (
   assign restored_branch_live = i_rob_entry_valid[restored_branch_tag] &&
       (i_rob_entry_epoch[restored_branch_tag] == restored_branch_epoch);
   logic [NumIntRegs-1:0] restored_own_dest_hit;
-  always_comb begin
-    for (int i = 0; i < NumIntRegs; i++) begin
-      restored_own_dest_hit[i] = restored_own_dest_valid &&
-          (restored_own_dest_reg == RegAddrWidth'(i));
-    end
+  logic [NumIntRegs-1:0] restored_int_valid, restored_int_live;
+  logic [NumFpRegs-1:0] restored_fp_valid, restored_fp_live;
+  logic [ReorderBufferTagWidth-1:0] restored_int_tag [NumIntRegs];
+  logic [ReorderBufferTagWidth-1:0] restored_fp_tag  [ NumFpRegs];
+  for (genvar i = 0; i < NumIntRegs; i++) begin : gen_int_restore
+    wire [ReorderBufferTagWidth-1:0] tag =
+        ckpt_rat_rd_data[i*RatEntryWidth+:ReorderBufferTagWidth];
+    wire valid = ckpt_rat_rd_data[i*RatEntryWidth+ReorderBufferTagWidth];
+    wire overlay = overlay_int && overlay_reg == RegAddrWidth'(i);
+    assign restored_own_dest_hit[i] = restored_own_dest_valid &&
+        restored_own_dest_reg == RegAddrWidth'(i);
+    assign restored_int_tag[i] = overlay ? overlay_tag : tag;
+    assign restored_int_valid[i] = overlay || valid;
+    assign restored_int_live[i] = overlay ? overlay_live :
+        restored_int_valid[i] && restore_live[tag] && before_branch(tag);
+  end
+  for (genvar i = 0; i < NumFpRegs; i++) begin : gen_fp_restore
+    localparam int unsigned First = IntRatSnapshotWidth + i * RatEntryWidth;
+    wire [ReorderBufferTagWidth-1:0] tag = ckpt_rat_rd_data[First+:ReorderBufferTagWidth];
+    wire valid = ckpt_rat_rd_data[First+ReorderBufferTagWidth];
+    wire overlay = overlay_fp && overlay_reg == RegAddrWidth'(i);
+    assign restored_fp_tag[i] = overlay ? overlay_tag : tag;
+    assign restored_fp_valid[i] = overlay || valid;
+    assign restored_fp_live[i] = overlay ? overlay_live :
+        restored_fp_valid[i] && restore_live[tag] && before_branch(tag);
   end
 
   // Restored RAS state, meaningful only during the restore cycle.
@@ -624,23 +606,19 @@ module register_alias_table (
       fp_rat_valid  <= '0;
     end else if (i_checkpoint_restore) begin
       // Restore takes priority over flush_all. The flush controller prevents
-      // them from coinciding in the core. Filter stale snapshot mappings with
-      // restored_tag_still_live before making them visible.
+      // them from coinciding in the core. Each restored mapping needs both
+      // a surviving producer and a live branch of the saved generation.
       for (int i = 0; i < NumIntRegs; i++) begin
         if (restored_own_dest_hit[i]) begin
           int_rat_valid[i] <= restored_branch_live;
           int_rat_tag[i]   <= restored_branch_tag;
         end else begin
-          int_rat_valid[i] <= restored_int_valid[i] && restored_tag_still_live(
-              restored_int_tag[i], restored_int_epoch[i]
-          );
+          int_rat_valid[i] <= restored_int_live[i] && restored_branch_live;
           int_rat_tag[i] <= restored_int_tag[i];
         end
       end
       for (int i = 0; i < NumFpRegs; i++) begin
-        fp_rat_valid[i] <= restored_fp_valid[i] && restored_tag_still_live(
-            restored_fp_tag[i], restored_fp_epoch[i]
-        );
+        fp_rat_valid[i] <= restored_fp_live[i] && restored_branch_live;
         fp_rat_tag[i] <= restored_fp_tag[i];
       end
     end else if (i_flush_all) begin
@@ -984,7 +962,10 @@ module register_alias_table (
     f_ckpts_own_dest_non_x0 = 1'b1;
     for (int c = 0; c < NumCheckpoints; c++) begin
       if (checkpoint_valid[c]) begin
-        if (u_ckpt_rat_snapshot.ram[c][ReorderBufferTagWidth+1]) f_ckpts_x0_clear = 1'b0;
+        if (u_ckpt_rat_snapshot.ram[c][ReorderBufferTagWidth] ||
+            (u_ckpt_rat_snapshot.ram[c][RatSnapshotWidth-1] &&
+             u_ckpt_rat_snapshot.ram[c][OverlayLsb+ReorderBufferTagWidth+:RegAddrWidth] == '0))
+          f_ckpts_x0_clear = 1'b0;
         if (u_ckpt_metadata.ram[c][CheckpointMetaRasEnd] &&
             u_ckpt_metadata.ram[c][CheckpointMetaRasEnd+1+:RegAddrWidth] == '0)
           f_ckpts_own_dest_non_x0 = 1'b0;
@@ -998,17 +979,14 @@ module register_alias_table (
       // but the branch saves its exact pre-edge mapping, even if unrenamed.
       if (ckpt_rat_wr_en && !i_checkpoint_save_for_slot2 && i_alloc_valid_2) begin
         p_slot1_snapshot_before_partner :
-        assert (i_alloc_dest_rf_2 ?
-                ckpt_rat_wr_data[IntRatSnapshotWidth+
-                    i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] == {
-                  fp_rat_valid[i_alloc_dest_reg_2],
-                  i_rob_entry_epoch[fp_rat_tag[i_alloc_dest_reg_2]],
-                  fp_rat_tag[i_alloc_dest_reg_2]
-                } : ckpt_rat_wr_data[i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] == {
-                  int_rat_valid[i_alloc_dest_reg_2],
-                  i_rob_entry_epoch[int_rat_tag[i_alloc_dest_reg_2]],
-                  int_rat_tag[i_alloc_dest_reg_2]
-                });
+        assert (ckpt_rat_wr_data[RatSnapshotWidth-1-:2] == '0 &&
+                ckpt_rat_wr_data[EpochLsb+:riscv_pkg::ReorderBufferDepth] == i_rob_entry_epoch &&
+                (i_alloc_dest_rf_2 ?
+                 ckpt_rat_wr_data[IntRatSnapshotWidth+
+                     i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] ==
+                 {fp_rat_valid[i_alloc_dest_reg_2], fp_rat_tag[i_alloc_dest_reg_2]} :
+                 ckpt_rat_wr_data[i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] ==
+                 {int_rat_valid[i_alloc_dest_reg_2], int_rat_tag[i_alloc_dest_reg_2]}));
       end
 
       // INT RAT x0 is never valid (hardwired zero invariant)

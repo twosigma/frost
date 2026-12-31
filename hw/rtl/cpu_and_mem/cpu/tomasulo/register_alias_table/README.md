@@ -33,9 +33,9 @@ There are twelve checkpoint slots (`riscv_pkg::NumCheckpoints`), named by a
 4-bit ID; the count need not be a power of two, and the allocator hands out
 the lowest free ID below it. While all are occupied, a bundle that
 contains a branch or jump waits at dispatch; other bundles still dispatch.
-Each distributed RAM slot holds 64 seven-bit entries and 85 metadata bits,
-for a total of 6,396 bits across the twelve slots. An entry is a
-valid bit, a generation bit, and the 5-bit tag. The active RATs stay in
+Each distributed RAM slot holds 64 six-bit entries (valid bit and 5-bit
+tag), 32 ROB generation bits, a 12-bit record of slot 1's rename and 85
+metadata bits. The twelve slots hold 6,156 bits in total. The active RATs stay in
 flip-flops because they need parallel lookup, per-entry commit clear, and a
 bulk overwrite on restore.
 
@@ -63,11 +63,17 @@ repair-valid flags qualify every consumer. INT x0 always returns all zeros.
 
 Restoring a checkpoint needs a stronger test, since tags a snapshot names may
 have been reallocated by then. cpu_ooo flips a per-entry generation bit
-(`rob_entry_epoch`) on every ROB allocation, and a snapshot records it for
-each entry and for the branch. An older snapshot mapping stays renamed only
-if the branch is still in the ROB with its saved generation, the mapped
-entry is still valid with its saved generation, and that entry is strictly
-older than the branch.
+(`rob_entry_epoch`) on every ROB allocation. Each snapshot saves the
+pre-allocation vector once. Restore checks validity and generation once
+per ROB tag. Each mapping selects its bit in this mask in parallel with
+the age comparison.
+
+The branch and any slot 1 rename in its bundle use their post-allocation
+generations. Only the renamed destination gets that slot 1 update, even
+if another mapping still names the same tag. An older mapping stays
+renamed only if the branch is still in the ROB with its saved generation,
+the mapped entry is still valid with its saved generation, and that entry
+is strictly older than the branch.
 
 ## Widen-commit slot 2
 

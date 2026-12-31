@@ -6913,6 +6913,10 @@ Packed words retain the full entry width and depth when indexed. The reader
 can collapse an array of packed structs into a single entry and treat a
 field write as an assignment to an implicit one-bit wire.
 
+The `synthesis` test `test_register_alias_table_checkpoint_epoch_reads`
+bounds the number of indexed reads of the ROB generation vector. Checkpoints
+save the vector once for both integer and floating-point mappings.
+
 The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
 carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
 variation around the nine small partial products and their XOR trees.

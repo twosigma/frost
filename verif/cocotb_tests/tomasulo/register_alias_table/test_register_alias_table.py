@@ -1467,6 +1467,11 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
 
     dut_if, model = await setup_test(dut)
 
+    # The old f5 mapping still names the tag slot 1 reuses for x5.
+    # Only x5 should receive the post-allocation generation.
+    await dut_if.rename(dest_rf=1, dest_reg=5, rob_tag=3)
+    model.rename(1, 5, 3)
+
     await FallingEdge(dut_if.clock)
     dut_if.drive_rename(dest_rf=0, dest_reg=5, rob_tag=3)
     dut_if.drive_rename_2(dest_rf=0, dest_reg=6, rob_tag=4)
@@ -1507,6 +1512,12 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     expected = model.lookup_int(5, 0)
     check_lookup(result, expected, "slot-1 rename restored from slot-2 checkpoint")
     assert result.renamed and result.tag == 3, "x5 should restore slot-1 rename"
+
+    dut_if.set_fp_src1(5, 0)
+    await RisingEdge(dut_if.clock)
+    result = dut_if.read_fp_src1()
+    check_lookup(result, model.lookup_fp(5, 0), "old generation of slot-1 tag")
+    assert not result.renamed, "f5 should fall back to the register file"
 
     dut_if.set_int_src1(6, 0)
     await RisingEdge(dut_if.clock)

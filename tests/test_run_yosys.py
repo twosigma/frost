@@ -1466,6 +1466,31 @@ def _mapped_budget(top: str, cell: str, limit: int) -> list[str]:
 
 
 @pytest.mark.synthesis
+def test_register_alias_table_checkpoint_epoch_reads() -> None:
+    """Limit dynamic generation lookups to individual checkpoint events."""
+    cpu = "hw/rtl/cpu_and_mem/cpu"
+    _evaluate_module(
+        "read_verilog",
+        "register_alias_table",
+        [
+            f"{cpu}/riscv_pkg.sv",
+            "hw/rtl/lib/ram/sdp_dist_ram.sv",
+            f"{cpu}/tomasulo/register_alias_table/register_alias_table.sv",
+        ],
+        {},
+        [],
+        [
+            "opt",
+            # A branch can need its own generation at save and at restore.
+            # Allow two spare reads, but never one per register mapping.
+            "select -set epochs register_alias_table/w:i_rob_entry_epoch",
+            "select -assert-count 1 @epochs",
+            "select -assert-max 4 @epochs %co1 register_alias_table/t:$shiftx %i",
+        ],
+    )
+
+
+@pytest.mark.synthesis
 def test_vec_clmul_lane_lut_budget() -> None:
     """Leave mapping headroom while catching a return to full byte rows."""
     vector = "hw/rtl/cpu_and_mem/cpu/vector"
