@@ -166,8 +166,8 @@ together, including when using `opensbi_smoke`. For VCU118 flash boot the
 surviving BRAM ROM reloads the FSBL. The FSBL writes distinct tags to the DDR
 address probes, flushes the tagged blocks through to DRAM, and reloads them
 to check for address aliasing. It reloads OpenSBI, the DTB and U-Boot and
-checks each payload's CRC. U-Boot
-then follows its configured boot command.
+checks each payload's CRC. The supplied U-Boot configuration reaches the
+interactive prompt. A custom configuration can supply a boot command.
 
 The PMA map has five regions: the BRAM, the MMIO register window
 `[0x4000_0000, 0x4003_1000)`, the APLIC window `[0x4400_0000, 0x4440_0000)`,

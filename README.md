@@ -23,10 +23,10 @@ The X3 configuration.
 
 ## Highlights
 
-- User programs with integer pointers can be compiled for the
-  [RVA23U64 profile](verif/README.md#profile-strings). Conformance testing is
-  [not finished](verif/README.md#non-h-rva23-target), and there is no hypervisor
-  extension.
+- On builds with the vector unit, user programs with integer pointers can
+  target the [RVA23U64 profile](verif/README.md#profile-strings). Conformance
+  testing is [not finished](verif/README.md#non-h-rva23-target), and there is no
+  hypervisor extension.
 - Vector registers of 128, 256 or 512 bits (256 on the X3). The matrix
   instructions multiply tiles held in them and follow version 0.9.0 of the draft
   specification ([vector unit](fpga/README.md#vector-unit)).

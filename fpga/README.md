@@ -106,8 +106,10 @@ The loader holds the CPU in reset while writing DDR and low BRAM. It sends
 the release command after both images are written. The
 [loading protocol](../boards/README.md#jtag-based-software-loading) explains
 when the CPU leaves reset and what happens if a load is interrupted.
-The loader tells the two JTAG-AXI masters apart by cell name or protocol,
-without writing, and stops if they do not settle which is which.
+The loader identifies the JTAG-AXI masters by cell name or protocol before
+writing. An ambiguous role or a missing required master stops the load. The
+DDR master is required for a DDR payload, preservation of DDR contents, or
+loading an image built for a DDR capability tag table.
 The Tcl loader skips blank lines. Any other line that is not exactly eight hex
 digits stops it with the file name and line number. It checks the whole BRAM
 file before opening the target, and also rejects one that has no data words or
@@ -706,17 +708,18 @@ regression host requires `unmkinitramfs` (from `initramfs-tools-core`) and
 private temporary directory with `unmkinitramfs`, finds every regular file
 named `frost_net10g.ko`, `frost_net10g.ko.xz`, `frost_net10g.ko.zst`, or
 `frost_net10g.ko.gz`, reads each copy's version with `modinfo -F version`, and
-always removes the temporary directory. `unmkinitramfs` unpacks only the early
-section and the first compressed archive (the layout produced by
-`update-initramfs`); the preflight success line notes this scope. The preflight
-passes only when at least one copy exists in what `unmkinitramfs` unpacks and
-every copy reports the tree's exact version. A missing tool, a tool that exits
-nonzero, times out, or prints no version, no trailing newline, or multiple
-versions, a non-regular entry under a module name, an initramfs without the
-module, a version mismatch, or another error in the module check causes a
-preflight failure. The message names the failing check and gives the required
-version and rebuild steps in `docs/debian_nfsroot.md` step 3. A mismatch also
-gives the version found in the initramfs. Without `--keep-going`, the run
+always removes the temporary directory. The search descends into ordinary
+directories with these names. `unmkinitramfs` unpacks only the early section
+and the first compressed archive (the layout produced by `update-initramfs`).
+The preflight success line gives this scope. At least one copy must exist in what
+`unmkinitramfs` unpacks, and every copy must report the tree's exact version.
+Preflight fails if a tool is missing, exits nonzero, times out, or prints no
+version, multiple versions, or a version without a trailing newline. A
+module-name symbolic link or special file, an absent module, a version
+mismatch, or another error in the module check also fails preflight. The
+message names the failing check and gives the required version and rebuild
+steps in `docs/debian_nfsroot.md` step 3. A mismatch also gives the version
+found in the initramfs. Without `--keep-going`, the run
 prints that message as `ERROR: linux_boot: ...` and exits 1 before any stage;
 with `--keep-going`, the other stages run and `linux_boot` appears in the
 summary as `ENV_FAIL`.

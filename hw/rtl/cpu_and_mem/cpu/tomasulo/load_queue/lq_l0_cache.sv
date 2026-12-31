@@ -48,12 +48,12 @@
  * addr[T+2:T], where T = 3 + log2(DEPTH) is the lowest tag bit; the upper
  * index bits stay addr[T-1:6]. Each 64-byte block keeps its eight entries (a
  * permutation within them), so block and line groups, bank selects and
- * contiguous data map as with addr[T-1:3], while the same page offset in up
- * to eight pages (DEPTH 512) takes eight different entries. Index and tag
- * still name one address. A stride of one page plus one dword maps every
- * node of up to eight pages to one entry, where addr[T-1:3] would keep them
- * apart. With PRE_INDEX the caller supplies those three index bits on
- * i_*_index_lo for each port.
+ * contiguous data map as with addr[T-1:3]. At DEPTH 512, the same offset in
+ * pages with distinct addr[14:12] values uses different entries. Index and tag
+ * still name one address. Depending on the starting address, a stride of one
+ * page plus one dword can map consecutive nodes to one entry, where addr[T-1:3]
+ * would keep them apart. With PRE_INDEX the caller supplies those three index
+ * bits on i_*_index_lo for each port.
  *
  * STORE_DEFER moves a store's RAM and valid-bit write one cycle after its
  * launch, so every store term at a LUTRAM write port or valid flop comes
