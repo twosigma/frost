@@ -33,6 +33,13 @@ inherits the recorded count on resume. A conflicting count or a netlist
 from a schema without this field requires fresh synthesis. The loader and
 device tree use the same vector ISA settings for either lane count.
 
+After synthesis, vector builds check that the register file maps to simple
+dual-port block RAM with port B in `READ_FIRST` mode, common clock domains
+and the same non-inverted clock net on both ports. A read on the same edge
+as a write to the same register returns the pre-write value. Changing a
+build Tcl script invalidates the stage records and requires restarting
+from synthesis.
+
 See [FP execution and area](../../docs/vector_fp_lanes.md) and the
 [FPGA guide](../README.md) for the other hardware options and software
 packaging rules.
