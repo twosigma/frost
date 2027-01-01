@@ -40,7 +40,8 @@ holds back `vsetvli`, `vsetivli` and `vsetvl`, which share it with the
 divider: one of them issues only while neither unit holds an operation or an
 untaken result.
 
-`o_full` and `o_full_for_2` are registered. `o_full_for_2` means at most one
+`o_full` and `o_full_for_2` are registered. All `FULL_COPIES` bits of `o_full`
+sample the same decision and reset together. `o_full_for_2` means at most one
 entry is free; dispatch checks it when both slots target the same station.
 The INT and MUL stations compute the full flags for all issue-count outcomes.
 Issue acceptance selects the result after dispatch-width decoding. Flush uses

@@ -195,6 +195,34 @@ async def test_stall_when_rs_full(dut: Any) -> None:
     await dut_if.step()
     assert dut_if.stall, "Expected stall when MEM RS is full for LW"
 
+    # Alternate full and available while the same FP + integer pair waits.
+    # Both slots and both queue strobes must agree on every edge.
+    dut_if.set_mem_rs_full(False)
+    dut_if.drive_instruction(
+        instruction_operation=FADD_S,
+        instruction=_make_instr(dest_reg=9, opcode=OPC_OP_FP),
+    )
+    dut_if.drive_instruction_2(
+        instruction_operation=ADD,
+        instruction=_make_instr(dest_reg=10, opcode=OPC_OP),
+    )
+    for blocked in (True, False, True):
+        dut.i_fp_rs_full.value = (1 << len(dut.i_fp_rs_full)) - 1 if blocked else 0
+        await dut_if.step()
+        fire = int(not blocked)
+        assert dut_if.stall == blocked
+        assert dut_if.read_rob_alloc_req()["alloc_valid"] == fire
+        assert dut_if.read_rob_alloc_req_2()["alloc_valid"] == fire
+        assert dut_if.read_int_rs_dispatch_2()["valid"] == fire
+        assert int(dut.o_rename_fire.value) == fire
+        for strobes in (
+            dut.o_queue_pop,
+            dut.o_dir_fire,
+            dut.o_ras_fire,
+            dut.o_vector_fire,
+        ):
+            assert int(strobes.value) == 3 * fire
+
 
 @cocotb.test()
 async def test_stall_when_lq_full(dut: Any) -> None:

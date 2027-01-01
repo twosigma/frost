@@ -253,7 +253,13 @@ module dispatch #(
     input logic i_int_rs_full,
     input logic i_mul_rs_full,
     input logic i_mem_rs_full,
-    input logic i_fp_rs_full,
+    // Bit zero drives ROB admission. All bits have the same value.
+    input logic [9:0] i_fp_rs_full,
+    output logic [1:0] o_queue_pop,
+    output logic [1:0] o_dir_fire,
+    output logic [1:0] o_ras_fire,
+    output logic [1:0] o_vector_fire,
+    output logic o_rename_fire,
     input logic i_lq_full,
     input logic i_sq_full,
 
@@ -825,7 +831,7 @@ module dispatch #(
   if (REGISTERED_QUEUE_CLASSES) begin : gen_queue_rs_select
     assign slot1_rs_select = i_slot1_rs_select;
     logic [3:0] full;
-    assign full = {i_fp_rs_full, i_mem_rs_full, i_mul_rs_full, i_int_rs_full};
+    assign full = {i_fp_rs_full[0], i_mem_rs_full, i_mul_rs_full, i_int_rs_full};
     assign rs_full = |(slot1_rs_select & full);
   end else begin : gen_local_rs_select
     assign slot1_rs_select = {
@@ -839,7 +845,7 @@ module dispatch #(
         riscv_pkg::RS_INT: rs_full = i_int_rs_full;
         riscv_pkg::RS_MUL: rs_full = i_mul_rs_full;
         riscv_pkg::RS_MEM: rs_full = i_mem_rs_full;
-        riscv_pkg::RS_FP: rs_full = i_fp_rs_full;
+        riscv_pkg::RS_FP: rs_full = i_fp_rs_full[0];
         riscv_pkg::RS_NONE: rs_full = 1'b0;  // No RS needed
         default: rs_full = 1'b0;
       endcase
@@ -967,7 +973,7 @@ module dispatch #(
     o_status.int_rs_full = dispatch_valid && (rs_type == riscv_pkg::RS_INT) && i_int_rs_full;
     o_status.mul_rs_full = dispatch_valid && (rs_type == riscv_pkg::RS_MUL) && i_mul_rs_full;
     o_status.mem_rs_full = dispatch_valid && (rs_type == riscv_pkg::RS_MEM) && i_mem_rs_full;
-    o_status.fp_rs_full = dispatch_valid && (rs_type == riscv_pkg::RS_FP) && i_fp_rs_full;
+    o_status.fp_rs_full = dispatch_valid && (rs_type == riscv_pkg::RS_FP) && i_fp_rs_full[0];
     o_status.lq_full = dispatch_valid && need_lq && i_lq_full;
     o_status.sq_full = dispatch_valid && need_sq && i_sq_full;
     o_status.checkpoint_full = dispatch_valid && need_checkpoint && !i_checkpoint_available;
@@ -1081,6 +1087,23 @@ module dispatch #(
   // Both admitted slots fire together; absent slot 2 adds no restriction.
   assign bundle_fire_ok = dispatch_valid && bundle_resources_ready;
   assign dispatch_fire = bundle_fire_ok;
+
+  // Apply the selected FP capacity test locally at each destination.
+  // Only slot 1 can need FP space. All other resource checks are shared.
+  logic ready_except_fp;
+  assign ready_except_fp = dispatch_valid && dispatch_resources_ready && slot2_bundle_ok &&
+      !(|(slot1_rs_select[2:0] & {i_mem_rs_full, i_mul_rs_full, i_int_rs_full}));
+  logic [9:1] local_fire;
+  for (genvar c = 1; c <= 9; c++) begin : gen_local_fire
+    assign local_fire[c] = ready_except_fp && !(slot1_rs_select[3] && i_fp_rs_full[c]);
+  end
+  assign o_queue_pop = local_fire[2:1];  // Control and shadow, packet mirror
+  assign o_dir_fire = {local_fire[3] && slot2_present_for_admission, local_fire[3]};
+  assign o_ras_fire = {local_fire[4] && slot2_present_for_admission, local_fire[4]};
+  assign o_vector_fire = {local_fire[5] && slot2_present_for_admission, local_fire[5]};
+  assign o_rename_fire = local_fire[6];
+  logic rename_fire_2;
+  assign rename_fire_2 = o_rename_fire && slot2_present_for_admission;
 
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
@@ -1211,6 +1234,10 @@ module dispatch #(
   assign f_admit_slot2 = f_admit_slot1 && dispatch_valid_2 && slot2_resources_ok;
   assign f_admit_bundle = f_admit_slot1 && (!dispatch_valid_2 || slot2_resources_ok);
   always_comb begin
+    // The station proves the register copies equal after one edge.
+    assume (i_fp_rs_full == {10{i_fp_rs_full[0]}});
+    p_local_admission :
+    assert (local_fire == {9{f_admit_bundle}} && o_queue_pop == {2{f_admit_bundle}});
     if (REGISTERED_QUEUE_CLASSES) assume (i_slot1_rs_select == (4'b0001 << rs_type));
     if (SLOT2_VALID_FROM_BUNDLE && dispatch_valid) assume (i_valid_2 == i_from_id_to_ex_2.is_real);
     // Only FMA ops read FP source 3, and they route to FP_RS. ID and the
@@ -1225,7 +1252,7 @@ module dispatch #(
     assert (rs_full == ((rs_type == riscv_pkg::RS_INT && i_int_rs_full) ||
                         (rs_type == riscv_pkg::RS_MUL && i_mul_rs_full) ||
                         (rs_type == riscv_pkg::RS_MEM && i_mem_rs_full) ||
-                        (rs_type == riscv_pkg::RS_FP && i_fp_rs_full)));
+                        (rs_type == riscv_pkg::RS_FP && i_fp_rs_full[0])));
     p_slot2_no_fp_source3 : assert (!(slot2_can_fire && uses_fp_rs3_flag_2));
     p_bundle_admission_formal :
     assert (bundle_fire_ok == (slot1_can_fire && (!dispatch_valid_2 || slot2_resources_ok)));
@@ -1237,7 +1264,7 @@ module dispatch #(
     p_rs_admission_reference_formal :
     assert ({fp_rs_dispatch_fire, mem_rs_dispatch_fire,
              mul_rs_dispatch_fire, int_rs_dispatch_fire} ==
-            {f_admit_common && rs_type == riscv_pkg::RS_FP && !i_fp_rs_full &&
+            {f_admit_common && rs_type == riscv_pkg::RS_FP && !i_fp_rs_full[0] &&
                  (!dispatch_valid_2 || slot2_resources_ok),
              f_admit_common && rs_type == riscv_pkg::RS_MEM && !i_mem_rs_full &&
                  (!dispatch_valid_2 || slot2_resources_ok),
@@ -1290,16 +1317,19 @@ module dispatch #(
       dispatch_resources_ready && (rs_type == riscv_pkg::RS_MEM) && !i_mem_rs_full &&
       slot2_bundle_ok;
   assign rs_bundle_resources_ready[3] =
-      dispatch_resources_ready && (rs_type == riscv_pkg::RS_FP) && !i_fp_rs_full &&
+      dispatch_resources_ready && (rs_type == riscv_pkg::RS_FP) && !i_fp_rs_full[0] &&
       slot2_bundle_ok;
   assign int_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[0];
   assign mul_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[1];
   assign mem_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[2];
   assign fp_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[3];
 
-  assign int_rs_dispatch_fire_2 = slot2_can_fire && (rs_type_2 == riscv_pkg::RS_INT);
-  assign mul_rs_dispatch_fire_2 = slot2_can_fire && (rs_type_2 == riscv_pkg::RS_MUL);
-  assign mem_rs_dispatch_fire_2 = slot2_can_fire && (rs_type_2 == riscv_pkg::RS_MEM);
+  assign int_rs_dispatch_fire_2 = local_fire[7] && slot2_present_for_admission &&
+      (rs_type_2 == riscv_pkg::RS_INT);
+  assign mul_rs_dispatch_fire_2 = local_fire[8] && slot2_present_for_admission &&
+      (rs_type_2 == riscv_pkg::RS_MUL);
+  assign mem_rs_dispatch_fire_2 = local_fire[9] && slot2_present_for_admission &&
+      (rs_type_2 == riscv_pkg::RS_MEM);
   assign fp_rs_dispatch_fire_2 = slot2_can_fire && (rs_type_2 == riscv_pkg::RS_FP);
 
   // ===========================================================================
@@ -1898,14 +1928,14 @@ module dispatch #(
   // ===========================================================================
 
   always_comb begin
-    o_rat_alloc_valid    = dispatch_fire && has_dest;
+    o_rat_alloc_valid    = o_rename_fire && has_dest;
     o_rat_alloc_dest_rf  = dest_rf;
     o_rat_alloc_dest_reg = dest_reg;
     o_rat_alloc_rob_tag  = i_rob_alloc_resp.alloc_tag;
   end
 
   always_comb begin
-    o_rat_alloc_valid_2    = slot2_can_fire && has_dest_2;
+    o_rat_alloc_valid_2    = rename_fire_2 && has_dest_2;
     o_rat_alloc_dest_rf_2  = dest_rf_2;
     o_rat_alloc_dest_reg_2 = dest_reg_2;
     o_rat_alloc_rob_tag_2  = i_rob_alloc_resp_2.alloc_tag;
@@ -2201,21 +2231,21 @@ module dispatch #(
   // snapshot so recovery preserves that allocation.
 
   logic checkpoint_save_slot2;
-  assign checkpoint_save_slot2 = slot2_can_fire && need_checkpoint_2;
+  assign checkpoint_save_slot2 = rename_fire_2 && need_checkpoint_2;
 
   // Saved data uses this candidate only on a save. A saving bundle has
   // exactly one branch, so it equals checkpoint_save_slot2 in that cycle.
   logic checkpoint_slot2_candidate;
   (* keep = "true" *)logic checkpoint_resources_ready;
   assign checkpoint_slot2_candidate = slot2_present_for_admission && need_checkpoint_2;
-  assign checkpoint_resources_ready = bundle_resources_ready &&
+  assign checkpoint_resources_ready = o_rename_fire &&
       (need_checkpoint || checkpoint_slot2_candidate);
   assign o_checkpoint_slot2_candidate = checkpoint_slot2_candidate;
   assign o_alloc_has_dest = has_dest;
   assign o_alloc_has_dest_2 = slot2_present_for_admission && has_dest_2;
 
   always_comb begin
-    o_checkpoint_save = dispatch_valid && checkpoint_resources_ready;
+    o_checkpoint_save = checkpoint_resources_ready;
     o_checkpoint_save_for_slot2 = checkpoint_save_slot2;
     o_checkpoint_id = i_checkpoint_alloc_id;
     // Select the checkpointed ROB entry with the candidate qualified above.
@@ -2470,6 +2500,8 @@ module dispatch #(
   // cpu_ooo enables the ROB's shared link bank. Dispatch's branch gate
   // supplies its single-branch allocation contract in every state.
   always_comb begin
+    // This standalone proof has the same station contract as admission.
+    assume (i_fp_rs_full == {10{i_fp_rs_full[0]}});
     if (riscv_pkg::PairBranchFallthrough && slot1_can_fire && is_branch_flag &&
         (!(is_jal_flag || is_jalr_flag) || (predicted_taken && !has_dest)) &&
         slot2_present_for_admission &&

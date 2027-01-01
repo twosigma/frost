@@ -37,6 +37,7 @@ module tomasulo_wrapper #(
     // Zicbom CMOs of cached DDR go to the hierarchy (store_queue CMO_HOME).
     parameter bit CMO_HOME = 1'b0,
     parameter bit SPLIT_RS_DISPATCH = 1'b0,
+    parameter int unsigned FP_FULL_COPIES = 1,
     parameter bit ENABLE_DISPATCH_DONE_REPAIR = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
     parameter bit CACHED_TIER_EN = 1'b1,
@@ -662,7 +663,7 @@ module tomasulo_wrapper #(
     // =========================================================================
     output riscv_pkg::rs_issue_t                                          o_fp_rs_issue,
     input  logic                                                          i_fp_rs_fu_ready,
-    output logic                                                          o_fp_rs_full,
+    output logic [FP_FULL_COPIES-1:0] o_fp_rs_full,
     output logic                                                          o_fp_rs_full_for_2,
     output logic                                                          o_fp_rs_empty,
     output logic                 [$clog2(riscv_pkg::FpRsDepth + 1) - 1:0] o_fp_rs_count,
@@ -1653,6 +1654,7 @@ module tomasulo_wrapper #(
   logic mem_rs_full_w;
   logic fp_rs_full_w;
   logic fp_rs_full_raw;
+  logic [FP_FULL_COPIES-1:0] fp_full_flags;
   logic fp_rs_empty_raw;
   logic [$clog2(riscv_pkg::FpRsDepth + 1) - 1:0] fp_rs_count_raw;
 
@@ -1696,7 +1698,15 @@ module tomasulo_wrapper #(
   assign o_int_rs_full = int_rs_full_w;
   assign o_mul_rs_full = mul_rs_full_w;
   assign o_mem_rs_full = mem_rs_full_w;
-  assign o_fp_rs_full = fp_rs_full_w;
+  assign fp_rs_full_raw = fp_full_flags[0];
+  assign o_fp_rs_full[0] = fp_rs_full_w;
+  // A pending packet can drain whenever the station has room and no
+  // repair is pending. Do not feed the primary full flag back through
+  // dequeue_room to the other dispatch destinations.
+  for (genvar c = 1; c < FP_FULL_COPIES; c++) begin : gen_fp_full
+    assign o_fp_rs_full[c] = fp_full_flags[c] ||
+        (fp_dispatch_pending_valid && fp_repair_window_block);
+  end
 
   // Per-RS full_for_2 output ports.  For FP_RS the pending buffer occupies an
   // extra "virtual" slot, so it reports full_for_2 whenever its buffer is
@@ -4706,6 +4716,7 @@ module tomasulo_wrapper #(
 
   reservation_station #(
       .DEPTH(riscv_pkg::FpRsDepth),
+      .FULL_COPIES(FP_FULL_COPIES),
       .HAS_SRC3(1'b1),
       // Capture ROB-done repair in the pending packet before insertion; resident
       // entries use CDB wakeup. Use the integrated formal environment, as in u_int_rs.
@@ -4725,7 +4736,7 @@ module tomasulo_wrapper #(
       // FP dispatch is single-slot, so alloc_idx_2 never selects a real allocation.
       // i_intent_1 follows the other stations' wiring.
       .i_intent_1                 (fp_rs_intent_1),
-      .o_full                     (fp_rs_full_raw),
+      .o_full                     (fp_full_flags),
       .o_full_for_2               (fp_rs_full_for_2_raw),
       .i_cdb                      (fp_rs_cdb_0),
       .i_cdb_2                    (fp_rs_cdb_1),

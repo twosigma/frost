@@ -1,0 +1,5 @@
+{
+  "local-reservation-station-full-copies-prove": {
+    "description": "Successful single-case run in the project image on 2027-01-01. The recorded time is the pytest call duration and the peak is memory.peak from its own container."
+  }
+}

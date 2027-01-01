@@ -41,6 +41,13 @@ vector slot 2, as absent so slot 1 fires alone. With `REGISTERED_QUEUE_CLASSES=1
 pre-registered slot-1 station selects and vector restart permissions from the
 decoded queue.
 
+Every bit of `i_fp_rs_full` reports the same registered FP station status
+with the pending packet's repair interlock. Bit zero feeds ROB admission.
+Separate copies qualify queue control and shadow updates, the queue packet
+mirror, the direction index, the return stack snapshot, vector allocation,
+rename, and the second slot of each integer, multiply and memory station.
+All destinations take the same bundle on the same edge.
+
 Slot 2's room checks account for slot 1. The ROB check always uses
 `i_rob_full_for_2`. A station, the LQ, or the SQ uses its "full for 2" status
 when slot 1 needs the same structure, and its plain full status otherwise.
