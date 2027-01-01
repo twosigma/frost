@@ -333,6 +333,8 @@ dispatch. Live CDB validity selects the prepared
 outputs. The live one-hot grant drives both operand reads, the shift
 amount and the entry clear. Its separate `MAX_FANOUT` target of 48
 allows synthesis to replicate the grant near those consumers.
+With capabilities, each prepared pick of either port also reads its row's
+address preparation bit, so that bit does not wait for the live grant.
 
 Each entry chooses between its two CDB lanes and its stored value before
 the grant arrives. The grant then reads three entries per group, and an OR
