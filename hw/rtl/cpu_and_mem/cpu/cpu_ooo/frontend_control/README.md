@@ -82,9 +82,13 @@ committed and any register result is written back, because a CSR's CDB broadcast
 carries only its write operand.
 
 The decoded queue also registers the branch pairing veto. ID computes it
-from the two packets for each outcome of the late stall decision. A stored
-bundle uses its own veto. Empty bypass uses the veto of the next ID
-registers, including on hold, reset and flush. Dispatch checks the result
+for both outcomes of the late stall decision. For the advancing packet,
+the first slot checks the branch encoding and jump flags alongside the PD
+illegal flag. A jump writes a link if its destination is nonzero. This
+keeps the general destination classification out of that check. Held
+packets use their own decoded flags. A stored bundle uses its own veto.
+Empty bypass uses the veto of the next ID registers, including on hold,
+reset and flush. Dispatch checks the result
 against the corresponding branch class, predicted direction, link write
 and slot-2 serializing fields. Resource checks and recovery stay in
 dispatch. Before the optional address index, the shadow contains 176 bits
