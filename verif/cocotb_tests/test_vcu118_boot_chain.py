@@ -692,9 +692,9 @@ class Boot:
     def check_reads(self, count: int) -> None:
         """Require exactly the expected header and payload transactions in order."""
         self.nor.check_period()
-        assert len(self.nor.frames) == count + 3
+        assert len(self.nor.frames) == count + 2
         assert not self.nor.tx and not self.nor.received and self.dut.o_spi_cs_n.value
-        for index, (tx, rx) in enumerate(self.nor.frames[3:]):
+        for index, (tx, rx) in enumerate(self.nor.frames[2:]):
             stage, payload = divmod(index, 2)
             offset = SLOT * stage + HEADER_SIZE * payload
             size = (
@@ -799,7 +799,7 @@ class Boot:
             # Also check the individual bytes the ROM stores into its header
             # on the stack, independently of the local bus read responses.
             if (
-                len(self.nor.frames) == 3
+                len(self.nor.frames) == 2
                 and len(self.nor.tx) > 5
                 and core.sq_mem_write_en.value
             ):
@@ -817,15 +817,15 @@ class Boot:
                     )
             self.prog.sample(self.cycle)
             if self.prog.a and not self.started:
-                cover(len(self.nor.frames) == 4, "three commands and one FSBL header")
+                cover(len(self.nor.frames) == 3, "two commands and one FSBL header")
                 cover(self.status is not None, "ROM status read")
                 self.nor.check_start(self.hz)
                 cover(
-                    self.read_bytes == 8 + 5 + HEADER_SIZE + 5 + 4,
+                    self.read_bytes == 7 + 5 + HEADER_SIZE + 5 + 4,
                     "ROM receive responses",
                 )
                 cover(len(self.header) == HEADER_SIZE, "all ROM header stores")
-                assert self.header == self.nor.frames[3][1][5:]
+                assert self.header == self.nor.frames[2][1][5:]
                 assert not self.nor.received
                 assert (
                     f"SYS_STATUS=0x{self.status:08x}  SPI Flash JEDEC ID=0x{JEDEC.hex()}"

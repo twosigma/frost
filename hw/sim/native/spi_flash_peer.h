@@ -19,9 +19,9 @@
 //
 // SPI mode 0, most significant bit first: MOSI is sampled on the rising edge
 // of SCK and MISO changes on the falling edge. Commands: read identifier
-// (0x9F, three bytes), enter four-byte addressing (0xB7, no answer) and read
-// with a four-byte address (0x13, data until chip select rises). Anything
-// else, and clocks while chip select is high, are ignored; MISO idles high.
+// (0x9F, three bytes) and read with a four-byte address (0x13, data until chip
+// select rises). Anything else, and clocks while chip select is high, are
+// ignored; MISO idles high.
 // The image is the boot partition fpga/flash/make_flash_image.py writes,
 // placed at kFlashBootBase; every other byte reads 0xFF.
 

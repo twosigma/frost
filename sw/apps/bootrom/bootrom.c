@@ -57,7 +57,6 @@
 /* SPI NOR Flash layout & commands */
 #define FLASH_FSBL_OFFSET FLASH_BOOT_BASE
 #define SPI_CMD_RDID 0x9Fu
-#define SPI_CMD_EN4B 0xB7u
 #define SPI_CMD_READ_4B 0x13u
 
 /* On-chip executable SRAM bounds for FSBL */
@@ -118,10 +117,12 @@ static void spi_flash_init(uint32_t *jedec_id_out)
     spi_cs_deselect();
     *jedec_id_out = (id0 << 16) | (id1 << 8) | id2;
 
-    /* Enter 4-byte addressing mode (0xB7) */
-    spi_cs_select();
-    (void) spi_xfer_byte(SPI_CMD_EN4B);
-    spi_cs_deselect();
+    /*
+     * Leave the flash in 3-byte addressing mode. The boot stages read with 0x13,
+     * which takes a 4-byte address in either mode. The FPGA starts its own
+     * configuration with a 3-byte read, and a reconfiguration without a power
+     * cycle does not reset the flash.
+     */
 }
 
 static void spi_flash_read_bytes(uint32_t flash_offset, void *dst, uint32_t len)
