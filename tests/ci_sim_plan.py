@@ -436,6 +436,8 @@ def config_for(
         if profile is None
         else {**dict(profile.env), **env, **dict(test.extra_env)}
     )
+    if "FROST_RVY" not in merged and "FROST_RVY" in os.environ:
+        merged["FROST_RVY"] = os.environ["FROST_RVY"]
     raw_compiler = merged.get("FROST_SIM_CXX", os.environ.get("FROST_SIM_CXX", ""))
     if isinstance(raw_compiler, str) and not raw_compiler.strip(" \t\n\r\v\f"):
         compiler = IMAGE_DEFAULT_SIM_CXX
@@ -474,6 +476,7 @@ def plan_case_for(
     for inherited in (
         "FROST_NATIVE_BENCHMARKS",
         "FROST_NATIVE_CXX",
+        "FROST_RVY",
         "FROST_SIM_CXX",
     ):
         if inherited not in merged and inherited in os.environ:

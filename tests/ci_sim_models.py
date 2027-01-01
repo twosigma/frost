@@ -38,6 +38,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import ci_reuse
+from sim_rvy import resolve_rvy_args, rvy_enabled
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
@@ -77,6 +78,8 @@ CACHE_BUILD_FILES = (
     "tests/Makefile",
     "tests/cocotb_test_filter.mk",
     "tests/ci_sim_models.py",
+    "tests/sim_rvy.py",
+    "hw/sim/rvy_options.mk",
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",
 )
@@ -275,9 +278,10 @@ def _validate_models_list(models: list[dict[str, Any]]) -> None:
 
 
 # tests/Makefile turns these environment variables into Verilator arguments:
-# WAVES and the coverage switches for every toplevel, visibility, retirement
+# RVY, WAVES and the coverage switches for every toplevel, visibility, retirement
 # trace, thread count, and -G overrides for the frost toplevel.
 MAKEFILE_BUILD_VARIABLES = (
+    "FROST_RVY",
     "WAVES",
     "FROST_COVERAGE",
     "FROST_COVERAGE_TOGGLE",
@@ -411,7 +415,7 @@ def ordered_parameters(arguments: list[str]) -> list[str]:
 
 def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     """Describe the Makefile inputs for a clean build in the shared image."""
-    arguments = env.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+    arguments = resolve_rvy_args(env.get("FROST_VERILATOR_EXTRA_ARGS", ""), env).split()
     if top in ("frost", "axi_behavioral_memory"):
         runtime = {arg.split("=")[0] for arg in ddr_timing_args(" ".join(arguments))}
         arguments = [arg for arg in arguments if arg.split("=")[0] not in runtime]
@@ -465,10 +469,13 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
         if name in env
         and (
             top == "frost"
-            or name in ("WAVES", "FROST_COVERAGE", "FROST_COVERAGE_TOGGLE")
+            or name in ("FROST_RVY", "WAVES", "FROST_COVERAGE", "FROST_COVERAGE_TOGGLE")
         )
     }
     for key, default in (
+        # Keep explicit off in the descriptor. The producer needs it to
+        # distinguish an intentional absence of defines from the default.
+        ("FROST_RVY", "1"),
         ("WAVES", "0"),
         ("FROST_COVERAGE", "0"),
         ("FROST_COVERAGE_TOGGLE", "0"),
@@ -1530,6 +1537,9 @@ def bundle_cache_key(
             )
             if key in env_map
         }
+        payload["rvv_env"]["FROST_VERILATOR_EXTRA_ARGS"] = resolve_rvy_args(
+            env_map.get("FROST_VERILATOR_EXTRA_ARGS", ""), env_map
+        )
     digest = ci_reuse.canonical_digest(payload)
     safe_artifact = re.sub(r"[^A-Za-z0-9_.-]", "_", artifact)
     return f"{CACHE_SCHEMA}-{safe_artifact}-{digest[:32]}"
@@ -1977,6 +1987,22 @@ def _validate_model_arguments(args: list[str], config: dict[str, str]) -> None:
         planned.append(f"-GMEM_SIZE_BYTES={config.get('SIM_MEM_SIZE_BYTES', '262144')}")
         planned.extend(f"-G{k}={config.get(k, v)}" for k, v in defaults.items())
     planned.extend(extra)
+    # Standalone parameterized benches lack the parent that passes RVY
+    # through from riscv_pkg. Match RVY_PARAMETER_TOPLEVELS in tests/Makefile.
+    if top in {
+        "coherence_array",
+        "coherence_home_array",
+        "coherence_store_buffer",
+        "cpu_axi_master",
+        "cpu_memory_fabric",
+        "line_port_axi_bridge",
+        "axi_behavioral_memory",
+    } and rvy_enabled(" ".join(extra)):
+        planned.append("-GRVY=1")
+        if top in ("cpu_axi_master", "cpu_memory_fabric"):
+            planned.append("-GUSER_BITS=4")
+        if top == "cpu_axi_master":
+            planned.append("-GCTAG_IDS=32")
     if top == "reorder_buffer":
         planned.append("-GDrainWindowCheck=0")
 

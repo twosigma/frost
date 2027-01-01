@@ -911,7 +911,7 @@ def test_no_program_gives_a_pointer_to_an_integer_operand() -> None:
     """A purecap compiler refuses a pointer in an inline-assembly "r" operand.
 
     PTR_ASM_REG (sw/lib/include/ptr_asm.h) is the operand for both builds. This
-    needs no RVY compiler, which CI does not have.
+    source check works even when no RVY compiler is installed.
     """
     wrong = re.compile(r'"r"\s*\(\s*frost_ptr\s*\(')
     found = [

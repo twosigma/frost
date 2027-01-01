@@ -171,11 +171,14 @@ def test_opensbi_payload_and_dtb_follow_misa_v(
     apps = tmp_path / "sw/apps"
     smoke = apps / "opensbi_smoke"
     smoke.mkdir(parents=True)
+    # The DTB builder reads the tag granule from sw/common/ddr_layout.mk.
+    (apps.parent / "common").symlink_to(test_run_cocotb.SW_APPS_DIR.parent / "common")
     for filename in ("Makefile", "sw.mem", "sw_ddr.mem"):
         (smoke / filename).touch()
     monkeypatch.setattr(compile_app, "get_apps_directory", lambda: apps)
     vector = name == "opensbi_smoke_vector_v256"
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "")
+    monkeypatch.delenv("FROST_RVY", raising=False)
     monkeypatch.setenv("FROST_LINUX_BOARD", "vcu118")
     monkeypatch.setenv("FROST_LINUX_VECTOR", "0" if vector else "1")
     monkeypatch.setenv("FROST_LINUX_VLEN", "512")
@@ -195,6 +198,7 @@ def test_opensbi_payload_and_dtb_follow_misa_v(
         assert runner._compile_app()
         (env,) = builds
         assert env["FROST_LINUX_BOARD"] == "x3"
+        assert env["FROST_LINUX_RVY_HYBRID"] == "1"
         assert env.get("FROST_LINUX_VECTOR") == ("1" if vector else None)
         assert env.get("FROST_LINUX_VLEN") == ("256" if vector else None)
     finally:
@@ -2279,6 +2283,9 @@ def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) ->
             "DDR_MODEL_BYTES": 268435456,
             "SIM_MEM_SIZE_BYTES": 262144,
             "sparse_capacity_bits": 33,
+            "FROST_RVY": 1,
+            "FROST_RVY_HYBRID": 1,
+            "FROST_RVY_EXTERNAL_TAGS": 0,
         }
         return True
 
@@ -2393,7 +2400,7 @@ def test_program_is_built_purecap_for_an_rvy_design(
     override: str | None,
     purecap: bool,
 ) -> None:
-    """A lane's program is purecap when the design has RVY, integer otherwise."""
+    """Ordinary programs use integer startup unless the caller requests purecap."""
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external_args)
     if override is None:
         monkeypatch.delenv("FROST_PURECAP", raising=False)

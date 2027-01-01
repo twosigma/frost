@@ -100,6 +100,7 @@ def _synthetic_stage1_profiles(
             display_name="non-RVY",
             tier=0,
             enabled=True,
+            env=(("FROST_RVY", "0"),),
             supports_vector=True,
         ),
         ci_config.ConfigProfile(
@@ -107,7 +108,7 @@ def _synthetic_stage1_profiles(
             display_name="RVY hybrid",
             tier=1,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY",),
+            verilator_extra_args=("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"),
             env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
             supports_vector=supports_vector,
             tier1_unit_mark="cocotb_unit_rvy",
@@ -118,16 +119,16 @@ def _synthetic_stage1_profiles(
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY", "+define+FROST_RVY_PURECAP"),
-            slang_defines=("FROST_RVY", "FROST_RVY_PURECAP"),
+            verilator_extra_args=("+define+FROST_RVY=1",),
+            slang_defines=("FROST_RVY=1",),
             supports_vector=False,
             software_abi="rv64y_purecap",
         ),
     )
 
 
-def test_pre_rvy_tier0_plan_invariants_and_inactive_secondary_tiers() -> None:
-    """Pre-RVY Tier-0 plan preserves coverage/disjointness invariants and keeps secondary tiers inactive."""
+def test_tier0_plan_invariants_and_inactive_secondary_tiers() -> None:
+    """The default plan keeps shared and local builds disjoint with secondary tiers inactive."""
     jobs = workflow_jobs()
     vectors = ci_sim_plan.push_vectors()
     producers, consumers = ci_sim_plan.plan(
@@ -472,7 +473,7 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
     assert len(sec_scalar["tier2_matrix"]["include"]) == 1
     t2_row = sec_scalar["tier2_matrix"]["include"][0]
     assert t2_row["config_profile"] == "rvy-purecap"
-    assert t2_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
+    assert t2_row["slang_defines"] == "FROST_RVY=1"
     assert t2_row["profile_env"] == {}
     for row in rows_scalar:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
@@ -627,7 +628,7 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
     )
     assert len(t3["tier2_weekly_matrix"]["include"]) == 1
     t2_weekly_row = t3["tier2_weekly_matrix"]["include"][0]
-    assert t2_weekly_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
+    assert t2_weekly_row["slang_defines"] == "FROST_RVY=1"
     assert t2_weekly_row["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
     for key in (
         "tier3_verilator_matrix",
@@ -736,7 +737,7 @@ def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
         display_name="RVY hybrid",
         tier=1,
         enabled=True,
-        verilator_extra_args=("+define+FROST_RVY",),
+        verilator_extra_args=("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"),
         supports_vector=False,
     )
     scalar_rows = ci_verilator.tier3_matrix(scalar_profile)["include"]
@@ -749,7 +750,7 @@ def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
         display_name="RVY hybrid",
         tier=1,
         enabled=True,
-        verilator_extra_args=("+define+FROST_RVY",),
+        verilator_extra_args=("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"),
         supports_vector=True,
     )
     vec_rows = ci_verilator.tier3_matrix(vec_profile)["include"]
@@ -763,16 +764,22 @@ def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
 @pytest.mark.parametrize(
     ("profile_args", "profile_env"),
     [
-        pytest.param(("+define+FROST_RVY",), (), id="plusdefine"),
+        pytest.param(
+            ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), (), id="plusdefine"
+        ),
         pytest.param(("-GRVY=1",), (), id="param-g"),
-        pytest.param(("-DFROST_RVY=1", "-GRVY_HYBRID=1"), (), id="mixed-define-g"),
+        pytest.param(
+            ("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1", "-GVECTOR=1"),
+            (),
+            id="mixed-define-g",
+        ),
         pytest.param(
             (),
             (("MISALIGNED_HW", "0"),),
             id="env-misaligned-hw-0",
         ),
         pytest.param(
-            ("+define+FROST_RVY",),
+            ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"),
             (("MISALIGNED_HW", "0"), ("SIM_MEM_SIZE_BYTES", "134217728")),
             id="args-plus-tracked-env",
         ),

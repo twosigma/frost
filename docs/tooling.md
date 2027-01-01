@@ -227,21 +227,30 @@ from commit `0fe2e9c43233` of `rvy-0910-upstream`. The installation at
 for `l64pc128` and `l64pc128d`. The image sets `FROST_RVY_LLVM` to that
 directory. The release Clang is the `clang` on `PATH`.
 
-Set `FROST_PURECAP=1` to compile Hello World with capability pointers for the
-purecap simulation.
+Simulations use the hybrid RVY core by default. It starts in integer pointer
+mode, so Hello World runs with its usual integer ABI. Set `FROST_PURECAP=1`
+to compile the program with capability pointers. Its startup code switches
+to capability pointer mode on the same core.
 
 ```bash
-FROST_PURECAP=1 FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1 \
-  ./scripts/frost.py cocotb hello_world
+FROST_PURECAP=1 ./scripts/frost.py cocotb hello_world
 ```
 
-The [RVY directed programs](../sw/apps/rvy_directed) use the installed compiler
-and select their program ABI by profile. Use the hardware configuration for
-the selected profile.
+`FROST_PURECAP=1` requires RVY and the default `MEM_CONFIG=bram` configuration,
+which runs the program from on-chip memory. The compiler generates scalar
+code for capability pointers.
 
-`FROST_PURECAP=1` requires the default `MEM_CONFIG=bram` configuration, which
-runs the program from on-chip memory. The compiler generates scalar code for
-capability pointers.
+To run the integer program on a core without RVY, set `FROST_RVY=0`.
+
+```bash
+FROST_RVY=0 ./scripts/frost.py cocotb hello_world
+```
+
+`frost.py` passes both settings through to the simulator. See
+[simulation settings](../tests/README.md#environment-and-output) for how
+they interact with Verilator arguments. The
+[RVY directed programs](../sw/apps/rvy_directed) select their program ABI by
+profile. Use the hardware configuration for the selected profile.
 
 ### Building it outside the image
 

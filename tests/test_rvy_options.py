@@ -146,3 +146,78 @@ def test_synthesis_refuses_mov_load_steer_with_rvy(
         assert result.returncode != 0 and STEER_MESSAGE in result.stderr
     else:
         assert result.returncode == 0 and "accepted" in result.stdout, result.stderr
+
+
+@pytest.mark.parametrize("setting", [None, "0", "1"])
+def test_simulation_profile_agrees_with_both_makefiles(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None
+) -> None:
+    """An off model has no RVY defines. Reusing resolved options adds none."""
+    from sim_rvy import HYBRID_DEFINES, resolve_rvy_args, simulation_rvy_settings
+    from test_run_cocotb import CocotbRunner
+
+    monkeypatch.delenv("FROST_RVY", raising=False)
+    monkeypatch.delenv("FROST_PURECAP", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("FROST_RVY", setting)
+    raw = "-GVECTOR=1 +define+FROST_RVY_EXTERNAL_TAGS=1"
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", raw)
+    runner = CocotbRunner.for_test("hello_world")
+    enabled = setting != "0"
+    args = resolve_rvy_args(raw, os.environ)
+    assert args.split() == raw.split() + (list(HYBRID_DEFINES) if enabled else [])
+    assert resolve_rvy_args(args, os.environ) == args
+    assert runner._effective_rvy_profile() == ("hybrid" if enabled else "rvy0")
+    assert not runner._purecap_app_build()
+    assert simulation_rvy_settings(args, os.environ) == {
+        "FROST_RVY": int(enabled),
+        "FROST_RVY_HYBRID": int(enabled),
+        "FROST_RVY_EXTERNAL_TAGS": 1,
+    }
+    for path in ("tests", "hw/sim/native"):
+        result = subprocess.run(
+            [
+                "make",
+                "-s",
+                "--no-print-directory",
+                "-C",
+                path,
+                "-f",
+                "Makefile",
+                "-f",
+                "-",
+                "show-sim-selection",
+                f"ROOT={REPO_ROOT}",
+                "TOPLEVEL=frost",
+            ],
+            input="show-sim-selection:\n\t@echo 'OPTIONS=$(FROST_VERILATOR_EXTRA_ARGS)'\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        assert f"OPTIONS={args}" in result.stdout.splitlines()
+    monkeypatch.setenv("FROST_PURECAP", "1")
+    if enabled:
+        assert runner._purecap_app_build() and runner._hybrid_app_build()
+    else:
+        with pytest.raises(ValueError, match="needs RVY"):
+            runner._purecap_app_build()
+
+
+@pytest.mark.parametrize(
+    ("setting", "args"),
+    [
+        ("yes", ""),
+        ("0", "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"),
+        ("1", "-DFROST_RVY=0"),
+        ("1", "+define+OTHER+FROST_RVY_HYBRID=1"),
+        ("1", "-UFROST_RVY"),
+    ],
+)
+def test_refuse_mismatched_rvy_selection(setting: str, args: str) -> None:
+    """An unsupported setting must fail before either program or model builds."""
+    from sim_rvy import resolve_rvy_args
+
+    with pytest.raises(ValueError, match="FROST_RVY"):
+        resolve_rvy_args(args, {"FROST_RVY": setting})

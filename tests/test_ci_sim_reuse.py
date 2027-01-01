@@ -176,6 +176,7 @@ MODULES = (
     "ci_sim_models.py",
     "ci_sim_reuse.py",
     "ci_transfers.py",
+    "sim_rvy.py",
 )
 _MODULE_BYTES: dict[str, bytes] = {
     name: (ROOT / "tests" / name).read_bytes() for name in MODULES

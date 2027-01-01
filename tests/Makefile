@@ -1212,7 +1212,7 @@ endif
 RVY_PARAMETER_TOPLEVELS := coherence_array coherence_home_array coherence_store_buffer \
 	cpu_axi_master cpu_memory_fabric line_port_axi_bridge axi_behavioral_memory
 ifneq ($(filter $(TOPLEVEL),$(RVY_PARAMETER_TOPLEVELS)),)
-ifneq ($(filter +define+FROST_RVY=1 -DFROST_RVY=1,$(FROST_VERILATOR_EXTRA_ARGS)),)
+ifneq ($(RVY_OPTION_DEFINED),)
 	EXTRA_ARGS += -GRVY=1
 ifeq ($(TOPLEVEL),cpu_axi_master)
 	EXTRA_ARGS += -GUSER_BITS=4 -GCTAG_IDS=32

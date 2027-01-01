@@ -113,7 +113,10 @@ and its assertions.
 ## Running
 
 The frost image provides Sail RISC-V 0.17.1-frost-rvy (`sail_riscv_sim`) and
-`QCVEngine`. Run the commands below from the repository root.
+`QCVEngine`. Run the commands below from the repository root. Keep the
+default hybrid RVY core for both scalar and vector comparisons. If you set
+`FROST_RVY=0` for other simulations, unset it first. The reference expects
+RV64Y and Zyhybrid even for integer traces.
 
 ```bash
 ./scripts/frost.py run make -C tests clean

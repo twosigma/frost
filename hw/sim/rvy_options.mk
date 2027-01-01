@@ -12,19 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Use the same default and validation in direct Make builds, model producers,
+# native simulation and the cocotb runner. Quote flags such as -GFOO=1'b1.
+ifneq ($(MAKECMDGOALS),clean)
+rvy_selector := $(dir $(lastword $(MAKEFILE_LIST)))../../tests/sim_rvy.py
+rvy_quote = '$(subst ','"'"',$(1))'
+rvy_args := $(shell python3 -B $(call rvy_quote,$(rvy_selector)) \
+    $(call rvy_quote,$(FROST_VERILATOR_EXTRA_ARGS)) \
+    $(call rvy_quote,$(origin FROST_RVY)) $(call rvy_quote,$(FROST_RVY)))
+ifneq ($(.SHELLSTATUS),0)
+$(error Cannot resolve RVY simulation options)
+endif
+override export FROST_VERILATOR_EXTRA_ARGS := $(rvy_args)
+endif
+
 # Options that a purecap-only build cannot have. tests/Makefile and hw/sim/native/Makefile
 # include this file for the arguments of FROST_VERILATOR_EXTRA_ARGS. The design
 # refuses the same pair at elaboration (cpu_ooo), but Verilator reports
 # that stop as a warning, which -Wno-fatal would let through.
 #
-# The value of the last definition or parameter wins, as in Verilator. FROST_RVY
-# selects RVY whenever it is defined.
-rvy_option_value = $(lastword $(patsubst +define+$(1)=%,%,$(patsubst -D$(1)=%,%,$(filter \
-	+define+$(1)=% -D$(1)=%,$(FROST_VERILATOR_EXTRA_ARGS)))))
-RVY_OPTION_DEFINED := $(filter +define+FROST_RVY +define+FROST_RVY=% -DFROST_RVY \
-	-DFROST_RVY=%,$(FROST_VERILATOR_EXTRA_ARGS))
-RVY_HYBRID_OPTION_DEFINED := $(filter +define+FROST_RVY_HYBRID +define+FROST_RVY_HYBRID=% \
-	-DFROST_RVY_HYBRID -DFROST_RVY_HYBRID=%,$(FROST_VERILATOR_EXTRA_ARGS))
+# Preserve command order, including chained definitions and both -D spellings.
+rvy_defines := $(foreach arg,$(FROST_VERILATOR_EXTRA_ARGS),$(strip \
+    $(subst +, ,$(patsubst +define+%,%,$(filter +define+%,$(arg)))) \
+    $(patsubst -D%,%,$(filter -D%,$(arg))) \
+    $(patsubst --D%,%,$(filter --D%,$(arg)))))
+rvy_option_value = $(lastword $(patsubst $(1)=%,%,$(filter $(1)=%,$(rvy_defines))))
+RVY_OPTION_DEFINED := $(filter FROST_RVY=1,$(rvy_defines))
+RVY_HYBRID_OPTION_DEFINED := $(filter FROST_RVY_HYBRID=1,$(rvy_defines))
 ifneq ($(RVY_OPTION_DEFINED),)
 ifeq ($(RVY_HYBRID_OPTION_DEFINED),)
 ifneq ($(filter-out 0,$(call rvy_option_value,FROST_MOV_LOAD_STEER)),)

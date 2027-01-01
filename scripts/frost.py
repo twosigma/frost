@@ -1284,7 +1284,10 @@ def _argument_parser() -> argparse.ArgumentParser:
             "Run FROST development workflows in the pinned container without "
             "creating root-owned repository files. The native workflow translates "
             "its options into Make assignments. Doctor and check parse their own "
-            "options. Other tool workflows pass their arguments through."
+            "options. Other tool workflows pass their arguments through. "
+            "Simulations default to hybrid RVY and integer programs. "
+            "Set FROST_RVY=0 to simulate without RVY or FROST_PURECAP=1 to "
+            "compile a program with capability pointers."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
@@ -1293,6 +1296,8 @@ def _argument_parser() -> argparse.ArgumentParser:
   %(prog)s native hello_world
   %(prog)s native coremark --mem-config ddr --threads 4
   %(prog)s cocotb hello_world
+  FROST_PURECAP=1 %(prog)s cocotb hello_world
+  FROST_RVY=0 %(prog)s cocotb hello_world
   FROST_COCOTB_MEM_CONFIG=ddr %(prog)s cocotb hello_world
   %(prog)s pytest -m 'cocotb and cocotb_unit' -v
   %(prog)s formal --target trap_unit

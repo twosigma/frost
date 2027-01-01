@@ -101,6 +101,7 @@ ALLOWED_PROFILE_ENV_KEYS: frozenset[str] = frozenset(
         "FROST_FULL_VISIBILITY",
         "FROST_HANG_PROBE",
         "FROST_RETIRE_TRACE",
+        "FROST_RVY",
         "FROST_SAIL_RISCV_SIM",
         "MEMORY_LINK_STAGES",
         "MISALIGNED_HW",
@@ -134,8 +135,8 @@ class ConfigProfile:
 
 PROFILES: tuple[ConfigProfile, ...] = (
     ConfigProfile(
-        name="non-rvy",
-        display_name="non-RVY",
+        name="rvy-hybrid",
+        display_name="RVY hybrid",
         tier=0,
         enabled=True,
         verilator_extra_args=(),
@@ -148,17 +149,15 @@ PROFILES: tuple[ConfigProfile, ...] = (
         identity_check=False,
     ),
     ConfigProfile(
-        name="rvy-hybrid",
-        display_name="RVY hybrid",
+        name="non-rvy",
+        display_name="non-RVY",
         tier=1,
         enabled=False,
         verilator_extra_args=(),
-        env=(),
-        supports_vector=False,
+        env=(("FROST_RVY", "0"),),
+        supports_vector=True,
         software_abi="rv64gc",
         sail_config=DEFAULT_SAIL_CONFIG,
-        tier1_unit_mark="cocotb_unit_rvy",
-        tier1_formal_prefix="rvy_",
         elab_top="frost",
         slang_defines=(),
         identity_check=True,
@@ -249,6 +248,8 @@ def validate_profile_env_mapping(
             )
         if not isinstance(value, str) or any(c in value for c in ("\n", "\r", "\0")):
             raise ValueError(f"{context} key {key!r} has invalid value {value!r}")
+        if key == "FROST_RVY" and value not in ("0", "1"):
+            raise ValueError(f"{context} FROST_RVY must be 0 or 1")
         if key == "FROST_SAIL_RISCV_SIM" and not value.strip():
             raise ValueError(
                 f"{context} key 'FROST_SAIL_RISCV_SIM' must be non-empty "

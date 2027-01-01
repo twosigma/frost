@@ -385,6 +385,123 @@ def test_simulation_requires_matching_memory(
     assert error in capsys.readouterr().err
 
 
+def _simulation_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app: str
+) -> list[dict[str, str]]:
+    """Capture both Make environments without touching the real application."""
+    monkeypatch.syspath_prepend(str(SW.parent))
+    monkeypatch.syspath_prepend(str(SW / "common"))
+    monkeypatch.syspath_prepend(str(SW / "apps"))
+    import compile_app
+
+    directory = tmp_path / "sw/apps" / app
+    directory.mkdir(parents=True)
+    for name in ("Makefile", "sw.mem", "sw_ddr.mem"):
+        (directory / name).touch()
+    for name in ("FROST_RVY", "FROST_PURECAP", "FROST_VERILATOR_EXTRA_ARGS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(compile_app, "get_apps_directory", lambda: directory.parent)
+    monkeypatch.setattr(compile_app, "rvy_llvm_prefix", lambda: "/fixture/llvm")
+    environments: list[dict[str, str]] = []
+
+    def run(
+        command: list[str], *, env: dict[str, str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        environments.append(env.copy())
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compile_app.subprocess, "run", run)
+    return environments
+
+
+@pytest.mark.parametrize(
+    ("app", "arguments", "enabled", "purecap"),
+    [
+        ("hello_world", [], True, False),
+        ("hello_world", ["--native"], True, False),
+        ("hello_world", ["--native"], False, False),
+        ("hello_world", ["--purecap"], True, True),
+        ("cap_test", [], True, True),
+    ],
+)
+def test_simulation_program_abi(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    app: str,
+    arguments: list[str],
+    enabled: bool,
+    purecap: bool,
+) -> None:
+    """The same hybrid model runs ordinary and capability programs."""
+    environments = _simulation_build(tmp_path, monkeypatch, app)
+    import compile_app
+
+    if not enabled:
+        monkeypatch.setenv("FROST_RVY", "0")
+    assert compile_app.main([app, *arguments]) == 0
+    assert len(environments) == 2
+    for env in environments:
+        assert env["FROST_RVY"] == env["FROST_RVY_HYBRID"] == str(int(enabled))
+        assert (env.get("FROST_PURECAP") == "1") == purecap
+        assert (env.get("FROST_PURECAP_HYBRID") == "1") == purecap
+
+
+def test_tile_lsu_integer_program_uses_tagged_ddr(tmp_path: Path) -> None:
+    """Case 5 must fault at the end of usable DDR for the VLEN 128 program."""
+    app = "vec_tile_lsu_test"
+    with pytest.MonkeyPatch.context() as build:
+        environments = _simulation_build(tmp_path, build, app)
+        import compile_app
+
+        build.setenv("EXTRA_CFLAGS", "-DVEC_VLEN=128")
+        assert compile_app.main([app, "--mem-config", "ddr"]) == 0
+    flags = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "--eval",
+            "print-flags: ; @$(info $(CFLAGS)) :",
+            "print-flags",
+            "MEM_CONFIG=ddr",
+        ],
+        cwd=SW / "apps" / app,
+        env=environments[-1],
+        text=True,
+        timeout=20,
+    ).split()
+    assert "-DVEC_VLEN=128" in flags
+    assert "-DFROST_RVY_DESIGN=1" in flags
+    assert "-DFROST_RVY_TAG_TABLE=1" in flags
+    assert "-DFROST_TAG_GRANULE_BYTES=16" in flags
+
+
+@pytest.mark.parametrize("external", [0, 1])
+def test_simulation_tag_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, external: int
+) -> None:
+    """Only internal tags shorten the memory in the simulated device tree."""
+    environments = _simulation_build(tmp_path, monkeypatch, "opensbi_smoke")
+    import compile_app
+
+    memory = {
+        "FROST_RVY": 1,
+        "FROST_RVY_HYBRID": 1,
+        "FROST_RVY_EXTERNAL_TAGS": external,
+        "sparse_capacity_bits": 31,
+    }
+    monkeypatch.setenv("FROST_RVY_EXTERNAL_TAGS", str(1 - external))
+    assert compile_app.compile_app(
+        "opensbi_smoke", clean_first=True, simulation_memory=memory
+    )
+    assert len(environments) == 2
+    for env in environments:
+        assert env["FROST_RVY_EXTERNAL_TAGS"] == str(external)
+        assert env["FROST_LINUX_RVY_HYBRID"] == "1"
+        assert env["FROST_DDR_CAPACITY_LOG2_BYTES"] == "31"
+        assert int(env["FROST_SIM_DDR_BYTES"]) == 1 << 31
+        assert int(env["FROST_LINUX_MEM_SIZE"]) == (1 << 31 if external else 0x7F000000)
+
+
 @pytest.mark.skipif(not shutil.which("spike"), reason="needs Spike")
 @pytest.mark.parametrize(
     "march",

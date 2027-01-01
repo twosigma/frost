@@ -74,6 +74,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/architecture_manifest.json",
     "tests/conftest.py",
     "tests/test_run_cocotb.py",
+    "tests/sim_rvy.py",
     "tests/ci_sim_models.py",
     "tests/ci_sim_plan.py",
     "tests/ci_sim_reuse.py",
@@ -116,6 +117,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "sw/apps/coremark_report.py",
     "sw/apps/riscv_toolchain.py",
     "scripts/frost.py",
+    "hw/sim/rvy_options.mk",
     "hw/sim/fix_verilator_mtask_ids.py",
     "hw/sim/fp_softfloat_ref.c",
     "hw/sim/frost_cocotb_visibility.vlt",
@@ -154,6 +156,8 @@ _DOC_EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 _NATIVE_HARNESS_EXTRA_FILES: tuple[str, ...] = (
+    "hw/sim/rvy_options.mk",
+    "tests/sim_rvy.py",
     "hw/sim/ddr_line_monitor.sv",
     "hw/sim/sim_assertions.cpp",
     "hw/sim/fix_verilator_mtask_ids.py",

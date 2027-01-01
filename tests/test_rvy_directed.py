@@ -115,7 +115,7 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert config.app_name == "rvy_directed"
             assert config.hdl_toplevel_module == "frost"
             assert config.python_test_module == "cocotb_tests.test_real_program"
-            # CI has no RVY compiler.
+            # Each directed program runs by name with its matching profile.
             assert not config.include_in_pytest
             tag_lane = (
                 RVY_DIRECTED_TAG_LANES.get(source) if profile == "purecap" else None
@@ -1180,7 +1180,7 @@ def test_expected_console_rejects_trailing_uart_after_drain(
 
 
 def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
-    """Pin the tests skipped in CI while FROST_RVY_LLVM is absent from the image."""
+    """Count compiler-gated builds and directed programs in all profiles."""
     import ast
 
     source = (ROOT / "tests/test_fpga_rvy_build.py").read_text(encoding="utf-8")
@@ -1313,7 +1313,8 @@ def _hybrid_incompatibility_kinds(
             kinds.add(f"directed_{directed_profile}")
 
     if cfg.python_test_module == "cocotb_tests.debug.test_debug_rvy":
-        kinds.add("purecap_startup")
+        if env.get("FROST_PURECAP") != "1":
+            kinds.add("purecap_startup")
     elif cfg.app_name == "cap_test" or (
         env.get("FROST_PURECAP") == "1" and env.get("FROST_PURECAP_HYBRID") != "1"
     ):
@@ -1379,10 +1380,13 @@ def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
         ),
         "new_tag_probe": replace(
             TEST_REGISTRY["fetch_prefetch_physical_limit_carry"],
+            verilator_extra_args=(),
             hybrid_incompatible_reason="",
         ),
         "new_reboot_marker": replace(
-            TEST_REGISTRY["vcu118_boot_chain"], hybrid_incompatible_reason=""
+            TEST_REGISTRY["vcu118_boot_chain"],
+            verilator_extra_args=(),
+            hybrid_incompatible_reason="",
         ),
         "new_full_ddr_walk": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
@@ -1396,7 +1400,7 @@ def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
             TEST_REGISTRY["rvy_directed_rvy0_csr_pmm"], hybrid_incompatible_reason=""
         ),
         "new_debug_rvy": replace(
-            TEST_REGISTRY["debug_rvy_test"], hybrid_incompatible_reason=""
+            TEST_REGISTRY["debug_rvy_test"], extra_env=(), hybrid_incompatible_reason=""
         ),
     }
     probe_missing, probe_unexpected = _audit_hybrid_registry(probes)

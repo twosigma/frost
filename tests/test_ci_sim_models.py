@@ -63,6 +63,7 @@ from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
 from vector_string_shards import STRING_CI_NAMES
 
 WORKFLOW = models.ROOT / ".github/workflows/ci.yml"
+RVY_DEFAULT = "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
 FAST_PYTHON_WEIGHT = 55.0
 CONSUMER_JOBS = (
     "test-verilator",
@@ -1397,6 +1398,7 @@ _NON_KEY_MAKEFILE_FROST_VARS = frozenset(
 )
 
 _MAKEFILE_BUILD_KNOB_PROBES: tuple[tuple[str, dict[str, str], dict[str, str]], ...] = (
+    ("FROST_RVY", {}, {"FROST_RVY": "0"}),
     ("WAVES", {}, {"WAVES": "1"}),
     ("FROST_COVERAGE", {}, {"FROST_COVERAGE": "1"}),
     (
@@ -2164,7 +2166,35 @@ def test_model_settings_preserve_assertion_overrides() -> None:
     """An explicit assertion override makes the order of the flags significant."""
     for args in ("--no-assert --assert", "--assert --no-assert"):
         env = {"FROST_VERILATOR_EXTRA_ARGS": args}
-        assert models.settings("cdb_arbiter", env)["FROST_VERILATOR_EXTRA_ARGS"] == args
+        assert (
+            models.settings("cdb_arbiter", env)["FROST_VERILATOR_EXTRA_ARGS"]
+            == f"{args} {RVY_DEFAULT}"
+        )
+
+
+@pytest.mark.parametrize("top", ["frost", "cpu_axi_master", "cdb_arbiter"])
+@pytest.mark.usefixtures("make_paths")
+def test_rvy_model_settings_replay_the_planned_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, top: str
+) -> None:
+    """A producer can replay a plan even with the opposite ambient setting."""
+    default = models.settings(top, {})
+    assert default["FROST_VERILATOR_EXTRA_ARGS"] == RVY_DEFAULT
+    assert default == models.settings(top, {"FROST_RVY": "1"})
+    assert default == models.settings(top, {"FROST_VERILATOR_EXTRA_ARGS": RVY_DEFAULT})
+    off = models.settings(top, {"FROST_RVY": "0"})
+    assert off["FROST_VERILATOR_EXTRA_ARGS"] == ""
+    assert models.group(default) != models.group(off)
+    for config, ambient in ((default, "0"), (off, "1")):
+        monkeypatch.setenv("FROST_RVY", ambient)
+        env = models._build_env(config, tmp_path)
+        assert models.settings(top, env) == config
+        if shutil.which("cocotb-config"):
+            command = _makefile_compile_command(tmp_path, config, top=top)
+            args = command["verilator"]
+            models._validate_model_arguments(args, config)
+            for flag in RVY_DEFAULT.split():
+                assert args.count(flag) == int(config == default)
 
 
 def _assert_makefile_frost_vars_covered() -> None:
@@ -2432,6 +2462,8 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("tests/Makefile", "TOPLEVEL ?= frost\n"),
         ("tests/cocotb_test_filter.mk", "# filter recipe\n"),
         ("tests/ci_sim_models.py", "# sim models\n"),
+        ("tests/sim_rvy.py", "# select simulation design\n"),
+        ("hw/sim/rvy_options.mk", "# simulation options\n"),
         ("tests/coverage_toggle.py", "# toggle\n"),
         ("tests/coverage_toggle.json", "{}\n"),
         ("tests/ci_transfers.py", "SIMULATOR_RETRY_DELAYS = (10, 30, 80)\n"),
@@ -2651,6 +2683,7 @@ def test_bundle_cache_key_tracks_native_rvv_latency(tmp_path: Path) -> None:
         key() == key(FROST_DDR_MODEL_SEED="rvv-1") == key(FROST_DDR_MODEL_SEED="rvv-2")
     )
     assert key(DDR_MODEL_LATENCY="40") != key(DDR_MODEL_LATENCY="80")
+    assert key() == key(FROST_RVY="1") != key(FROST_RVY="0")
 
 
 @pytest.mark.parametrize(
@@ -3118,19 +3151,21 @@ def test_bundle_cache_key_isolates_config_profiles(tmp_path: Path) -> None:
     tools_id = "image-" + "1" * 64
     base_env = {"VERILATOR_VERSION": "5.054", "FROST_VERILATOR_THREADS": "1"}
     configs = {
-        "non-rvy": models.settings("frost", {"FROST_RANDOM_START": "1"}),
+        "non-rvy": models.settings(
+            "frost", {"FROST_RANDOM_START": "1", "FROST_RVY": "0"}
+        ),
         "rvy-hybrid": models.settings(
             "frost",
             {
                 "FROST_RANDOM_START": "1",
-                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY",
+                "FROST_VERILATOR_EXTRA_ARGS": RVY_DEFAULT,
             },
         ),
         "rvy-purecap": models.settings(
             "frost",
             {
                 "FROST_RANDOM_START": "1",
-                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY +define+FROST_RVY_PURECAP",
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY=1",
             },
         ),
     }
@@ -4254,7 +4289,10 @@ def test_default_flag_canonicalization_edge_cases() -> None:
     canonical_grouped = models.settings(
         "frost", {"FROST_VERILATOR_EXTRA_ARGS": grouped_conflict}
     )
-    assert canonical_grouped["FROST_VERILATOR_EXTRA_ARGS"] == grouped_conflict
+    assert (
+        canonical_grouped["FROST_VERILATOR_EXTRA_ARGS"]
+        == f"{grouped_conflict} {RVY_DEFAULT}"
+    )
     compiled_grouped = models.compile_command(
         [
             "verilator",
@@ -4413,7 +4451,7 @@ def test_cross_slot_local_model_lifecycle(
         output="/workspace/.ci-cocotb-w0-123_456/sim_build",
         parameters=[
             *_TEST_FROST_PARAMETERS,
-            target["config"]["FROST_VERILATOR_EXTRA_ARGS"],
+            *target["config"]["FROST_VERILATOR_EXTRA_ARGS"].split(),
         ],
     )
     command = json.loads((build / "manifest.json").read_text())["command"]
@@ -4919,6 +4957,10 @@ def test_host_and_image_validate_the_same_slots(
         _write_cached_model(
             directory,
             top=top,
+            parameters=[
+                *(_TEST_FROST_PARAMETERS if top == "frost" else []),
+                *RVY_DEFAULT.split(),
+            ],
             source="../hw/rtl/defs.svh" if relative else _TEST_SOURCE,
             build=(
                 ["CXX=clang++", "LINK=clang++", f"{models.RUNTIME_SWITCH}=1"]
@@ -5247,7 +5289,7 @@ def test_allhit_requires_exact_normalized_cocotb_slots(
         "-GASYNC_CPU_CLOCK=1",
         "-GDrainWindowCheck=0",
         "-GVECTOR=1",
-        "+define+FROST_RVY",
+        *RVY_DEFAULT.split(),
     ],
 )
 def test_missing_model_argument_rebuilds_checksum_consistent_slot(
@@ -5267,11 +5309,15 @@ def test_missing_model_argument_rebuilds_checksum_consistent_slot(
     elif missing == "-GASYNC_CPU_CLOCK=1":
         inputs["FROST_CPU_PERIOD_PS"] = "5000"
         parameters.insert(0, missing)
-    elif missing in ("-GVECTOR=1", "+define+FROST_RVY"):
+    elif missing == "-GVECTOR=1":
         inputs["FROST_VERILATOR_EXTRA_ARGS"] = missing
         parameters.append(missing)
 
     config = models.settings(top, inputs)
+    if top == "reorder_buffer":
+        parameters = [*RVY_DEFAULT.split(), *parameters]
+    else:
+        parameters.extend(RVY_DEFAULT.split())
     key = models.group(config)
     batch = [{"key": key, "config": config}]
     tools = "image-" + "a" * 64

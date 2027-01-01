@@ -4616,7 +4616,9 @@ def test_uboot_reports_stop_text_separately_from_native_verdict(
         )
         return SimpleNamespace(returncode=status)
 
-    monkeypatch.setattr(runner, "run", lambda *_: None)
+    commands: list[list[str]] = []
+    monkeypatch.delenv("FROST_RVY", raising=False)
+    monkeypatch.setattr(runner, "run", commands.append)
     monkeypatch.setattr(runner.subprocess, "run", run)
     assert (
         runner.main(
@@ -4636,14 +4638,21 @@ def test_uboot_reports_stop_text_separately_from_native_verdict(
     assert capsys.readouterr().out.splitlines()[-1] == (
         f"uboot_boot.py: {message} ({stop_reason}, exit {status})"
     )
+    assert "--rvy-hybrid" in commands[0]
+    assert (
+        f"FROST_VERILATOR_EXTRA_ARGS={runner.design_defines(False, True)}"
+        in commands[-1]
+    )
 
 
 @pytest.mark.parametrize("name", ["flash_boot", "uboot_boot"])
-def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
-    """The boot runners' designs: integer, purecap, and Zyhybrid.
+def test_boot_runners_build_the_design_of_each_profile(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The boot runners default to integer programs on Zyhybrid.
 
-    --hybrid adds both RVY defines, so the integer chain runs unchanged on the
-    hybrid design. uboot_boot.py also takes it with --purecap, for the purecap
+    FROST_RVY=0 selects the integer design without RVY.
+    uboot_boot.py also takes --hybrid with --purecap, for the purecap
     OpenSBI and U-Boot built for the same design, and gives both capability
     designs the sparse DDR model that holds the tag table, which flash_boot.py
     builds for every design.
@@ -4654,8 +4663,13 @@ def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
         design = runner.design_defines(purecap, hybrid)
         return list(design) if isinstance(design, tuple) else design.split()
 
+    monkeypatch.setenv("FROST_RVY", "0")
     integer = defines(False, False)
     assert not any("FROST_RVY" in word for word in integer)
+    with pytest.raises(ValueError, match="FROST_RVY=0"):
+        defines(False, True)
+    monkeypatch.delenv("FROST_RVY")
+    assert defines(False, False) == defines(False, True)
     ddr = (
         ["-DFROST_WIDE_DDR_TEST", "-DFROST_DDR_CAPACITY_LOG2_BYTES=31"]
         if name == "uboot_boot"
@@ -4720,7 +4734,7 @@ def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) ->
         packer.validate_platform_dtb(blob, rvy_hybrid=True, **checks)
 
 
-@pytest.mark.parametrize("design", [["--purecap"], ["--hybrid"]])
+@pytest.mark.parametrize("design", [[], ["--purecap"], ["--hybrid"]])
 def test_uboot_boot_keeps_capability_memory_below_the_tag_table(
     design: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

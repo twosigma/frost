@@ -30,8 +30,9 @@ COPY hw/sim/axi_behavioral_memory.sv /src/hw/sim/axi_behavioral_memory.sv
 COPY hw/sim/ddr_line_monitor.sv /src/hw/sim/ddr_line_monitor.sv
 COPY hw/sim/sim_assertions.cpp /src/hw/sim/sim_assertions.cpp
 COPY hw/sim/fix_verilator_mtask_ids.py /src/hw/sim/fix_verilator_mtask_ids.py
-# hw/sim/native/Makefile includes this file.
+# The native Makefile and the staged programs resolve the same RVY settings.
 COPY hw/sim/rvy_options.mk /src/hw/sim/rvy_options.mk
+COPY tests/sim_rvy.py /src/tests/sim_rvy.py
 COPY hw/sim/native /src/hw/sim/native
 COPY sw/common /src/sw/common
 COPY sw/lib /src/sw/lib
@@ -83,18 +84,14 @@ RUN set -eux; \
     }; \
     regions coremark /src/sw/apps/coremark/sw.elf /src/hw/sim/native/sim_build/apps/coremark_bram; \
     make -C /src/hw/sim/native stage-app APP=coremark MEM_CONFIG=ddr; \
-    stage_variant() { \
-        name="$1"; app="$2"; shift 2; \
-        make -C "/src/sw/apps/$app" clean >/dev/null; \
-        RISCV_PREFIX="${RISCV_PREFIX:-riscv64-linux-}" make -C "/src/sw/apps/$app" "$@"; \
-        mkdir -p "/src/hw/sim/native/sim_build/apps/$name"; \
-        cp "/src/sw/apps/$app/sw.mem" "/src/sw/apps/$app/sw64.mem" "/src/sw/apps/$app/sw_ddr.mem" \
-            "/src/hw/sim/native/sim_build/apps/$name/"; \
-        regions "$app" "/src/sw/apps/$app/sw.elf" "/src/hw/sim/native/sim_build/apps/$name"; \
-        make -C "/src/sw/apps/$app" clean >/dev/null; \
+    stage_raytrace() { \
+        dest="/src/hw/sim/native/sim_build/apps/$1"; \
+        make -C /src/hw/sim/native stage-app APP=raytrace MEM_CONFIG=bram \
+            RAYTRACE_SIZE="$2" APP_STAGE_DIR="$dest"; \
+        regions raytrace /src/sw/apps/raytrace/sw.elf "$dest"; \
     }; \
-    stage_variant raytrace_bram raytrace RAYTRACE_SIZE=full MEM_CONFIG=bram; \
-    stage_variant raytrace_small_bram raytrace RAYTRACE_SIZE=small MEM_CONFIG=bram; \
+    stage_raytrace raytrace_bram full; \
+    stage_raytrace raytrace_small_bram small; \
     mkdir -p /out/opt/frost-demo/bin; \
     g++ -std=c++17 -O2 -march=x86-64 -Wall -Wextra -static-libstdc++ -static-libgcc \
         -o /out/opt/frost-demo/bin/frost-show /src/demo/frost_show.cpp; \

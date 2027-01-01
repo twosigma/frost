@@ -71,6 +71,7 @@ _ISOLATED_ENV_VARS = {
     "FROST_RANDOM_START",
     "FROST_RANDOM_START_SEED",
     "FROST_RANDOM_START_VERILATOR_SEED",
+    "FROST_RVY",
     "FROST_VERILATOR_EXTRA_ARGS",
     "EXTRA_RUN_ARGS",
 }
@@ -164,6 +165,7 @@ def test_default_build_config_and_model_tag_unchanged_with_ambient_cocotb_env(
     assert clean_tag == "t1_a1_s0_host"
     assert ambient_tag == clean_tag
     assert "-DFROST_NATIVE_CACHED_START" in clean_cfg
+    assert "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1" in clean_cfg
     assert ambient_cfg.replace(str(ambient_sb), str(clean_sb)) == clean_cfg
     assert ambient_run.replace(str(ambient_sb), str(clean_sb)) == clean_run
     for absent in (

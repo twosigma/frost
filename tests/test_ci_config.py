@@ -36,6 +36,8 @@ import ci_sim_plan
 import native_benchmark_runner
 import slang_frontend as slang
 
+HYBRID_ARGS = ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1")
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -48,13 +50,28 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def test_default_profiles_pass_validation() -> None:
-    """Pre-RVY registry validates with non-rvy as sole active Tier-0 profile."""
+    """Only the hybrid profile runs, with the ordinary simulation defaults."""
     ci_config.validate_profiles(ci_config.PROFILES)
-    assert ci_config.default_profile().name == "non-rvy"
-    assert ci_config.default_profile().supports_vector is True
+    default = ci_config.default_profile()
+    assert default.name == "rvy-hybrid"
+    assert default.supports_vector is True
+    assert default.verilator_extra_args == ()
+    assert default.env == ()
     assert ci_config.secondary_profile() is None
     assert ci_config.tier2_profiles() == ()
-    assert [p.name for p in ci_config.enabled_profiles()] == ["non-rvy"]
+    assert ci_config.enabled_profiles() == (default,)
+
+    signature = ci_config.effective_build_signature(default)
+    assert signature[0] == HYBRID_ARGS
+    explicit = replace(default, env=(("FROST_RVY", "1"),))
+    assert ci_config.effective_build_signature(explicit) == signature
+    off = next(p for p in ci_config.PROFILES if p.name == "non-rvy")
+    assert off.tier == 1 and not off.enabled
+    assert off.verilator_extra_args == ()
+    assert ci_config.profile_env(off) == {"FROST_RVY": "0"}
+    args, settings = ci_config.effective_build_signature(off)
+    assert args == ()
+    assert dict(settings)["FROST_RVY"] == "0"
 
 
 @pytest.mark.parametrize(
@@ -176,7 +193,7 @@ def test_default_profiles_pass_validation() -> None:
                     tier=2,
                     enabled=True,
                     software_abi="rv64gc",
-                    verilator_extra_args=("+define+FROST_RVY_PURECAP",),
+                    verilator_extra_args=("+define+FROST_RVY=1",),
                 ),
             ),
             "software_abi='rv64y_purecap'",
@@ -375,6 +392,7 @@ def test_profile_env_forwarding_and_write_env_cli(tmp_path: Path) -> None:
                 json.dumps(
                     {
                         "MISALIGNED_HW": "0",
+                        "FROST_RVY": "0",
                         "FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim",
                     }
                 ),
@@ -386,7 +404,9 @@ def test_profile_env_forwarding_and_write_env_cli(tmp_path: Path) -> None:
         )
         == 0
     )
-    expected = "FROST_SAIL_RISCV_SIM=cheri_sail_riscv_sim\nMISALIGNED_HW=0\n"
+    expected = (
+        "FROST_RVY=0\nFROST_SAIL_RISCV_SIM=cheri_sail_riscv_sim\nMISALIGNED_HW=0\n"
+    )
     assert gh_env.read_text("utf-8") == expected
     assert docker_env.read_text("utf-8") == expected
 
@@ -414,6 +434,8 @@ def test_profile_env_forwarding_and_write_env_cli(tmp_path: Path) -> None:
         ci_config.write_profile_env({"FROST_VEC_SUM_UNIT": "1"})
     with pytest.raises(ValueError, match="must be non-empty"):
         ci_config.write_profile_env({"FROST_SAIL_RISCV_SIM": "   "})
+    with pytest.raises(ValueError, match="FROST_RVY must be 0 or 1"):
+        ci_config.write_profile_env({"FROST_RVY": "2"})
     with pytest.raises(ValueError, match="invalid value"):
         ci_config.write_profile_env({"MISALIGNED_HW": "0\nINJECTED=1"})
 
@@ -439,16 +461,16 @@ def test_slang_frontend_profile_defines_reach_read_slang(
             "slang_frontend.py",
             "--top",
             "frost",
-            "--define=-DFROST_RVY",
-            "--define=+define+FROST_RVY_PURECAP=1",
+            "--define=-DTEST_ENABLE",
+            "--define=+define+TEST_WIDTH=1",
         ],
     )
     assert slang.main() == 0
     assert len(captured_options) == 3
     for opts in captured_options:
         assert "--top frost" in opts
-        assert "-DFROST_RVY" in opts
-        assert "-DFROST_RVY_PURECAP=1" in opts
+        assert "-DTEST_ENABLE" in opts
+        assert "-DTEST_WIDTH=1" in opts
 
     with pytest.raises(ValueError, match="invalid --define"):
         slang.normalize_define("BAD DEFINE")
@@ -457,15 +479,14 @@ def test_slang_frontend_profile_defines_reach_read_slang(
 
 
 def test_resolve_profile_defaults_and_rejects_unknown_or_disabled() -> None:
-    """Unset/blank resolves to Tier 0; disabled and unknown profiles raise ValueError."""
-    assert ci_config.resolve_profile(None, {}).name == "non-rvy"
-    assert ci_config.resolve_profile("", {}).name == "non-rvy"
-    assert (
-        ci_config.resolve_profile(None, {"FROST_CI_PROFILE": "   "}).name == "non-rvy"
-    )
-    assert ci_config.resolve_profile("non-rvy").name == "non-rvy"
+    """Resolve empty names to Tier 0 and reject disabled and unknown profiles."""
+    assert ci_config.resolve_profile(None, {}).name == "rvy-hybrid"
+    assert ci_config.resolve_profile("", {}).name == "rvy-hybrid"
+    blank = {"FROST_CI_PROFILE": "   "}
+    assert ci_config.resolve_profile(None, blank).name == "rvy-hybrid"
+    assert ci_config.resolve_profile("rvy-hybrid").name == "rvy-hybrid"
     with pytest.raises(ValueError, match="disabled"):
-        ci_config.resolve_profile("rvy-hybrid")
+        ci_config.resolve_profile("non-rvy")
     with pytest.raises(ValueError, match="disabled"):
         ci_config.resolve_profile("rvy-purecap")
     with pytest.raises(ValueError, match="unknown configuration profile"):
@@ -473,13 +494,14 @@ def test_resolve_profile_defaults_and_rejects_unknown_or_disabled() -> None:
 
 
 def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
-    """Both Step-1 RVY activation and Step-3 default-flip registries validate."""
+    """Either simulation design can be the default in a synthetic registry."""
     stage1 = (
         ci_config.ConfigProfile(
             name="non-rvy",
             display_name="non-RVY",
             tier=0,
             enabled=True,
+            env=(("FROST_RVY", "0"),),
             supports_vector=True,
         ),
         ci_config.ConfigProfile(
@@ -487,7 +509,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="RVY hybrid",
             tier=1,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY",),
+            verilator_extra_args=HYBRID_ARGS,
             env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
             supports_vector=False,
             tier1_unit_mark="cocotb_unit_rvy",
@@ -498,7 +520,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY", "+define+FROST_RVY_PURECAP"),
+            verilator_extra_args=("+define+FROST_RVY=1",),
             supports_vector=False,
             software_abi="rv64y_purecap",
         ),
@@ -522,7 +544,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="non-RVY",
             tier=1,
             enabled=True,
-            verilator_extra_args=("-GRVY=0",),
+            env=(("FROST_RVY", "0"),),
             sail_config="verif/testrig/sail_frost_vlen256.json",
             supports_vector=True,
             identity_check=True,
@@ -532,7 +554,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("-GRVY_PURECAP=1",),
+            verilator_extra_args=("+define+FROST_RVY=1",),
             supports_vector=True,
             software_abi="rv64y_purecap",
         ),
@@ -686,6 +708,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     # and hw/sim/native/Makefile.
     makefile_text = (identity.ROOT / "tests/Makefile").read_text("utf-8")
     for rel in (
+        "hw/sim/rvy_options.mk",
         "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fp_softfloat_ref.c",
@@ -699,6 +722,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     native_makefile_text = (identity.ROOT / "hw/sim/native/Makefile").read_text("utf-8")
     for rel in (
         *identity.NATIVE_NON_RTL_FILES,
+        "hw/sim/rvy_options.mk",
         "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fix_verilator_mtask_ids.py",
@@ -837,11 +861,11 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
         display_name="RVY hybrid",
         tier=1,
         enabled=True,
-        verilator_extra_args=("+define+FROST_RVY",),
+        verilator_extra_args=HYBRID_ARGS,
         supports_vector=False,
         identity_check=True,
     )
-    # Build 23 synthetic sim_build directories (matching Step-1 Tier-1 model count).
+    # Build 23 synthetic sim_build directories for the mutation checks below.
     builds_root = tmp_path / "builds"
     digests: dict[str, str] = {}
     for idx in range(23):
@@ -1381,6 +1405,7 @@ def _synthetic_hybrid_profiles(
             display_name="non-RVY",
             tier=0,
             enabled=True,
+            env=(("FROST_RVY", "0"),),
             supports_vector=True,
         ),
         ci_config.ConfigProfile(
@@ -1388,7 +1413,7 @@ def _synthetic_hybrid_profiles(
             display_name="RVY hybrid",
             tier=1,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY",),
+            verilator_extra_args=HYBRID_ARGS,
             env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
             supports_vector=supports_vector,
             tier1_unit_mark="cocotb_unit_rvy",
@@ -1400,7 +1425,7 @@ def _synthetic_hybrid_profiles(
 def _sample_native_spec(
     *,
     threads: int = 4,
-    verilator_extra_args: str = "-GPERF_COUNTERS=1 +define+FROST_RVY",
+    verilator_extra_args: str = " ".join(("-GPERF_COUNTERS=1", *HYBRID_ARGS)),
     cxx: str = "clang++",
     sim_fast_maint: int = 1,
 ) -> tuple[str, dict[str, object]]:
@@ -1528,7 +1553,7 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
                 "mem_config": "ddr",
                 "verilator_threads": 1,
                 "config_profile": "rvy-hybrid",
-                "verilator_extra_args": "+define+FROST_RVY",
+                "verilator_extra_args": " ".join(HYBRID_ARGS),
                 "profile_env": {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"},
                 "shard": {
                     "name": "Real Programs (Single native)",
@@ -1583,11 +1608,9 @@ def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
             },
         ]
     }
-    native_k1, native_s1 = _sample_native_spec(
-        threads=4, verilator_extra_args="-GPERF_COUNTERS=1 +define+FROST_RVY"
-    )
+    native_k1, native_s1 = _sample_native_spec()
     native_k2, native_s2 = _sample_native_spec(
-        threads=1, verilator_extra_args="+define+FROST_RVY"
+        threads=1, verilator_extra_args=" ".join(HYBRID_ARGS)
     )
     native_models = {native_k1: native_s1, native_k2: native_s2}
     cocotb_key = "a" * 24
@@ -1734,6 +1757,8 @@ def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
         "hw/sim/native/frost_native.vlt",
         "hw/sim/native/frost_native_random_start.vlt",
         "hw/sim/native/tag_adapter.h",
+        "hw/sim/rvy_options.mk",
+        "tests/sim_rvy.py",
         "hw/sim/ddr_line_monitor.sv",
     ):
         target = repo / rel
@@ -1801,7 +1826,7 @@ def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
 
     # Mutating a native spec field (e.g. sim_fast_maint) busts identity_key.
     alt_k2, alt_s2 = _sample_native_spec(
-        threads=1, verilator_extra_args="+define+FROST_RVY", sim_fast_maint=0
+        threads=1, verilator_extra_args=" ".join(HYBRID_ARGS), sim_fast_maint=0
     )
     assert alt_k2 != native_k2
     assert (
@@ -2328,17 +2353,12 @@ def test_profile_sail_file_reaches_runner_and_identity(
     config["probe"] = 37
     path.write_text(json.dumps(config))
     monkeypatch.setattr(ci_config, "__file__", str(tmp_path / "tests" / "ci_config.py"))
-    base, hybrid, purecap = ci_config.PROFILES
-    hybrid = replace(
-        hybrid,
-        enabled=True,
-        verilator_extra_args=("-GRVY=1",),
-        sail_config="verif/testrig/custom.json",
-    )
+    base, hybrid = _synthetic_hybrid_profiles()
+    hybrid = replace(hybrid, sail_config="verif/testrig/custom.json")
     purecap = replace(
-        purecap,
+        ci_config.PROFILES[2],
         enabled=True,
-        verilator_extra_args=("-GRVY=2",),
+        verilator_extra_args=("+define+FROST_RVY=1",),
         sail_config=hybrid.sail_config,
     )
     profiles = (base, hybrid, purecap)

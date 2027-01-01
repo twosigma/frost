@@ -37,6 +37,9 @@
 _start:
     # UART base for print_string
     .ifdef FROST_PURECAP
+    .ifdef FROST_PURECAP_HYBRID
+    ymodeswy                    # hybrid reset starts in Integer Pointer Mode
+    .endif
     auipc   s0, 0               # PCC
     lui     t0, 0x40000
     yaddrw  s0, s0, t0          # the same authority at the UART's address

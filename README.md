@@ -158,17 +158,15 @@ the CHERI Alliance's model
 capability register operations in integer pointer mode. It reads back tags,
 bounds, permissions and sealing state after the operations.
 
-The [FPGA builds](fpga/README.md#rvy-design) include RVY. A simulation still
-needs two Verilog defines for it. This command compiles Hello World with
-capability pointers and simulates it:
+Simulations and [FPGA builds](fpga/README.md#rvy-design) enable RVY with
+`Zyhybrid` by default. The quick start uses integer pointers. This command builds
+and runs Hello World with capability pointers on the same core:
 
 ```bash
-FROST_PURECAP=1 \
-FROST_VERILATOR_EXTRA_ARGS='+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1' \
-  ./scripts/frost.py cocotb hello_world
+FROST_PURECAP=1 ./scripts/frost.py cocotb hello_world
 ```
 
-The
+Set `FROST_RVY=0` to simulate without RVY. The
 [tooling guide](docs/tooling.md#rvy-compiler) shows how to use the image's RVY
 compiler or build it on the host for FPGA work.
 

@@ -44,6 +44,8 @@ import native_result  # noqa: E402
 import random_start_sweep as sweep  # noqa: E402
 from test_run_cocotb import CocotbRunner, TEST_REGISTRY  # noqa: E402
 
+RVY_DEFAULT = "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+
 
 def _make_fake_binary(path: Path, body: str) -> Path:
     path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
@@ -232,6 +234,7 @@ def test_use_native_benchmark_fail_closed_exclusions() -> None:
     for cal_name in sorted(runner.NATIVE_CALIBRATED_VECTOR_TESTS):
         cfg = TEST_REGISTRY[cal_name]
         cal_env = dict(cfg.extra_env)
+        assert cal_env["FROST_RVY"] == "0", cal_name
         cal_kwargs: dict[str, Any] = {
             "hdl_toplevel_module": cfg.hdl_toplevel_module,
             "python_test_module": cfg.python_test_module,
@@ -321,6 +324,12 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
     }
     spec_base = runner.native_model_spec(env_base)
     spec_lq = runner.native_model_spec(env_lq)
+    assert spec_base["verilator_extra_args"] == RVY_DEFAULT
+    assert spec_base == runner.native_model_spec({**env_base, "FROST_RVY": "1"})
+    off = runner.native_model_spec({**env_base, "FROST_RVY": "0"})
+    assert off["verilator_extra_args"] == ""
+    assert runner.native_model_key(off) != runner.native_model_key(spec_base)
+    assert "FROST_RVY=0" in runner.native_make_command(off, Path("/tmp/native_sb"))
     assert spec_lq == spec_base
     assert runner.native_model_key(spec_lq) == runner.native_model_key(spec_base)
     assert runner.native_model_tag(spec_base) == "t1_a1_s0_r1_d1_x86_64_static"
@@ -340,7 +349,7 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
     assert spec_custom["sim_fast_maint"] == 0
     assert spec_custom["enable_cached_tier"] == 0
     assert spec_custom["misaligned_hw"] == 0
-    assert spec_custom["verilator_extra_args"] == "-GPERF_COUNTERS=1"
+    assert spec_custom["verilator_extra_args"] == f"-GPERF_COUNTERS=1 {RVY_DEFAULT}"
     assert spec_custom["cxx"] == "g++"
     assert runner.native_model_tag(spec_custom).startswith("t")
     cmd = runner.native_make_command(spec_custom, Path("/tmp/native_sb"))
@@ -348,7 +357,7 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
     assert "FROST_NATIVE_CXX=g++" in cmd
     assert "SIM_MEM_SIZE_BYTES=524288" in cmd
     assert "SIM_FAST_MAINT=0" in cmd
-    assert "FROST_VERILATOR_EXTRA_ARGS=-GPERF_COUNTERS=1" in cmd
+    assert f"FROST_VERILATOR_EXTRA_ARGS=-GPERF_COUNTERS=1 {RVY_DEFAULT}" in cmd
 
     # Vector native specs preserve canonical -GVECTOR=1 -GVLEN={128,256,512}.
     vec_keys: set[str] = set()
@@ -360,7 +369,8 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
                 "FROST_VERILATOR_EXTRA_ARGS": f"-GVLEN={width} --assert -GVECTOR=1",
             }
         )
-        assert vec_spec["verilator_extra_args"] == f"-GVECTOR=1 -GVLEN={width}"
+        expected = f"-GVECTOR=1 -GVLEN={width} {RVY_DEFAULT}"
+        assert vec_spec["verilator_extra_args"] == expected
         assert vec_spec["threads"] == threads
         assert vec_spec["random_start"] == 1
         assert vec_spec["runtime_ddr"] == 1
@@ -368,7 +378,7 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
         assert vec_spec["sim_mem_size_bytes"] == runner.DEFAULT_SIM_MEM_SIZE_BYTES
         vec_cmd = runner.native_make_command(vec_spec, Path("/tmp/native_vec"))
         assert f"THREADS={threads}" in vec_cmd
-        assert f"FROST_VERILATOR_EXTRA_ARGS=-GVECTOR=1 -GVLEN={width}" in vec_cmd
+        assert f"FROST_VERILATOR_EXTRA_ARGS={expected}" in vec_cmd
         vec_keys.add(runner.native_model_key(vec_spec))
     # Calibrated RANDOM_START=0 vector specs omit _r1 in model tag and strip
     # calibrated DDR timing pins so vec_perf_bench, vec_util_matrix, and
@@ -388,7 +398,10 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing(
         )
         assert cal_spec["random_start"] == 0
         assert cal_spec["threads"] == 4
-        assert cal_spec["verilator_extra_args"] == f"-GVECTOR=1 -GVLEN={width}"
+        assert (
+            cal_spec["verilator_extra_args"]
+            == f"-GVECTOR=1 -GVLEN={width} {RVY_DEFAULT}"
+        )
         assert runner.native_model_tag(cal_spec) == "t4_a1_s0_d1_x86_64_static"
         cal_cmd = runner.native_make_command(cal_spec, Path("/tmp/native_cal"))
         assert "RANDOM_START=0" in cal_cmd
@@ -448,6 +461,7 @@ def test_isolated_native_build_env_strips_ambient_vars() -> None:
         "FROST_DDR_TIMING_ARGS": "-GDDR_MODEL_LATENCY=99",
         "FROST_RANDOM_START_SEED": "abc",
         "FROST_RANDOM_START_VERILATOR_SEED": "123",
+        "FROST_RVY": "0",
         "EXTRA_RUN_ARGS": "--no-assert",
         "CXX_OPT_FAST": "-O3",
     }
@@ -1415,7 +1429,7 @@ def test_cocotb_runner_dispatches_vector_benchmarks_in_place(
         assert dispatched[-1]["runs"] == 1
         assert (
             dispatched[-1]["spec"]["verilator_extra_args"]
-            == f"-GVECTOR=1 -GVLEN={expected_vlen}"
+            == f"-GVECTOR=1 -GVLEN={expected_vlen} {RVY_DEFAULT}"
         )
     assert dispatched[0]["env"]["FROST_STRING_SHARD"] == "aligned_copy"
 

@@ -757,10 +757,16 @@ def test_dot4_program_build(
         assert os.environ["EXTRA_CFLAGS"] == f"-DDOT_DISABLED={disabled}"
     finally:
         runner.restore_environment()
-    expected = config_for(TEST_REGISTRY["vec_arith_test_v256"], {})
+    reference = TEST_REGISTRY["vec_arith_test_v256"]
     if disabled:
-        expected["FROST_VERILATOR_EXTRA_ARGS"] += " -DFROST_VECTOR_DOT4=0"
-    assert config_for(TEST_REGISTRY[name], {}) == expected
+        reference = replace(
+            reference,
+            verilator_extra_args=(
+                *reference.verilator_extra_args,
+                "-DFROST_VECTOR_DOT4=0",
+            ),
+        )
+    assert config_for(TEST_REGISTRY[name], {}) == config_for(reference, {})
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -1012,9 +1018,37 @@ def test_aperture_sweep_configuration(
     assert cfg.verilator_extra_args == (
         "-DFROST_WIDE_DDR_TEST",
         capacity_flag,
+        *(("+define+FROST_RVY_EXTERNAL_TAGS=1",) if exponent > 31 else ()),
         "--assert",
     )
-    assert dict(cfg.extra_env)["EXTRA_CFLAGS"].split() == [capacity_flag, *extra_flags]
+    env = dict(cfg.extra_env)
+    assert env["EXTRA_CFLAGS"].split() == [capacity_flag, *extra_flags]
+    assert (env.get("FROST_RVY_EXTERNAL_TAGS") == "1") == (exponent > 31)
+
+
+def test_rvfi_platform_uses_external_tags_for_real_and_injected_instructions() -> None:
+    """The RVFI fixture stores tags alongside data for both instruction sources."""
+    for name in (
+        "rvfi_dii",
+        "rvfi_memory",
+        "rvfi_memory_l1i32",
+        "presenter_mixed_page_word1",
+    ):
+        cfg = TEST_REGISTRY[name]
+        assert "+define+FROST_RVY_EXTERNAL_TAGS=1" in cfg.verilator_extra_args
+        if cfg.app_name:
+            assert dict(cfg.extra_env)["FROST_RVY_EXTERNAL_TAGS"] == "1"
+
+
+def test_physical_limit_prefetch_keeps_its_end_of_ddr_instruction_page() -> None:
+    """Match the simulator and firmware tag layout at the DDR boundary."""
+    for key in (
+        "fetch_prefetch_physical_limit_carry",
+        "fetch_prefetch_physical_limit_carry_4g",
+    ):
+        cfg = TEST_REGISTRY[key]
+        assert "+define+FROST_RVY_EXTERNAL_TAGS=1" in cfg.verilator_extra_args
+        assert dict(cfg.extra_env)["FROST_RVY_EXTERNAL_TAGS"] == "1"
 
 
 def test_required_jobs_and_slow_owners() -> None:

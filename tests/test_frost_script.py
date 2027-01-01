@@ -214,10 +214,20 @@ def test_a_host_rvy_compiler_path_is_not_forwarded(value: str, forwarded: bool) 
     assert "FROST_PURECAP" in names
 
 
+@pytest.mark.parametrize(
+    "simulation",
+    (
+        {},
+        {"FROST_RVY": "0"},
+        {"FROST_RVY": "1", "FROST_PURECAP": "0"},
+        {"FROST_PURECAP": "1"},
+        {"FROST_VERILATOR_EXTRA_ARGS": "-DFROST_RVY=1 -DFROST_RVY_HYBRID=1"},
+    ),
+)
 def test_simulator_environment_is_scoped_to_the_shortcut(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, simulation: dict[str, str]
 ) -> None:
-    """Each shortcut inherits its simulator settings by name in sorted order."""
+    """Forward simulation settings by name and leave defaults to the runner."""
     native = {
         "ASSERTIONS": "0",
         "SAVABLE": "1",
@@ -236,6 +246,7 @@ def test_simulator_environment_is_scoped_to_the_shortcut(
         "VERILATOR_NUMA_STRATEGY": "default",
     }
     common = {
+        **simulation,
         "FROST_RANDOM_START_SEED": "example",
         "FROST_REUSE_TOOLS_ID": "image-test",
         "FROST_YOSYS_GENERIC_TIMEOUT_SEC": "900",
