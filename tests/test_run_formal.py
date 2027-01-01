@@ -4233,9 +4233,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_fetch_check.sby",
-        "RVY partner fetch checks match the direct PCC check after either first "
-        "instruction length and on predicted targets. History selection matches the "
-        "registered packet through stalls and flushes",
+        "RVY fetch checks match the direct PCC check at the first PC, after either "
+        "first instruction length and on predicted targets. History selection matches "
+        "the registered packet through stalls and flushes",
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(

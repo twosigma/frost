@@ -2153,7 +2153,8 @@ module pd_stage #(
     logic after_short_q, after_long_q, target_q;
 
     // IF supplies the first PC before it has selected the sequential
-    // partner. Test both possible instruction lengths from that PC.
+    // partner. Use offset zero for that PC and two or four for the
+    // partner, sharing the high comparisons across all three checks.
     // Compare eight-byte groups before checking the offsets. The start
     // and either parcel end can reach at most the next group.
     function automatic logic [1:0] sequential_fault(input riscv_pkg::ypcc_chk_t c,
@@ -2210,8 +2211,8 @@ module pd_stage #(
     endfunction
 
     assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
-        riscv_pkg::ypcc_fetch_fault(
-            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
+        sequential_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active, 3'd0
         ),
         i_from_if_to_pd.fetch_fault,
         i_from_if_to_pd.fetch_fault_hi,
@@ -2240,7 +2241,7 @@ module pd_stage #(
          (o_from_pd_to_id.is_compressed ? after_short_q : after_long_q));
 
 `ifdef RVY_FETCH_CHECK_PROOF
-    // Check both candidate PCs even when neither is selected. Include
+    // Check all three PCs even when their slots are bubbles. Include
     // arbitrary bounds, odd addresses, address wrap and translation.
     wire [63:0] first_pc = i_from_if_to_pd.program_counter;
     wire [1:0] short_ref = riscv_pkg::ypcc_fetch_fault(
@@ -2248,6 +2249,9 @@ module pd_stage #(
     wire [1:0] long_ref = riscv_pkg::ypcc_fetch_fault(
         i_rvy_pcc_chk, first_pc + 64'd4, i_rvy_fetch_translation_active);
     always_comb begin
+      p_first_parcels :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd0) ==
+              riscv_pkg::ypcc_fetch_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active));
       p_short :
       assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd2) ==
               short_ref);
