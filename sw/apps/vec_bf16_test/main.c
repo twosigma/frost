@@ -427,9 +427,9 @@ static void vector_cases(void)
     ISSUE(0xee621457, 1, ~0ul);
     vt_enable_vector();
     verify(8, 1, 0, 0);
-    // Binary16 controls, including the two always-present Zvfhmin conversions.
+    // Binary16 controls. Scalar fli.h and two Zvfhmin conversions are legal in every build.
     ISSUE(0xb2621457, !FROST_VECTOR_ZVFH, 0);
-    ISSUE(0xf41000d3, !FROST_VECTOR_ZVFH, 0);
+    ISSUE(0xf41000d3, 0, 0);
     ISSUE(0x4a461457, 0, 0);
     ISSUE(0x4a2a10d7, 0, 0);
     ISSUE(0x4a2a90d7, !FROST_VECTOR_ZVFH, 0);
