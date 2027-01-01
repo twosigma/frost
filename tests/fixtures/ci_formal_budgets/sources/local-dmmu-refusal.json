@@ -1,0 +1,5 @@
+{
+  "local-dmmu-refusal": {
+    "description": "Single data MMU refusal mutation in the pinned frost image with three CPUs. The measurement uses pytest call duration and the container cgroup memory peak."
+  }
+}

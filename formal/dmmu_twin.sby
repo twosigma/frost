@@ -76,8 +76,8 @@ select -assert-count 190 t:$anyseq n:*_gold %i
 select -assert-count 190 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
-dmmu_twin: select -assert-min 600 @blk
-dmmu_twin: select -assert-min 28926 t:$equiv
+dmmu_twin: select -assert-min 622 @blk
+dmmu_twin: select -assert-min 29293 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset
