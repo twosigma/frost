@@ -32,6 +32,11 @@ PERMISSION_LOSSES = {
     1 << 17: (1 << 17) | (1 << 16),  # clearing X implies loss of ASR
     1 << 18: (1 << 18) | 0b110,  # clearing R implies loss of LM and LG
     1 << 6: 1 << 6,  # software-defined
+    0x1E: 0x1E,  # G, SL, LG and LM
+    0x10040: 0x10040,  # ASR and a software-defined permission
+    0x20010: 0x30010,  # X, G and the implied loss of ASR
+    0x40001: 0x4002F,  # without R and W, lose C and all three dependents
+    0x3C0: 0x3C0,  # all four software-defined permissions
 }
 
 
@@ -53,18 +58,36 @@ def trace(rng: random.Random, index: int) -> list[str]:
             lines.append(f'.assert rd_wdata == {expected:#x} "{name} result"')
 
     def load(n: int) -> None:
-        if n < 2048:
-            emit(n << 20 | tmp << 7 | 0x13, f"addi x{tmp}, x0, {n}", n)
-        else:
-            emit(n | tmp << 7 | 0x37, f"lui x{tmp}, {n >> 12}", n)
+        low = n & 0xFFF
+        assert low < 2048 and 0 <= n < 1 << 31
+        src = 0
+        if n >> 12:
+            emit((n - low) | tmp << 7 | 0x37, f"lui x{tmp}, {n >> 12}", n - low)
+            src = tmp
+        if low or not src:
+            emit(
+                low << 20 | src << 15 | tmp << 7 | 0x13,
+                f"addi x{tmp}, x{src}, {low}",
+                n,
+            )
 
-    def op(name: str, fun: int, rd: int, rs1: int, rs2: int) -> None:
+    def shifted(n: int, shift: int) -> int:
+        load(n)
+        word = shift << 20 | tmp << 15 | 1 << 12 | tmp << 7 | 0x13
+        emit(word, f"slli x{tmp}, x{tmp}, {shift}", n << shift)
+        return n << shift
+
+    def op(
+        name: str, fun: int, rd: int, rs1: int, rs2: int, expected: int | None = None
+    ) -> None:
         word = fun << 25 | rs2 << 20 | rs1 << 15 | rd << 7 | 0x7B
         if name == "yseale":
             operands = f"x{rd}, x{rs2}"
+        elif name in ("ymv", "yamask"):
+            operands = f"x{rd}, x{rs1}"
         else:
             operands = f"x{rd}, x{rs1}, x{rs2}"
-        emit(word, f"{name} {operands}")
+        emit(word, f"{name} {operands}", expected)
 
     def read(name: str, field: int, src: int, expected: int | None = None) -> None:
         word = 0xF400007B | field << 20 | src << 15 | result << 7
@@ -94,7 +117,7 @@ def trace(rng: random.Random, index: int) -> list[str]:
     op("ypermc", 0x13, cap, cap, tmp)
     read("ypermr", 1, cap, perms)
     read("ytagr", 4, cap, 1)
-    read("ymoder", 6, cap, int(mask != 1 << 17))
+    read("ymoder", 6, cap, (perms >> 17) & 1)
     op("yseale", 0x17, sealed, 0, cap)
     read("ytyper", 5, sealed, 1)
     read("ytagr", 4, sealed, 1)
@@ -130,6 +153,68 @@ def trace(rng: random.Random, index: int) -> list[str]:
     # here, so the next representable top above 4097 is 4104.
     read("ylenr", 3, value, 4104)
     read("yhir", 7, value)
+
+    # Use an aligned high address and lengths whose alignment masks are
+    # known without implementing compressed bounds. For a power 2^k, k >= 12,
+    # the exponent is k - 12. Three more bits store that exponent.
+    high = shifted(rng.randrange(8, 16), 60)
+    op("yadd", 0x03, cap, root, tmp, high)
+    op("ymv", 0x03, value, cap, 0, high)
+    op("yeq", 0x06, result, cap, value, 1)
+    offset = rng.randrange(1, 2048)
+    for delta, address in ((-offset, high - offset), (offset, high)):
+        word = (delta & 0xFFF) << 20 | value << 15 | 4 << 12 | value << 7 | 0x7B
+        emit(word, f"yaddi x{value}, x{value}, {delta}", address)
+    op("yeq", 0x06, result, cap, value, 1)
+    # YBNDSWI encodes 4096 as zero and lengths 1..255 directly.
+    size = rng.randrange(1, 256) if index % 2 else 4096
+    word = (0xE00 | (size & 0xFF)) << 20 | cap << 15 | 5 << 12 | value << 7 | 0x7B
+    emit(word, f"ybndswi x{value}, x{cap}, {size}", high)
+    read("ytagr", 4, value, 1)
+    read("ylenr", 3, value, size)
+    op("yss", 0x0E, result, root, value, 1)
+    op("yss", 0x0E, result, value, root, 0)
+    op("yeq", 0x06, result, value, cap, 0)
+    power = rng.randrange(13, 60)
+    wide = shifted(1, power)
+    alignment = 1 << (power - 9)
+    op("yamask", 0x78, result, tmp, 0, (1 << 64) - alignment)
+    op("ybndsw", 0x1B, value, cap, tmp, high)
+    read("ytagr", 4, value, 1)
+    read("ybaser", 0, value, high)
+    read("ytopr", 2, value, high + wide)
+    read("ylenr", 3, value, wide)
+    emit(1 << 20 | tmp << 15 | tmp << 7 | 0x13, f"addi x{tmp}, x{tmp}, 1", wide + 1)
+    op("ybndsw", 0x1B, value, cap, tmp)
+    read("ytagr", 4, value, 0)
+    op("ybndsrw", 0x23, value, cap, tmp)
+    read("ytagr", 4, value, 1)
+    read("ylenr", 3, value, wide + alignment)
+    read("yhir", 7, value)
+
+    # YMODEW changes a capability field without changing the executing mode.
+    op("ymodew", 0x2B, value, root, 0)
+    read("ymoder", 6, value, 0)
+    read("ytagr", 4, value, 1)
+    load(1)
+    op("ymodew", 0x2B, value, value, tmp)
+    op("yeq", 0x06, result, root, value, 1)
+    op("yseale", 0x17, sealed, 0, root)
+    op("ypermc", 0x13, value, sealed, 0)
+    op("yeq", 0x06, result, sealed, value, 1)
+    op("ypermc", 0x13, value, sealed, tmp)
+    read("ytagr", 4, value, 0)
+    op("ymodew", 0x2B, value, sealed, 0)
+    read("ytagr", 4, value, 0)
+    # A reserved bit in either metadata field survives a raw transfer but
+    # prevents YBLD from deriving a tagged capability, even from the root.
+    bit = rng.randrange(28, 43) if index % 2 else rng.randrange(53, 60)
+    malformed = shifted(1, bit)
+    op("yhiw", 0x01, value, cap, tmp, high)
+    read("yhir", 7, value, malformed)
+    read("ytagr", 4, value, 0)
+    op("ybld", 0x0F, value, root, value)
+    read("ytagr", 4, value, 0)
     return lines
 
 

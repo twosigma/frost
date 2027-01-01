@@ -37,8 +37,18 @@ def test_capability_traces(tmp_path: Path) -> None:
         assert int(lines[1].split()[1], 16) & ~0xF80 == 0x03F02073
         assert text.count(".4byte") == text.count(".assert trap == 0")
         for name in (
+            "yaddrw",
+            "yadd",
+            "yaddi",
             "ybndsw",
             "ybndsrw",
+            "ybndswi",
+            "yamask",
+            "ymv",
+            "ymoder",
+            "ymodew",
+            "yeq",
+            "yss",
             "ybaser",
             "ytopr",
             "ylenr",
@@ -53,6 +63,10 @@ def test_capability_traces(tmp_path: Path) -> None:
             "ytagr",
         ):
             assert f"# {name} " in text
+    assert any(
+        "ybndswi " in line and line.endswith(", 4096") for line in texts[0].splitlines()
+    )
+    assert any("yaddi " in line and ", -" in line for line in texts[0].splitlines())
     for mask in test_testrig.capabilities.PERMISSION_LOSSES.values():
         expected = test_testrig.capabilities.ROOT_PERMS & ~mask
         assert any(f'rd_wdata == {expected:#x} "ypermr ' in text for text in texts)
@@ -70,3 +84,19 @@ def test_capability_readbacks(tmp_path: Path, vlen: int | None) -> None:
     assert result.returncode == 0 and "No Failure" in result.stdout, (
         result.stdout[-2000:] + result.stderr[-2000:]
     )
+
+
+def test_capability_mask_assertion_detects_wrong_result(tmp_path: Path) -> None:
+    """The alignment mask has an oracle independent of the two Sail instances."""
+    directory = tmp_path / "traces"
+    (path,) = test_testrig.capabilities.write_tests(directory, 1, 42)
+    lines = path.read_text().splitlines()
+    index = next(
+        i for i, line in enumerate(lines) if '"yamask ' in line and "rd_wdata" in line
+    )
+    fields = lines[index].split()
+    fields[3] = hex(int(fields[3], 16) ^ 1)
+    lines[index] = " ".join(fields)
+    path.write_text("\n".join(lines) + "\n")
+    run = _compare_two_sail(tmp_path, directory, None, None)
+    assert run.returncode != 0 and 'Failed assert "yamask ' in run.stdout
