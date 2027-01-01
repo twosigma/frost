@@ -2150,6 +2150,7 @@ module tomasulo_wrapper #(
   logic mem_iss_refused;
   // The SQ and completion already take the shared PMA verdict last.
   logic mem_iss_refused_without_pma;
+  logic mem_iss_early_refusal, mem_iss_range_fault;
   // Translation can take a pending check. Its range result follows the
   // issue by one cycle and overrides a capability alignment fault.
   logic dmmu_iss_refused;
@@ -6088,8 +6089,8 @@ module tomasulo_wrapper #(
       deny1 = denied({bounds_q.top1, bounds_q.base1, ok_q, infinite_q});
     end
     assign mem_range_denied = bounds_q.a_hi ? deny1 : deny0;
-    assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
-        (decoded_q && mem_range_denied);
+    assign mem_iss_range_fault = decoded_q && mem_range_denied;
+    assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted || mem_iss_range_fault;
     // Only the faults already known at issue feed the bypass and S0.
     // The physical memory check belongs to the translated result.
     assign dmmu_iss_refused = !mem_iss_offset_ok || !permitted ||
@@ -6166,6 +6167,7 @@ module tomasulo_wrapper #(
 `endif
 `endif
 `else
+    assign mem_iss_range_fault = 1'b0;
     assign mem_iss_cheri_fault = 1'b0;
 `endif
 
@@ -6201,9 +6203,12 @@ module tomasulo_wrapper #(
     wire cap_region_ok = bare_cap_region_ok(
         mem_rs_issue_base, lq_effective_addr, mem_iss_is_cap_atomic, LOW_RAM_CAPS
     );
-    assign mem_iss_refused_without_pma = mem_iss_cheri_fault ||
-        (mem_iss_is_cap &&
-         ((|lq_effective_addr[3:0]) || (!i_translation_active && !cap_region_ok)));
+    // The MMU input already covers authority, offset and capability
+    // alignment. Add the bare region check in parallel with the range
+    // comparison. A range fault still takes priority over an access fault.
+    assign mem_iss_early_refusal = dmmu_iss_refused ||
+        (!i_translation_active && mem_iss_is_cap && !cap_region_ok);
+    assign mem_iss_refused_without_pma = mem_iss_early_refusal || mem_iss_range_fault;
     assign mem_iss_refused = mem_iss_refused_without_pma ||
         (!i_translation_active && mem_iss_is_cap && !store_addr_pma_ok);
     assign mem_iss_cap_fault = mem_iss_refused && !mem_iss_cheri_fault;
@@ -6377,6 +6382,8 @@ module tomasulo_wrapper #(
     assign mem_iss_cheri_fault = 1'b0;
     assign mem_iss_cap_fault = 1'b0;
     assign mem_iss_refused_without_pma = 1'b0;
+    assign mem_iss_early_refusal = 1'b0;
+    assign mem_iss_range_fault = 1'b0;
     assign mem_iss_refused = 1'b0;
     assign mem_iss_is_cap = 1'b0;
     assign mem_iss_store_hi_tag = '0;
@@ -6621,13 +6628,15 @@ module tomasulo_wrapper #(
   // never commits or drains.
   riscv_pkg::sq_addr_update_t sq_addr_update;
   logic sq_addr_update_capture_valid;
-  // Untranslated address and data updates take the PMA check last: the
-  // issue and alignment terms are prepared first. This equals the issue
-  // without store_misalign_issue.
-  (* keep = "true" *) logic store_update_without_pma;
-  assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
-      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&
+  // Prepare the common address and data gate without waiting for the
+  // bounds comparison. The selected range result and the PMA verdict
+  // can then veto both updates together, including a store-conditional.
+  (* keep = "true" *) logic store_update_eligible;
+  assign store_update_eligible = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
+      !(riscv_pkg::RVY && mem_iss_early_refusal) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
+  logic store_update_without_pma;
+  assign store_update_without_pma = store_update_eligible && !mem_iss_range_fault;
 `ifndef SYNTHESIS
 `ifdef FORMAL
   always_comb

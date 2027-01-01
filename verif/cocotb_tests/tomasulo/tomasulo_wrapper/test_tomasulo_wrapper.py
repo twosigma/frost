@@ -9977,6 +9977,41 @@ if RVY:
                 assert cdb.value == eff, name
         assert refused == 11, refused
 
+        # Isolate the bounds veto from PMA and the ordinary alignment trap.
+        # The second interval ends at 2**64. The last four bytes fit, but
+        # the other four bytes of the doubleword would wrap to address zero.
+        for name, addr, meta, lo, hi in (
+            ("empty", base, _Y_ROOT | (1 << 26) | 0x1000, base, base),
+            (
+                "wrap",
+                MASK_XLEN - 3,
+                _Y_ROOT | (1 << 26) | 0x3FE0,
+                MASK_XLEN - 31,
+                1 << 64,
+            ),
+        ):
+            span = rvy_cap_model.decode(addr, meta)
+            assert not span.malformed and (span.base, span.top) == (lo, hi), name
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            await present_store_via_mem_rs(
+                dut_if,
+                tag=9,
+                base_addr=rvy_cap_model.pack(addr, meta),
+                store_data=0xDEAD_BEEF,
+                op=OP_SD,
+                mem_size=3,
+            )
+            assert not dut.store_update_without_pma.value, name
+            assert dut.mem_iss_cheri_fault.value, name
+            await dut_if.step()
+            cdb = dut_if.read_cdb_output()
+            if not cdb.valid:
+                cdb = await wait_for_cdb(dut_if)
+            assert cdb.valid and cdb.tag == 9 and cdb.exception, name
+            assert cdb.exc_cause == _CHERI_STORE and cdb.value == addr, name
+
     _CBO_BLOCK = 64
     _Y_CBO_INVAL_MARK = 1 << 1  # riscv_pkg::YMemCboInvalRmBit
 
