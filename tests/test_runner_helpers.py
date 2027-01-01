@@ -2410,3 +2410,27 @@ def test_no_lane_compiles_out_or_disables_assertions() -> None:
     disabling = {"--no-assert", "-no-assert", "+verilator+noassert"}
     for name, config in test_run_cocotb.TEST_REGISTRY.items():
         assert not disabling.intersection(config.verilator_extra_args), name
+
+
+@pytest.mark.parametrize("purecap, default", [("0", 500_000), ("1", 1_000_000)])
+@pytest.mark.parametrize("caller", [None, 321_987, 1_100_000])
+def test_sstvala_cycle_limit(
+    monkeypatch: pytest.MonkeyPatch, purecap: str, default: int, caller: int | None
+) -> None:
+    """Use the program's UART allowance unless the caller supplied a deadline."""
+    from real_program_limits import real_program_cycle_limit
+
+    monkeypatch.setenv("FROST_PURECAP", purecap)
+    if caller is None:
+        monkeypatch.delenv("COCOTB_MAX_CYCLES", raising=False)
+    else:
+        monkeypatch.setenv("COCOTB_MAX_CYCLES", str(caller))
+    runner = test_run_cocotb.CocotbRunner.for_test("sstvala_test")
+    try:
+        limit = real_program_cycle_limit(runner.app_name, runner.setup_environment())
+        assert limit == (default if caller is None else caller)
+        assert os.environ.get("COCOTB_MAX_CYCLES") == (
+            None if caller is None else str(caller)
+        )
+    finally:
+        runner.restore_environment()

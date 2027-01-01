@@ -2244,10 +2244,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Sstvala: mtval/stval hold the faulting instruction bits for every "
             "illegal-instruction source in M, S and U, delegated and not"
         ),
-        # The integer build ends at 0.42 million cycles a run. The RVY
-        # purecap build prints its 190 result lines at nearly twice the
-        # cycles a byte and had 160 printed at 0.5 million.
-        extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
     "sstvala_fault_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -14726,6 +14722,11 @@ class CocotbRunner:
         environment_variables = os.environ.copy()
         if self.hdl_toplevel_module == "frost":
             environment_variables.update(misa_expectations(self._raw_arguments()))
+
+        # The purecap build needs longer to print the 190 Sstvala results.
+        # Both UART runners honor an explicit limit for either executable.
+        if self.app_name == "sstvala_test" and self._purecap_app_build():
+            environment_variables.setdefault("COCOTB_MAX_CYCLES", "1000000")
 
         seed = os.environ.get(RANDOM_START_SEED_VARIABLE, "").strip()
         if seed:
