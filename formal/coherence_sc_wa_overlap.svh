@@ -55,7 +55,8 @@ for (genvar slot = 0; slot < 2; slot++) begin : gen_overlap
       p_slot_exclusive : assert ($onehot0({take_w, take_probe, take_wa}));
       if (hart.wb_live[slot])
         p_slot_identity :
-        assert (hart.gen_put[slot].put.frozen_q.put_id == 1'(slot) &&
+        assert (hart.gen_put[slot].put.ack_addr_q == hart.gen_put[slot].put.frozen_q.addr &&
+            hart.gen_put[slot].put.frozen_q.put_id == 1'(slot) &&
             hart.wb_addr[slot][4:0] == 0 && !hart.gen_put[slot].put.frozen_q.epoch);
       if (take_wa)
         p_slot_ack :

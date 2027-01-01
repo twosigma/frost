@@ -312,7 +312,9 @@ module coherence_l1d_put_formal #(
                  dut.wb_fatal[s], dut.gen_put[s].put.o_cancel_valid, dut.wb_absorb_ready[s]} ==
             {live[s], present[s], absorbed[s], ack_ready[s], fatal, cancel, absorb_ready});
         p_header :
-        assert ({frozen.hart, frozen.put_id, frozen.epoch, frozen.addr, frozen.maintenance} ==
+        assert (dut.gen_put[s].put.ack_addr_q == frozen.addr &&
+            reference.ack_addr_q == reference.frozen_q.addr &&
+            {frozen.hart, frozen.put_id, frozen.epoch, frozen.addr, frozen.maintenance} ==
             {packet[s].hart, packet[s].put_id, packet[s].epoch, packet[s].addr,
              packet[s].maintenance});
         if (live[s]) p_owned : assert (written && dut.wb[s] == packet[s]);

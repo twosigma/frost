@@ -55,6 +55,9 @@ module coherence_put_endpoint #(
   } phase_t;
   phase_t phase_q;
   coh_w_t freeze_in, frozen_q;
+  // Keep the acknowledgement comparison separate from the address used
+  // for W, probe absorption and local conflicts. Both copies freeze together.
+  (* dont_touch = "true" *) logic [ADDR_WIDTH-1:0] ack_addr_q;
   coh_wa_t ack_in;
   logic absorbed_q;
   logic [5:0] absorb_tid_q;
@@ -79,7 +82,7 @@ module coherence_put_endpoint #(
   (* keep = "true" *) wire ack_slot_match, ack_phase_match;
   for (genvar group = 0; group < AckAddrGroups; group++) begin : gen_ack_addr_equal
     localparam int unsigned Bits = ADDR_WIDTH - 8 * group < 8 ? ADDR_WIDTH - 8 * group : 8;
-    assign ack_addr_equal[group] = ack_in.addr[8*group+:Bits] == frozen_q.addr[8*group+:Bits];
+    assign ack_addr_equal[group] = ack_in.addr[8*group+:Bits] == ack_addr_q[8*group+:Bits];
   end
   assign ack_slot_match = ack_in.hart == 1'(HART) && ack_in.put_id == 1'(SLOT) &&
       ack_in.epoch == frozen_q.epoch;
@@ -92,11 +95,13 @@ module coherence_put_endpoint #(
     if (i_rst) begin
       phase_q <= Idle;
       frozen_q <= '0;
+      ack_addr_q <= '0;
       absorbed_q <= 1'b0;
       absorb_tid_q <= '0;
     end else begin
       if (i_freeze_valid && o_freeze_ready) begin
         frozen_q <= freeze_in;
+        ack_addr_q <= freeze_in.addr;
         absorbed_q <= 1'b0;
         phase_q <= Present;
       end
@@ -122,6 +127,7 @@ module coherence_put_endpoint #(
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen_q <= 1'b1;
+    if (reset_seen_q) assert (ack_addr_q == frozen_q.addr);
     if (reset_seen_q && !i_rst && o_w_valid && absorbed_q) assert (!i_w_ready);
   end
 `endif
@@ -134,7 +140,11 @@ module coherence_put_endpoint #(
     // The home masks an absorbed W until the keyed cancellation handshake.
     if (!i_rst && o_w_valid && absorbed_q) assume (!i_w_ready);
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
-      if ($past(i_freeze_valid && o_freeze_ready)) assert (frozen_q == $past(i_freeze));
+      assert (ack_addr_q == frozen_q.addr && (!$past(
+          i_freeze_valid && o_freeze_ready
+      ) || frozen_q == $past(
+          i_freeze
+      )));
       if ($past(o_w_valid && !i_w_ready && !(i_wa_valid && o_wa_ready))) begin
         assert (o_w_valid);
         assert (o_w == $past(o_w));

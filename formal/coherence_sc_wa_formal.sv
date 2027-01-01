@@ -1962,6 +1962,7 @@ module coherence_sc_wa_formal #(
         if (hart.wb_live[slot])
           p_inv_wb_aligned :
           assert (hart.wb_addr[slot][4:0] == 5'b0 &&
+              hart.gen_put[slot].put.ack_addr_q == hart.gen_put[slot].put.frozen_q.addr &&
               hart.gen_put[slot].put.frozen_q.hart == 1'b0 &&
               hart.gen_put[slot].put.frozen_q.put_id == 1'(slot) &&
               hart.gen_put[slot].put.frozen_q.epoch == 1'b0);

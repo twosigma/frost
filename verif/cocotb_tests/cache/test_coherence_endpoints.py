@@ -330,7 +330,7 @@ async def home_grant_and_absorbed_cancellation(dut: Any) -> None:
         b.wa(absorbed=1, slot=1),
         b.wa(absorbed=1, epoch=1),
         b.wa(absorbed=1, tid=1),
-        b.wa(absorbed=1, addr=b.addr + 32),
+        *(b.wa(absorbed=1, addr=b.addr ^ (1 << bit)) for bit in range(b.p)),
         b.wa(absorbed=0),
     ):
         await b.set(
@@ -406,6 +406,10 @@ async def put_selection_error_and_reset(dut: Any) -> None:
     )
     assert b.get("o_put0_wa_ready") == 0
     await b.tick(3)
+    # Even an ordinary error names the exact frozen address.
+    for bit in range(b.p):
+        await b.set(i_put0_wa=b.wa(error=1, addr=b.addr ^ (1 << bit)))
+        assert b.get("o_put0_wa_ready") == 0
     await b.set(i_put0_wa=b.wa(error=1))
     assert b.get("o_put0_wa_ready") == 1
     await b.tick()

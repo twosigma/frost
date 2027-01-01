@@ -105,7 +105,10 @@ for (genvar wb = 0; wb < 2; wb++) begin : gen_ack_owner
   wire [1:0] phase = dut.gen_put[wb].put.phase_q;
   always_ff @(posedge i_clk) begin
     if (!rst) begin
-      p_reply_ordinary : assert (!dut.gen_put[wb].put.absorbed_q);
+      // Keep the address tied even before W is accepted. Otherwise
+      // the first pending acknowledgement can start with a stale key.
+      p_reply_ordinary :
+      assert (!dut.gen_put[wb].put.absorbed_q && dut.gen_put[wb].put.ack_addr_q == frozen.addr);
       if (phase == 2'd1)  // Present
         p_reply_slot : assert (!frozen.hart && frozen.put_id == 1'(wb));
       if (ack_pending_q[wb])  // Accepted until the reply transfers.
