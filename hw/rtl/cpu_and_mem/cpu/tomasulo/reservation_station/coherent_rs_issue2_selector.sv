@@ -112,6 +112,8 @@ endmodule
 // With PRE_SPLIT=0 each row compares only against rows that outrank it.
 // Class and age determine that relation independently of readiness. A split
 // caller supplies the two ready sets separately, so both sets rank by age.
+// i_r_alu0_pre holds the ready non-branch rows of i_ready_p0 in either form.
+// The caller knows each row's class early and can qualify it with readiness.
 //
 // With USE_POP1=1 and transitive age ordering on live entries, port 1's
 // second-oldest non-branch candidate (popcount(older & ready) == 1) is
@@ -133,7 +135,7 @@ module rs_age_branch_selector #(
     input  logic [        DEPTH-1:0] i_ready_p0,
     input  logic [        DEPTH-1:0] i_ready_p1,
     input  logic [        DEPTH-1:0] i_r_br_pre = '0,
-    input  logic [        DEPTH-1:0] i_r_alu0_pre = '0,
+    input  logic [        DEPTH-1:0] i_r_alu0_pre,
     input  logic [        DEPTH-1:0] i_branch_class,
     input  logic [   AgeTriBits-1:0] i_age_tri,
     output logic [        DEPTH-1:0] o_p0_oh,
@@ -165,12 +167,10 @@ module rs_age_branch_selector #(
   // of readiness. A branch beats every non-branch, and age breaks ties
   // within a class. Split inputs instead supply independent class masks.
   logic [DEPTH-1:0] ahead[DEPTH];
-  logic [DEPTH-1:0] older_alu[DEPTH];
   for (genvar i = 0; i < int'(DEPTH); i++) begin : gen_priority
     for (genvar j = 0; j < int'(DEPTH); j++) begin : gen_competitor
       assign ahead[i][j] = PRE_SPLIT || (i_branch_class[i] == i_branch_class[j]) ?
           older[i][j] : i_branch_class[j];
-      assign older_alu[i][j] = older[i][j] && (PRE_SPLIT || !i_branch_class[j]);
     end
   end
 
@@ -178,11 +178,10 @@ module rs_age_branch_selector #(
   logic [DEPTH-1:0] r_alu0;
   logic [DEPTH-1:0] r_alu1;
   assign r_br   = PRE_SPLIT ? i_r_br_pre : (i_ready_p0 & i_branch_class);
-  assign r_alu0 = PRE_SPLIT ? i_r_alu0_pre : (i_ready_p0 & ~i_branch_class);
+  assign r_alu0 = i_r_alu0_pre;
   assign r_alu1 = B2B_PORT1 ? r_alu0 : (i_ready_p1 & ~i_branch_class);
 
   wire [DEPTH-1:0] primary_ready = PRE_SPLIT ? r_br : i_ready_p0;
-  wire [DEPTH-1:0] alu_ready = PRE_SPLIT ? r_alu0 : i_ready_p0;
   logic any_br;
   assign any_br = |r_br;
 
@@ -211,9 +210,9 @@ module rs_age_branch_selector #(
       wire b0 = (K0 + 1 < int'(DEPTH)) ? (primary_ready[J0] & ahead[i][J0]) : 1'b0;
       wire b1 = (K1 + 1 < int'(DEPTH)) ? (primary_ready[J1] & ahead[i][J1]) : 1'b0;
       wire b2 = (K2 + 1 < int'(DEPTH)) ? (primary_ready[J2] & ahead[i][J2]) : 1'b0;
-      wire a0 = (K0 + 1 < int'(DEPTH)) ? (alu_ready[J0] & older_alu[i][J0]) : 1'b0;
-      wire a1 = (K1 + 1 < int'(DEPTH)) ? (alu_ready[J1] & older_alu[i][J1]) : 1'b0;
-      wire a2 = (K2 + 1 < int'(DEPTH)) ? (alu_ready[J2] & older_alu[i][J2]) : 1'b0;
+      wire a0 = (K0 + 1 < int'(DEPTH)) ? (r_alu0[J0] & older[i][J0]) : 1'b0;
+      wire a1 = (K1 + 1 < int'(DEPTH)) ? (r_alu0[J1] & older[i][J1]) : 1'b0;
+      wire a2 = (K2 + 1 < int'(DEPTH)) ? (r_alu0[J2] & older[i][J2]) : 1'b0;
       assign primary_any3[t] = b0 | b1 | b2;
       assign alu0_any3[t] = a0 | a1 | a2;
     end
@@ -229,9 +228,9 @@ module rs_age_branch_selector #(
         localparam int unsigned J0 = (K0 < i) ? K0 : (K0 + 1);
         localparam int unsigned J1 = (K1 < i) ? K1 : (K1 + 1);
         localparam int unsigned J2 = (K2 < i) ? K2 : (K2 + 1);
-        wire a0 = (K0 + 1 < int'(DEPTH)) ? (alu_ready[J0] & older_alu[i][J0]) : 1'b0;
-        wire a1 = (K1 + 1 < int'(DEPTH)) ? (alu_ready[J1] & older_alu[i][J1]) : 1'b0;
-        wire a2 = (K2 + 1 < int'(DEPTH)) ? (alu_ready[J2] & older_alu[i][J2]) : 1'b0;
+        wire a0 = (K0 + 1 < int'(DEPTH)) ? (r_alu0[J0] & older[i][J0]) : 1'b0;
+        wire a1 = (K1 + 1 < int'(DEPTH)) ? (r_alu0[J1] & older[i][J1]) : 1'b0;
+        wire a2 = (K2 + 1 < int'(DEPTH)) ? (r_alu0[J2] & older[i][J2]) : 1'b0;
         assign alu0_two3[t] = (a0 & a1) | (a0 & a2) | (a1 & a2);
       end
       assign r_no_two[i] = r_alu0[i] & ~(|alu0_two3);

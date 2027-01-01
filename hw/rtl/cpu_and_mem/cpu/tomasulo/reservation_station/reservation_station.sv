@@ -1168,6 +1168,7 @@ module reservation_station #(
       CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && PREPARE_ISSUE_CONTROLS;
   localparam bit PrefillPayload = PredecodeAddress && ISSUE_CDB_TAG_SHADOW &&
       BROADCAST_FREE_SOURCE_VALUES && SPECULATIVE_DATA_WRITES;
+  localparam int unsigned ShiftImmLsb = PayloadWidth - riscv_pkg::InstrOpWidth - XLEN;
   logic [PayloadWidth-1:0] payload_row[DEPTH];
   logic [DEPTH-1:0] payload_first;
 `endif
@@ -1209,15 +1210,21 @@ module reservation_station #(
     localparam int unsigned RamPayloadWidth = PayloadWidth - riscv_pkg::InstrOpWidth;
     logic [riscv_pkg::InstrOpWidth-1:0] opcode;
 `ifdef FROST_RVY
+    logic [5:0] shift_imm;
     if (PrefillPayload) begin : gen_prefill_opcode
-      // Share the opcode with the second port's row bank.
+      // Share the opcode and the immediate's shift field with the second
+      // port's row bank. The primary shift amount reads the same rows.
       always_comb begin
         opcode = '0;
-        for (int row = 0; row < DEPTH; row++)
+        shift_imm = '0;
+        for (int row = 0; row < DEPTH; row++) begin
           opcode |= payload_row[row][PayloadWidth-1 -: riscv_pkg::InstrOpWidth] &
               {riscv_pkg::InstrOpWidth{primary_issue_onehot[row]}};
+          shift_imm |= payload_row[row][ShiftImmLsb+:6] & {6{primary_issue_onehot[row]}};
+        end
       end
     end else begin : gen_accepted
+      assign shift_imm = '0;
 `endif
       // The primary winner mask reads the opcode independently of the RAM address.
       coherent_rs_payload_store #(
@@ -1253,25 +1260,34 @@ module reservation_station #(
           .o_read_data(group_payload[g])
       );
     end
-    assign payload_rd_data = {opcode, group_payload[payload_group_idx]};
+    always_comb begin
+      payload_rd_data = {opcode, group_payload[payload_group_idx]};
+`ifdef FROST_RVY
+      if (PrefillPayload) payload_rd_data[ShiftImmLsb+:6] = shift_imm;
+`endif
+    end
 `ifndef SYNTHESIS
 `ifndef FORMAL
     logic [riscv_pkg::InstrOpWidth-1:0] reference_opcode;
+    logic [5:0] reference_shift_imm;
     mwp_dist_ram #(
         .ADDR_WIDTH($clog2(DEPTH)),
-        .DATA_WIDTH(riscv_pkg::InstrOpWidth),
+        .DATA_WIDTH(riscv_pkg::InstrOpWidth + 6),
         .NUM_WRITE_PORTS(2)
     ) reference_opcode_store (
         .i_clk,
         .i_write_enable({dispatch_fire_2, dispatch_fire}),
         .i_write_address({alloc_idx_2, free_idx}),
         .i_read_address(issue_idx),
-        .i_write_data({dispatch_op_2, dispatch_op}),
-        .o_read_data(reference_opcode)
+        .i_write_data({dispatch_op_2, dispatch_imm_2[5:0], dispatch_op, dispatch_imm[5:0]}),
+        .o_read_data({reference_opcode, reference_shift_imm})
     );
     always @(posedge i_clk) begin
       if (reset_seen_q && i_rst_n && issue_fire) begin
         p_primary_opcode_exact : assert (opcode == reference_opcode);
+        p_primary_shift_imm_exact :
+        assert (payload_rd_data[PayloadWidth-riscv_pkg::InstrOpWidth-XLEN+:6] ==
+                reference_shift_imm);
       end
     end
 `endif
@@ -2361,10 +2377,13 @@ module reservation_station #(
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
-  // counts the back-to-back lanes, for port 0.
+  // counts the back-to-back lanes, for port 0. issue_alu_ready_choice holds
+  // the nonbranch rows of the latter. A row's class is known from dispatch,
+  // so qualify it here, beside the wakeup, rather than in the age selector.
   assign issue_valid_case = {issue_cdb_2_valid, issue_cdb_valid};
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice[4];
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice_b2b[4];
+  (* keep = "true" *) logic [DEPTH-1:0] issue_alu_ready_choice[4];
   if (PREPARE_ISSUE_CONTROLS) begin : gen_issue_ready_choices
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
       localparam bit Valid0 = (valids & 1) != 0;
@@ -2390,6 +2409,9 @@ module reservation_station #(
         assign issue_ready_choice_b2b[valids][entry] = base &&
             (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
             (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
+        assign issue_alu_ready_choice[valids][entry] = base && !rs_is_branch_class[entry] &&
+            (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
+            (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
         assign issue_ready_choice[valids][entry] = B2B_PORT1 ?
             issue_ready_choice_b2b[valids][entry] :
             (base && (rs_src1_ready[entry] || src1_rep || src1_cdb_v) &&
@@ -2407,6 +2429,9 @@ module reservation_station #(
       p_primary_readiness_exact :
       assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready_unranked);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
+      p_alu_readiness_exact :
+      assert (issue_alu_ready_choice[issue_valid_case] ==
+          (entry_ready_unranked & ~rs_is_branch_class));
     end
 `endif
 `ifndef SYNTHESIS
@@ -2416,6 +2441,9 @@ module reservation_station #(
       p_primary_readiness_exact :
       assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready_unranked);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
+      p_alu_readiness_exact :
+      assert (issue_alu_ready_choice[issue_valid_case] ==
+          (entry_ready_unranked & ~rs_is_branch_class));
     end
 `endif
 `endif
@@ -2424,6 +2452,7 @@ module reservation_station #(
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
       assign issue_ready_choice[valids] = entry_ready_port1;
       assign issue_ready_choice_b2b[valids] = entry_ready_unranked;
+      assign issue_alu_ready_choice[valids] = entry_ready_unranked & ~rs_is_branch_class;
     end
   end
 
@@ -2442,7 +2471,7 @@ module reservation_station #(
             .i_ready_p0(issue_ready_choice_b2b[valids]),
             .i_ready_p1(issue_ready_choice[valids]),
             .i_r_br_pre('0),
-            .i_r_alu0_pre('0),
+            .i_r_alu0_pre(issue_alu_ready_choice[valids]),
             .i_branch_class(rs_is_branch_class),
             .i_age_tri(age_tri),
             .o_p0_oh(age_p0_oh_choice[valids]),
@@ -2481,7 +2510,7 @@ module reservation_station #(
           .i_ready_p0(entry_ready_unranked),
           .i_ready_p1(entry_ready_port1),
           .i_r_br_pre('0),
-          .i_r_alu0_pre('0),
+          .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
           .i_branch_class(rs_is_branch_class),
           .i_age_tri(age_tri),
           .o_p0_oh(age_p0_oh_live),
@@ -3732,14 +3761,24 @@ module reservation_station #(
           (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_lo;
           (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_hi;
           for (genvar valids = 0; valids < 4; valids++) begin : gen_b2b_choice
-            assign issue2_b2b_choice[valids] = {
-              |(src2_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
-              |(src2_b2b_0[Issue2Window-1:0] & onehot_choice[valids]),
-              |(src1_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
-              |(src1_b2b_0[Issue2Window-1:0] & onehot_choice[valids])
-            };
-            assign shift_uses_imm_choice[valids] =
-                |(rs_shift_uses_imm[Issue2Window-1:0] & onehot_choice[valids]);
+            // Read three entries per group, then OR the groups, so the
+            // selects settle no later than the operand they override.
+            localparam int unsigned Groups = (Issue2Window + 2) / 3;
+            (* keep = "true" *) logic [4:0] group_choice[Groups];
+            logic [4:0] choice;
+            for (genvar group = 0; group < Groups; group++) begin : gen_group
+              always_comb begin
+                group_choice[group] = '0;
+                for (int i = 3 * group; i < 3 * group + 3 && i < Issue2Window; i++)
+                  group_choice[group] |= {rs_shift_uses_imm[i], src2_b2b_1[i], src2_b2b_0[i],
+                      src1_b2b_1[i], src1_b2b_0[i]} & {5{onehot_choice[valids][i]}};
+              end
+            end
+            always_comb begin
+              choice = '0;
+              for (int group = 0; group < Groups; group++) choice |= group_choice[group];
+            end
+            assign {shift_uses_imm_choice[valids], issue2_b2b_choice[valids]} = choice;
           end
           assign b2b_lo = live_case[1] ?
               (live_case[0] ? issue2_b2b_choice[3] : issue2_b2b_choice[2]) :
@@ -4128,30 +4167,48 @@ module reservation_station #(
 `endif
 
       // Resolve each entry's CDB bypass before the one-hot operand read. Lane 0
-      // wins duplicate matches. With B2B_PORT1, apply the back-to-back ALU
-      // result at the final post-select mux stage, parameterized on ValW.
+      // wins duplicate matches. The grant arrives last, so it passes only a
+      // read of three entries per group and an OR of the groups. KEEP holds
+      // both levels; a chain through the entries would delay the grant. With
+      // B2B_PORT1, apply the back-to-back ALU result at the final post-select
+      // mux stage, parameterized on ValW.
       localparam int unsigned Port1HalfFlen = riscv_pkg::FLEN / 2;
+      localparam int unsigned ReadGroups = (Issue2Window + 2) / 3;
+      (* keep = "true" *) logic [ValW-1:0] issue2_src1_entry[Issue2Window];
+      (* keep = "true" *) logic [ValW-1:0] issue2_src2_entry[Issue2Window];
+      (* keep = "true" *) logic [ValW-1:0] issue2_src1_group[ReadGroups];
+      (* keep = "true" *) logic [ValW-1:0] issue2_src2_group[ReadGroups];
       (* keep = "true" *) logic [ValW-1:0] issue2_src1_non_b2b;
       (* keep = "true" *) logic [ValW-1:0] issue2_src2_non_b2b;
       wire [3:0] issue2_b2b_mux_lo = PREPARE_ISSUE_CONTROLS ?
           coherent_issue2_b2b_lo : issue2_b2b_sel;
       wire [3:0] issue2_b2b_mux_hi = PREPARE_ISSUE_CONTROLS ?
           coherent_issue2_b2b_hi : issue2_b2b_sel;
+      for (genvar entry = 0; entry < Issue2Window; entry++) begin : gen_issue2_entry
+        assign issue2_src1_entry[entry] = src1_cdb_bypass[entry] ? i_cdb.value :
+            src1_cdb_bypass_l1[entry] ? i_cdb_2.value : src1_resident[entry];
+        assign issue2_src2_entry[entry] = src2_cdb_bypass[entry] ? i_cdb.value :
+            src2_cdb_bypass_l1[entry] ? i_cdb_2.value : src2_resident[entry];
+      end
+      for (genvar group = 0; group < ReadGroups; group++) begin : gen_issue2_group
+        always_comb begin
+          issue2_src1_group[group] = '0;
+          issue2_src2_group[group] = '0;
+          for (int i = 3 * group; i < 3 * group + 3 && i < Issue2Window; i++) begin
+            issue2_src1_group[group] |= issue2_src1_entry[i] & {ValW{issue_sel_2[i]}};
+            issue2_src2_group[group] |= issue2_src2_entry[i] & {ValW{issue_sel_2[i]}};
+          end
+        end
+      end
       always_comb begin
         issue2_src1_non_b2b = '0;
         issue2_src2_non_b2b = '0;
+        for (int group = 0; group < ReadGroups; group++) begin
+          issue2_src1_non_b2b |= issue2_src1_group[group];
+          issue2_src2_non_b2b |= issue2_src2_group[group];
+        end
         issue2_src3_value_effective = '0;
         for (int i = 0; i < DEPTH; i++) begin
-          issue2_src1_non_b2b |= (src1_cdb_bypass[i] ? i_cdb.value :
-              src1_cdb_bypass_l1[i] ? i_cdb_2.value :
-              (src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(
-              src1_repair_sel[i]
-          ) : rs_src1_value[i]) & {ValW{issue_sel_2[i]}};
-          issue2_src2_non_b2b |= (src2_cdb_bypass[i] ? i_cdb.value :
-              src2_cdb_bypass_l1[i] ? i_cdb_2.value :
-              (src2_repair_sel[i] != 3'd0) ? repair_value_for_sel(
-              src2_repair_sel[i]
-          ) : rs_src2_value[i]) & {ValW{issue_sel_2[i]}};
           if (HAS_SRC3) begin
             issue2_src3_value_effective |= (src3_cdb_bypass[i] ? i_cdb.value :
                 src3_cdb_bypass_l1[i] ? i_cdb_2.value :
@@ -4228,23 +4285,24 @@ module reservation_station #(
       // priority and capture/hold lifetime.
       logic [5:0] coherent_shift_amount;
       if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_shift_amount
-        logic [5:0] shift_choice[DEPTH];
+        (* keep = "true" *) logic [5:0] shift_choice[Issue2Window];
+        (* keep = "true" *) logic [5:0] shift_group[ReadGroups];
         (* keep = "true" *) logic [5:0] coherent_shift_non_b2b;
-        for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
-          logic [ValW-1:0] operand;
-          assign operand = src2_cdb_bypass[entry] ? i_cdb.value :
-              src2_cdb_bypass_l1[entry] ? i_cdb_2.value :
-              (src2_repair_sel[entry] != 3'd0) ? repair_value_for_sel(
-              src2_repair_sel[entry]
-          ) : rs_src2_value[entry];
+        for (genvar entry = 0; entry < Issue2Window; entry++) begin : gen_entry
           assign shift_choice[entry] = rs_shift_uses_imm[entry] ?
-              rs_shift_imm[entry] : operand[5:0];
+              rs_shift_imm[entry] : issue2_src2_entry[entry][5:0];
+        end
+        for (genvar group = 0; group < ReadGroups; group++) begin : gen_group
+          always_comb begin
+            shift_group[group] = '0;
+            for (int i = 3 * group; i < 3 * group + 3 && i < Issue2Window; i++)
+              shift_group[group] |= shift_choice[i] & {6{issue_sel_2[i]}};
+          end
         end
         always_comb begin
           coherent_shift_non_b2b = '0;
-          for (int entry = 0; entry < DEPTH; entry++) begin
-            coherent_shift_non_b2b |= shift_choice[entry] & {6{issue_sel_2[entry]}};
-          end
+          for (int group = 0; group < ReadGroups; group++)
+            coherent_shift_non_b2b |= shift_group[group];
         end
         if (B2B_PORT1) begin : gen_shift_b2b_postmux
           assign coherent_shift_amount = coherent_shift_uses_imm ? coherent_shift_non_b2b :
@@ -5978,10 +6036,60 @@ module reservation_station #(
   // Move the immediate select ahead of the barrel. Capture exactly the
   // operand the ALU would use, including both CDB and ALU bypass lanes.
   if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && TRACK_INT_WRITEBACK_HINT) begin : gen_primary_shift
-    logic [6:0] controls;
-    assign controls = riscv_pkg::projected_shift_controls(riscv_pkg::instr_op_e'(pl_op_bits));
+    logic [5:0] amount;
+    if (PrefillPayload) begin : gen_row_amount
+      // Take the immediate or resolve the CDB lanes in every row while the
+      // rows are ranked. The winner then passes only a read of three rows
+      // per group and an OR before the ALU lanes. An idle port reads row
+      // zero like the packet, so decode the row's own payload fields.
+      localparam int unsigned ReadGroups = (DEPTH + 2) / 3;
+      wire [DEPTH-1:0] winner = primary_issue_onehot[DEPTH-1:0];
+      logic [DEPTH-1:0] row_takes_imm;
+      (* keep = "true" *) logic [5:0] row_amount[DEPTH];
+      (* keep = "true" *) logic [5:0] group_amount[ReadGroups];
+      (* keep = "true" *) logic [2:0] group_takes[ReadGroups];
+      (* keep = "true" *) logic [5:0] settled_amount;
+      (* keep = "true" *) logic takes_imm, takes_lane_0, takes_lane_1;
+      for (genvar row = 0; row < DEPTH; row++) begin : gen_entry
+        /* verilator lint_off UNUSEDSIGNAL */
+        wire [6:0] controls = riscv_pkg::projected_shift_controls(
+            riscv_pkg::instr_op_e'(payload_row[row][PayloadWidth-1 -: riscv_pkg::InstrOpWidth]));
+        /* verilator lint_on UNUSEDSIGNAL */
+        assign row_takes_imm[row] = controls[0];
+        // Merge the lanes as the primary operand does.
+        assign row_amount[row] = controls[0] ? payload_row[row][ShiftImmLsb+:6] :
+            (src2_cdb_bypass[row] || src2_cdb_bypass_l1[row]) ?
+            ((i_cdb.value[5:0] & {6{src2_cdb_bypass[row]}}) |
+             (i_cdb_2.value[5:0] & {6{src2_cdb_bypass_l1[row]}})) : src2_resident[row][5:0];
+      end
+      for (genvar group = 0; group < ReadGroups; group++) begin : gen_group
+        always_comb begin
+          group_amount[group] = '0;
+          group_takes[group]  = '0;
+          for (int row = 3 * group; row < 3 * group + 3 && row < DEPTH; row++) begin
+            group_amount[group] |= row_amount[row] & {6{winner[row]}};
+            group_takes[group] |= {row_takes_imm[row], src2_b2b_1[row], src2_b2b_0[row]} &
+                {3{winner[row]}};
+          end
+        end
+      end
+      always_comb begin
+        settled_amount = '0;
+        {takes_imm, takes_lane_1, takes_lane_0} = '0;
+        for (int group = 0; group < ReadGroups; group++) begin
+          settled_amount |= group_amount[group];
+          {takes_imm, takes_lane_1, takes_lane_0} |= group_takes[group];
+        end
+      end
+      assign amount = takes_imm ? settled_amount : takes_lane_0 ? i_b2b_value[5:0] :
+          takes_lane_1 ? i_b2b_value_2[5:0] : settled_amount;
+    end else begin : gen_packet_amount
+      logic [6:0] controls;
+      assign controls = riscv_pkg::projected_shift_controls(riscv_pkg::instr_op_e'(pl_op_bits));
+      assign amount   = controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
+    end
     always_ff @(posedge i_clk) begin
-      if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
+      if (fu_ready) o_issue_shift_amount <= amount;
     end
 `ifdef RVY_RS_SHIFT_PROOF
     // Check an arbitrary row against the binary write addresses.
@@ -6031,11 +6139,13 @@ module reservation_station #(
     // Derive the reference from the public issue packet, independently
     // of the lookup, bypass choices and shift register inputs. Before
     // the first load, both unreset payloads have arbitrary contents.
+    // The winner mask, one-hot in every reachable state, names row zero
+    // when nothing is ready.
     logic loaded = 1'b0;
     logic [6:0] packet_controls;
     assign packet_controls = riscv_pkg::projected_shift_controls(o_issue.op);
     always_ff @(posedge i_clk) begin
-      if (fu_ready) loaded <= 1'b1;
+      if (fu_ready) loaded <= $onehot(primary_issue_onehot);
       if (loaded) begin
         p_o_issue_shift_amount :
         assert (o_issue_shift_amount ==

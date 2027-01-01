@@ -327,10 +327,18 @@ fallback. Operand data still uses the four-entry group pick and index.
 Port 1 compares non-branches by age. It can select the oldest non-branch
 beside a branch, or use the candidate with exactly one older ready
 non-branch when port 0 takes the oldest. Triple reductions share the
-presence and population checks. Live CDB validity selects the prepared
+presence and population checks. The station prepares the ready
+non-branches together with each ready mask, since the class is known from
+dispatch. Live CDB validity selects the prepared
 outputs. The live one-hot grant drives both operand reads, the shift
 amount and the entry clear. Its separate `MAX_FANOUT` target of 48
 allows synthesis to replicate the grant near those consumers.
+
+Each entry chooses between its two CDB lanes and its stored value before
+the grant arrives. The grant then reads three entries per group, and an OR
+of the groups gives the operand. `KEEP` on both levels stops synthesis
+from chaining the grant through the entries. The shift amount and the
+back-to-back selects use the same two levels.
 
 The simulation checks the one-hot winner against a selector
 that ranks the two classes separately using live readiness. The local proof
@@ -376,7 +384,10 @@ of the final src2 value (including any post-select back-to-back ALU result when
 `B2B_PORT1=1`), decoded by `riscv_pkg::projected_shift_controls` as in the ALU.
 ALU2 shifts by this amount. In capability builds INT_RS also captures
 `o_issue_shift_amount` from port 0's selected immediate or final src2 on
-the same edge as its operands. Both ports keep their amounts on stalls.
+the same edge as its operands. Each entry picks its immediate, a CDB lane or
+its stored src2 first. The primary winner mask then reads that value in the
+same two levels, and a back-to-back result replaces it last unless the
+winner takes its immediate. Both ports keep their amounts on stalls.
 Without capabilities port 0's ALU derives its own amount.
 
 ## Back-to-back wakeup
@@ -467,13 +478,13 @@ read by the primary winner's one-hot mask. The INT station reads port 1's
 register bank with its own one-hot winner. Without capabilities, both
 register banks write on dispatch and slot 2 wins a same-row collision.
 
-With capabilities the INT station shares port 1's opcode field with
-port 0. Each free row captures a packet and its address preparation bit
-on every edge. The first free row takes slot 1 when it targets INT.
-All other free rows take slot 2. When slot 2 is alone it also takes
-the first free row. Accepted slots have space and distinct rows. Only acceptance
-makes a row valid, and occupied rows hold through stalls and flushes.
-Port 0's other fields still write on dispatch.
+With capabilities the INT station shares port 1's opcode field and the low
+six immediate bits with port 0. Each free row captures a packet and its
+address preparation bit on every edge. The first free row takes slot 1 when
+it targets INT. All other free rows take slot 2. When slot 2 is alone it
+also takes the first free row. Accepted slots have space and distinct rows.
+Only acceptance makes a row valid, and occupied rows hold through stalls and
+flushes. Port 0's other fields still write on dispatch.
 
 Stations with `PREPARE_ISSUE_CONTROLS=0` read port 1's payload from a
 separate distributed-RAM copy.
