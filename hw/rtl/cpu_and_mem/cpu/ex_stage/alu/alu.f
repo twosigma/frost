@@ -6,6 +6,7 @@
 
 # Fully pipelined multiplier (sign correction around the shared DSP-tiled
 # unsigned core, latency riscv_pkg::MulPipeDepth)
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
 
 # Iterative radix-16 divider (four quotient bits per cycle, quotient-length
