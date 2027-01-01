@@ -290,14 +290,22 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
         f"control_stall={control_stall} delays={delays} edges={dict(control.edges)}"
     )
 
-    if RVY:  # The grant of the side read is two cycles later.
-        delays = (delays[0] - 2, delays[1] - 2, delays[2] - 2)
-
-    trace = await replay(dut, delays)
+    # A pipeline change can move the DMA completions against C0 by a few
+    # cycles. Try the calibrated releases first and then their neighbours,
+    # nearest first, until the first DMA C takes the edge on which C0 arrives.
+    offsets = sorted(
+        ((dma, side) for dma in range(-2, 3) for side in range(-2, 3)),
+        key=lambda offset: (max(abs(step) for step in offset), offset),
+    )
+    for dma, side in offsets:
+        tried = (delays[0] + dma, delays[1] + dma, delays[2] + side)
+        trace = await replay(dut, tried)
+        if trace.edges["DMA C"][:1] == trace.edges["home C0 stalls"][:1]:
+            break
     overlap = sorted(set(trace.edges["DMA C"]) & set(trace.edges["home C0 stalls"]))
     assert overlap and len(trace.edges["home C0 stalls"]) > 1, (
         f"No DMA C / GetMZero C0 contention: link_stages={link_stages} "
-        f"delays={delays} edges={dict(trace.edges)}"
+        f"calibrated={delays} last={tried} edges={dict(trace.edges)}"
     )
     assert [entry[1:] for entry in trace.home_c_order] == [
         (DMA_QS[0], DMA_LINES[0]),
