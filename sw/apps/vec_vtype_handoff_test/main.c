@@ -22,6 +22,8 @@
 #define VEC_VLEN 256
 #endif
 
+static uint64_t image[3][VEC_VLEN / 64] __attribute__((aligned(64)));
+
 int main(void)
 {
     vt_enable_vector();
@@ -42,5 +44,20 @@ int main(void)
     VT_EQ(vt_trap_count, 0, "first vadd uses the new vtype");
     VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(0x18), "committed e64 m1");
     VT_EQ(VT_CSR_READ(vstart), 0, "arithmetic clears vstart");
+    /* The source registers have arbitrary reset contents. Save them without
+     * disturbing the initial vsetvl and vadd pair or depending on vl. */
+    __asm__ volatile("mv t5, %0\n"
+                     ".word 0x028f00a7\n" /* vs1r.v v1, (t5) */
+                     "mv t5, %1\n"
+                     ".word 0x028f0127\n" /* vs1r.v v2, (t5) */
+                     "mv t5, %2\n"
+                     ".word 0x028f01a7\n" /* vs1r.v v3, (t5) */
+                     :
+                     : "r"(image[0]), "r"(image[1]), "r"(image[2])
+                     : "t5", "memory");
+    VT_EQ(vt_trap_count, 0, "register image stores");
+    for (unsigned i = 0; i < VEC_VLEN / 64; i++) {
+        VT_EQ(image[0][i], image[1][i] + image[2][i], "v1 = v2 + v3 at e64");
+    }
     return vt_finish("vec_vtype_handoff_test");
 }

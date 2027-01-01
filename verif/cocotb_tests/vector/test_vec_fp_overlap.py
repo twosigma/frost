@@ -717,14 +717,16 @@ async def read_ahead_after_order_stall(dut: Any) -> None:
                 ]
             )
             await b.drain()
-            edges = [t for t, _ in b.launches[first + 1 :]]
-            assert len(edges) == 512 // sew
-            # The second row and all later rows must stream without gaps.
-            assert edges[-1] - edges[64 // sew] == len(edges) - 64 // sew - 1, (
-                name,
-                sew,
-                edges,
-            )
+            # Count from the older add, so delaying the younger instruction
+            # or its first row cannot shift the origin of the check. Two
+            # FP32 beats occupy a row. FP64 takes a single beat and needs
+            # four more clocks to refill after that first row.
+            add, *younger = b.launches[first:]
+            assert add[1] == 0
+            offsets = [6, *range(11, 18)] if sew == 64 else list(range(6, 22))
+            assert [(t - add[0], idx) for t, idx in younger] == [
+                (offset, 4 * beat) for beat, offset in enumerate(offsets)
+            ], (name, sew, add, younger)
 
 
 @cocotb.test()

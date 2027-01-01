@@ -2421,6 +2421,9 @@ async def test_dispatch_routes_to_each_rs_type(dut: Any) -> None:
     cocotb.log.info("=== Test: Dispatch Routes to Each RS Type ===")
     dut_if, model = await setup_test(dut)
 
+    # Leave all entries resident so each dispatch must change exactly one count.
+    dut_if.set_all_fu_ready(False)
+    expected = dict.fromkeys(ALL_RS_TYPES, 0)
     for rs_type in ALL_RS_TYPES:
         name = RS_NAMES[rs_type]
 
@@ -2453,18 +2456,15 @@ async def test_dispatch_routes_to_each_rs_type(dut: Any) -> None:
         await dut_if.step()
         dut_if.clear_rs_dispatch()
 
-        assert dut_if.rs_count_for(rs_type) == 1, (
-            f"{name}: count should be 1 after dispatch, got {dut_if.rs_count_for(rs_type)}"
-        )
-        assert not dut_if.rs_empty_for(rs_type), f"{name}: should not be empty"
-
-        for other in ALL_RS_TYPES:
-            if other != rs_type and other < rs_type:
-                pass
-            elif other != rs_type and other > rs_type:
-                assert dut_if.rs_empty_for(other), (
-                    f"{RS_NAMES[other]}: should be empty after dispatch to {name}"
-                )
+        expected[rs_type] += 1
+        for other, count in expected.items():
+            actual = dut_if.rs_count_for(other)
+            assert actual == count, (
+                f"{RS_NAMES[other]} after dispatch to {name}: got {actual}, expected {count}"
+            )
+            assert dut_if.rs_empty_for(other) == (count == 0), (
+                f"{RS_NAMES[other]}: wrong empty flag after dispatch to {name}"
+            )
 
     cocotb.log.info("=== Test Passed ===")
 

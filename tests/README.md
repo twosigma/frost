@@ -1313,7 +1313,8 @@ timeout reports the expected ROB sequence with all three instruction PCs.
 the delayed ROB in-flight indication, architectural reload, full flushes
 and checkpoint restore. `vec_vtype_handoff_test_v128/v256/v512` execute a
 register-form `vsetvl` immediately followed by `vadd.vv` from the reset
-`vill` state and check that no spurious trap occurs. With the vector unit,
+`vill` state. They check for spurious traps and save all three register
+images to check every 64-bit sum. With the vector unit,
 a simulation check in `cpu_ooo` compares the tracked nine-bit geometry at
 allocation with the CSR geometry at retirement. Configuration and CSR
 tests check the architectural upper bits separately.
@@ -6211,7 +6212,9 @@ conversion. A signaling NaN in either instruction checks both directions
 of flag isolation. Each case checks the blocked launch, consecutive lane
 results, enabled write bytes and the clock of the single invalid pulse.
 With ordinary read-ahead selected at four-lane VLEN 256, the order-stall
-case requires read-ahead and consecutive launches across the later rows.
+case measures every younger launch from the older add. FP32 streams 16
+beats from clock +6. FP64 launches at +6, refills and streams the other
+seven beats from +11. The bench also checks each beat's element index.
 The benches also check masked and widened register groups, mixed return
 latencies, competing broadcast and arithmetic writes, precise flags and
 reset. Both the default
