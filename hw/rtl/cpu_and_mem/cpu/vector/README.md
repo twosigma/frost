@@ -211,6 +211,10 @@ rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
 
 Initial and subsequent streamed beats share the operand extraction logic,
 whose byte offsets for the next capture are registered on the edge before it.
+The current instruction prepares the lane enables alongside the next phase.
+A newly accepted instruction overrides both decisions. A prefetched stream
+starts in extraction with all lanes enabled for capture. Otherwise the
+executor prepares the register read with those enables clear.
 Before the first mask read returns, the executor records which elements lie
 between the restart index and the exclusive limit. With mask skipping enabled,
 an empty first beat can select the next active beat's offsets in the same group.
