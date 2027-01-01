@@ -69,9 +69,12 @@ while the older one drains. Flush and CDB priority are unchanged.
 Without capabilities the link goes directly to RAM.
 
 The shared-link memory has separate staged allocation-address registers for
-the LVT write decode and read overrides. Both sample the same input on every
-edge, without a reset, flush or write-enable condition. Their initial values
-are unspecified; allocation establishes the staged address before a live read.
+the LVT write decode and read overrides. Each dispatch read shares the two
+halves of its LVT lookup across the word. Each group of up to 32 data bits
+has its own address copies, allocation matches and final bank select. The
+one-hot head reads use one address pair each to override individual rows.
+All copies sample the allocation addresses on every edge, including reset
+and flush. Their initial values are unspecified until the first edge.
 
 Both value implementations update their LVT one cycle after an allocation,
 which imposes one rule: no CDB write may target an entry in the cycle after
