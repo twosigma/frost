@@ -6631,7 +6631,10 @@ module tomasulo_wrapper #(
   // Prepare the common address and data gate without waiting for the
   // bounds comparison. The selected range result and the PMA verdict
   // can then veto both updates together, including a store-conditional.
-  (* keep = "true" *) logic store_update_eligible;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic store_update_eligible;
   assign store_update_eligible = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
       !(riscv_pkg::RVY && mem_iss_early_refusal) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
