@@ -1591,6 +1591,20 @@ def test_cache_flash_valid_storage() -> None:
 
 
 @pytest.mark.synthesis
+def test_coherent_l0_flags_lut_budget() -> None:
+    """Bound the cost of the store, fill and old-word choices together."""
+    queue = "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue"
+    _evaluate_module(
+        "read_verilog",
+        "coherent_l0_flags",
+        [f"{queue}/coherent_l0_flags.sv"],
+        {"DEPTH": 512, "TAG_WIDTH": 20},
+        [],
+        _mapped_budget("coherent_l0_flags", "LUT", 4600),
+    )
+
+
+@pytest.mark.synthesis
 def test_vec_mul_lane_byte_dsps() -> None:
     """Keep the DSP mapping request on all eight byte products."""
     vector = "hw/rtl/cpu_and_mem/cpu/vector"

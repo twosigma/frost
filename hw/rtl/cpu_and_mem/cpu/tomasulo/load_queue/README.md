@@ -689,6 +689,13 @@ unhashed index (8.01 and 4.01 under Sv39). The same-offset and line-per-page
 walks the hash serves go the other way, from 7.01 to 3.01 (8.01 to 4.01 under
 Sv39) over 2 to 8 pages.
 
+A word invalidation at the entry being replaced compares against the
+incoming tag. Other entries use their old validity and the tag match
+from the corresponding invalidate port. A store takes the first port's
+address and tag, so only the second port can clear its new word.
+Line and block invalidations clear both old and incoming words.
+The fill and its late cancellation still select eight entries at a time.
+
 With `L0_STORE_DEFER` (the core sets it with Normal caching,
 `riscv_pkg::NormalLqL0StoreDefer`) the L0 writes a store one cycle after its
 launch. The launch cycle reads and compares the store's tag and registers a
