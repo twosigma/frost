@@ -2537,6 +2537,33 @@ reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
 covering the store's bytes.
 
+The `speculative_dma` case of `l1d_lookup_cpu` runs eight rounds of a fetched
+program. Without Zyhybrid, `l1d_lookup_cpu` skips this case. Running it alone
+or as `coherent_dma_random` then fails because no test ran.
+After an AMO, cache maintenance and a store burst, the device
+offers a coherent read one cycle after the fence retires. It checks all
+64 bytes in two 32-byte requests. Writes use the same sector size, with
+full or partial byte strobes. One races a load on a predicted branch path.
+A second writes bytes disjoint from a store in the write buffer.
+
+Each accepted device register read must match the instruction at the ROB
+head. It consumes a unique value. The device delays the reply until the
+matching DMA operation finishes. Dependent loads check the updated bytes
+before a fence can clear L0. Capability loads check the data and tags of
+all four 16-byte granules in each line. A racing doubleword load may read
+either complete version during a write. After seeing the new version it
+cannot return to the old one.
+
+The bench checks both retirement slots against the generated path. It
+requires a fence to wait for stores. DMA must overlap a later cancelled
+load, a modified cache line and a buffered store. The bench varies AR,
+AW and W readiness and R and B latency independently. Run
+`./scripts/frost.py cocotb l1d_lookup_cpu --testcase speculative_dma`
+for the fixed sequence. `./scripts/frost.py cocotb coherent_dma_random`
+runs 64 rounds. Set `FROST_DMA_SEED` to replay a different program and
+bus schedule. The log gives the seed, fence PCs, write masks and overlap
+counts.
+
 Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 72
 combinations of six scalar store cases, three access orders and gaps of
 0, 1, 3 or 6 instructions. Two of the cases queue the scalar store behind two
@@ -9746,8 +9773,9 @@ are available. Pending hosted measurements, the two external-DDR reset
 cases allow 600 seconds each based on `frost_reset_release`. The three
 memory-region cases allow 560 seconds each based on the platform reset
 builds. The PMU accounting case allows 840 seconds based on
-`cpu_top_writethrough`. Pending hosted measurements, `l1d_lookup_cpu` allows
-892 seconds and the AXI4-Lite checker allows 40 seconds. The table shows
+`cpu_top_writethrough`. The `l1d_lookup_cpu` budget includes the generated
+DMA program in the shared CPU build. The AXI4-Lite checker allows 40
+seconds pending a hosted measurement. The table shows
 earlier shard plans. Find the current plan in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 
