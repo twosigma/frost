@@ -12,10 +12,18 @@ and generated files stay outside the board build.
 ## Quick Start
 
 ```bash
-./fpga/build/build.py x3                            # build the bitstream (takes hours)
-./fpga/program_bitstream/program_bitstream.py x3    # program the FPGA
-./fpga/load_software/load_software.py x3 coremark   # build and load an application
+# Build the bitstream (takes hours)
+./fpga/build/build.py x3 --cpu-clock-div 2
+# Program the FPGA
+./fpga/program_bitstream/program_bitstream.py x3
+# Build and load an application
+FROST_CPU_CLK_HZ=161132812 ./fpga/load_software/load_software.py x3 coremark
 ```
+
+This is a quick-running build with a high timing margin: the CPU runs at half
+of its 322 MHz clock. Restoring timing closure at 322 MHz after the RVY merge
+is underway. [Divided-clock builds](#divided-clock-builds) explains the clock
+setting for the loader.
 
 The X3 image starts Hello World. The VCU118 image starts the flash boot ROM.
 By default the loader rebuilds the application and writes its DDR payload
