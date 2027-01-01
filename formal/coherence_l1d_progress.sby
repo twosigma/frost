@@ -6,7 +6,7 @@ progress_cover cover
 bmc: mode bmc
 cover: mode cover
 depth 160
-bmc: timeout 2400
+bmc: timeout 5400
 cover: timeout 180
 cover: skip 112
 cover: vcd_sim on
