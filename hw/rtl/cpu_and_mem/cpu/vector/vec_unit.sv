@@ -1868,38 +1868,40 @@ module vec_unit #(
     ov_red_res = ov_is_first ? first : 64'(cnt);
   end
 
-  // Off-head control state (4 flops driven by i_rst, flush_spec_d1_q, partial flush).
+  // Only the output state waits for a grant. Compute its successor
+  // from the pending tags while the bus chooses a producer. A flush
+  // that kills this tag still clears it without a grant.
+  wire  ov_cancel = flush_spec_d1_q || ov_partial_killed;
+  (* keep = "true" *)logic ov_local_update;
+  assign ov_local_update = ov_cancel || (ov_state_q != OV_OUT);
+  wire ov_update = ov_local_update || ov_done;
+  ov_state_e ov_next;
+  always_comb begin
+    unique case (ov_state_q)
+      OV_IDLE, OV_OUT: ov_next = ov_next_ready ? OV_CHK : OV_IDLE;
+      OV_CHK: begin
+        if (ov_hazard || ov_port4_busy) ov_next = OV_CHK;
+        else if (!ov_is_mask_red) ov_next = OV_CAP_MV;
+        else if (ov_masked) ov_next = OV_RD0;
+        else ov_next = OV_ST1;
+      end
+      OV_CAP_MV, OV_REDUCE: ov_next = OV_OUT;
+      OV_RD0: ov_next = ov_port4_busy ? OV_RD0 : OV_ST1;
+      OV_ST1: ov_next = OV_ST2;
+      OV_ST2: ov_next = OV_REDUCE;
+      default: ov_next = OV_IDLE;
+    endcase
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       ov_state_q  <= OV_IDLE;
       ov_s2_cap_q <= 1'b0;
-    end else if (flush_spec_d1_q || ov_partial_killed) begin
-      ov_state_q  <= OV_IDLE;
-      ov_s2_cap_q <= 1'b0;
     end else begin
-      unique case (ov_state_q)
-        OV_IDLE: begin
-          if (ov_accept) ov_state_q <= OV_CHK;
-        end
-        OV_CHK: begin
-          if (!ov_hazard && !ov_port4_busy) begin
-            ov_s2_cap_q <= 1'b0;
-            if (!ov_is_mask_red) ov_state_q <= OV_CAP_MV;
-            else if (ov_masked) ov_state_q <= OV_RD0;
-            else ov_state_q <= OV_ST1;
-          end
-        end
-        OV_CAP_MV: ov_state_q <= OV_OUT;
-        OV_RD0: begin
-          if (!ov_s2_cap_q) ov_s2_cap_q <= 1'b1;
-          if (!ov_port4_busy) ov_state_q <= OV_ST1;
-        end
-        OV_ST1: ov_state_q <= OV_ST2;
-        OV_ST2: ov_state_q <= OV_REDUCE;
-        OV_REDUCE: ov_state_q <= OV_OUT;
-        OV_OUT: if (ov_done) ov_state_q <= ov_next_ready ? OV_CHK : OV_IDLE;
-        default: ov_state_q <= OV_IDLE;
-      endcase
+      if (ov_update) ov_state_q <= ov_cancel ? OV_IDLE : ov_next;
+      if (ov_cancel) ov_s2_cap_q <= 1'b0;
+      else if (ov_state_q == OV_CHK && !ov_hazard && !ov_port4_busy) ov_s2_cap_q <= 1'b0;
+      else if (ov_state_q == OV_RD0) ov_s2_cap_q <= 1'b1;
     end
   end
 
@@ -2595,6 +2597,15 @@ module vec_unit #(
             i_head_tag,
             i_rob_empty
         );
+      if ($past(!i_rst && ov_state_q == OV_OUT)) begin
+        if ($past(flush_spec_d1_q || ov_partial_killed)) begin
+          p_offhead_cancel : assert (ov_state_q == OV_IDLE);
+        end else if ($past(ov_done)) begin
+          p_offhead_handoff : assert (ov_state_q == ($past(ov_next_ready) ? OV_CHK : OV_IDLE));
+        end else begin
+          p_offhead_hold : assert (ov_state_q == OV_OUT);
+        end
+      end
       assert (!(ov_complete.valid && i_rob_empty))
       else $error("vec_unit: off-head vector-to-scalar result presented on empty ROB");
       assert (!((ov_state_q != OV_IDLE) && !flush_spec_d1_q && i_flush_en) || (is_younger(

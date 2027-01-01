@@ -106,8 +106,8 @@ def test_offhead_projection_matches_production() -> None:
 def test_offhead_projection_rejects_control_drift(tmp_path: Path, changed: str) -> None:
     """Reject a data-dependent state transition added to either copy."""
     edit = replace(
-        "OV_CAP_MV: ov_state_q <= OV_OUT;",
-        "OV_CAP_MV: ov_state_q <= xr_data[0] ? OV_OUT : OV_CAP_MV;",
+        "OV_CAP_MV, OV_REDUCE: ov_next = OV_OUT;",
+        "OV_CAP_MV, OV_REDUCE: ov_next = xr_data[0] ? OV_OUT : OV_CAP_MV;",
     )
     root = stage(tmp_path, **{changed: edit})
     with pytest.raises(ValueError, match="projection differs"):
@@ -283,9 +283,9 @@ def test_offhead_projection_treats_synthesis_directives_as_code(
     root = stage(
         tmp_path,
         source=replace(
-            "OV_CAP_MV: ov_state_q <= OV_OUT;",
+            "OV_CAP_MV, OV_REDUCE: ov_next = OV_OUT;",
             "// synopsys translate_off\n"
-            "OV_CAP_MV: ov_state_q <= OV_OUT;\n"
+            "OV_CAP_MV, OV_REDUCE: ov_next = OV_OUT;\n"
             "// synopsys translate_on",
         ),
     )
