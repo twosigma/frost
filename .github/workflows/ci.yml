@@ -3217,15 +3217,17 @@ jobs:
               or test_formal[tage_
               or test_predictor_mutations
               ) and not (rvy)
-          - shard: Coherence L1D serial 7
-            memory_index: 40
+          - shard: Coherence L1D serial 5
+            memory_index: 38
             workers: 2
             budget_convention: measured
             timeout_minutes: 330
             pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]
-              or test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]
+              test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_borrow_cover]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]
+              or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
+              or test_formal[coherence_l1d_coh_l1d_wide_cover]
           - shard: Coherence system 5
             memory_index: 16
             workers: 2
@@ -3251,6 +3253,15 @@ jobs:
               or test_formal[coherent_cpu_coh_lq_cut_prove]
               or test_formal[coherent_hart_cache_production_bmc_bits1]
               or test_formal[rs_payload_twin_bmc_cdb_2]
+          - shard: Coherence L1D serial 7
+            memory_index: 40
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_data_prove]
+              or test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]
           - shard: Scheduling and commit 1
             memory_index: 26
             workers: 2
@@ -3336,17 +3347,6 @@ jobs:
             pytest_filter: >-
               (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
               and not (tag_controller or hybrid or immu_page_offset or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
-          - shard: Coherence L1D serial 5
-            memory_index: 38
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_borrow_cover]
-              or test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]
-              or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
-              or test_formal[coherence_l1d_coh_l1d_wide_cover]
           - shard: Coherence system 4
             memory_index: 15
             workers: 2
@@ -3587,15 +3587,6 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_stream_free_store_acq_bmc]
               or test_formal[coherence_l1d_coh_l1d_multi_store_bmc]
               or test_formal[coherence_l1d_grant_line_owned_prove]
-          - shard: Coherence L1D serial 10
-            memory_index: 43
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_multi_atomic_phase_bmc]
-              or test_formal[coherence_l1d_coh_l1d_multi_shadow_bmc]
-              or test_formal[coherence_l1d_grant_line_snapshot_prove_32]
           - shard: Coherence L1D 8
             memory_index: 7
             workers: 3
@@ -3853,6 +3844,15 @@ jobs:
               (rvy or coh_home_line64 or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary)
               and (coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma)
               and not test_rvy_cap_mutation
+          - shard: Coherence L1D serial 10
+            memory_index: 43
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_multi_atomic_phase_prove]
+              or test_formal[coherence_l1d_coh_l1d_multi_shadow_bmc]
+              or test_formal[coherence_l1d_grant_line_snapshot_prove_32]
           - shard: RVY Zyhybrid
             memory_index: 83
             workers: 1

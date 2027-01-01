@@ -114,6 +114,7 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("abc", "dc2;", "bmc3", "-c"): frozenset({"bmc"}),
     ("abc", "dc2;", "bmc3", "-g"): frozenset({"bmc"}),
     ("abc", "pdr"): frozenset({"prove"}),
+    ("abc", "pdr", "-l"): frozenset({"prove"}),
     ("abc", "pdr", "-r"): frozenset({"prove"}),
     ("abc", "lcorr;", "pdr"): frozenset({"prove"}),
     # rIC3 through sby's AIGER path: IC3 (with its dynamic generalisation for

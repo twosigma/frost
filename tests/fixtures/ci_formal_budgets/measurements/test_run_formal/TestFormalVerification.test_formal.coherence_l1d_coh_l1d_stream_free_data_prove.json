@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_data_prove]": {
+    "seconds": 509.336,
+    "source": "local-l1d-phase",
+    "parallel_workers": 1,
+    "memory_peak_bytes": 1208782848,
+    "memory_source": "local-l1d-phase"
+  }
+}

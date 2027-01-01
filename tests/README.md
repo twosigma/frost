@@ -7829,10 +7829,15 @@ free-input no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-Six depth-32 free-input stream tasks with stores enabled check every
-non-payload assertion. The partitions cover endpoint distinctness, store
-head and exclusion, store acquisition, grant and snapshot handling, read
-and hit-path behavior, and the remaining control assertions.
+Five depth-32 free-input stream tasks with stores enabled check 226
+assertions covering endpoint distinctness, stores, grants, snapshots
+and the remaining control logic. Unbounded proofs cover the other 16
+read, hit-path, shadow and lookup checks. The partition test checks the
+[dependencies and assertion counts](../formal/README.md#ci-task-budgets).
+
+The three-endpoint atomic phase induction uses the acquisition proof and
+a store-pop premise checked for 40 frames. Together they check the four
+original phase assertions for 40 frames.
 
 The four-record store-boundary BMC runs to depth 114 as twelve independent
 tasks. One checks control for all watched stores. The value check uses four

@@ -16,6 +16,40 @@
 
 // verilog_syntax: parse-as-module-body
 
+`ifdef SHADOW_LOOKUP_PROOF
+// On the one-way stream instance the shadow request and the hit port
+// see the same tag. The pipeline may still have its hit in stage three.
+wire [FArrEntryBits-1:0] f_shadow_entry =
+    f_arr_tags[lookup_addr_q[5+:FArrSetBits]*FArrEntryBits+:FArrEntryBits];
+wire f_shadow_match = f_shadow_entry[FArrTagBits+:2] != 2'b00 &&
+    f_shadow_entry[FArrTagBits-1:0] == lookup_addr_q[ADDR_WIDTH-1:5+FArrSetBits];
+always_ff @(posedge i_clk)
+  if (!i_rst && active && operation_q == ReadOp && shadow_q &&
+      (phase_q == LookupWait || (phase_q == Lookup && !first_lookup))) begin
+    p_shadow_match : assert (shadow_path_hit == f_shadow_match);
+    if (phase_q == LookupWait && array_valid)
+      p_shadow_retired : assert (path_hit_q == shadow_path_hit);
+  end
+always_ff @(posedge i_clk)
+  if (!i_rst && active) begin
+    if (s2_valid_q || s3_valid_q || s4_valid_q || (shadow_q && operation_q == ReadOp &&
+        (phase_q == Lookup || phase_q == LookupWait)))
+      p_shadow_init : assert (f_go_init_done);
+    if (path_req_q) p_shadow_request : assert (path_addr_q == rd_addr_q[path_id_q]);
+    if (s2_valid_q) p_shadow_slot : assert (s2_line_q == rd_addr_q[s2_slot_q][ADDR_WIDTH-1:5]);
+    if (s3_valid_q) p_shadow_third : assert (s3_line_q == rd_addr_q[s3_slot_q][ADDR_WIDTH-1:5]);
+  end
+// Only endpoints 1 and above can start a prefetch.
+always_ff @(posedge i_clk) if (!i_rst) p_shadow_zero : assert (!ld_prefetch_q[0]);
+wire [MISSES-1:1] f_shadow_released;
+for (genvar ep = 1; ep < MISSES; ep++) begin : gen_shadow_release
+  assign f_shadow_released[ep] = |f_ep_phase[ep][6:5];
+end
+always_ff @(posedge i_clk)
+  if (!i_rst)
+    p_shadow_release : assert (!(|(f_shadow_released & ~installed_q[MISSES-1:1])));
+`endif
+
 // Endpoint ownership lasts through installation. C and U may follow an
 // installation that has already made the sector Modified.
 logic [MISSES-1:0] f_go_pending;

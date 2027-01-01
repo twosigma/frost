@@ -1,6 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_fair_prove]": {
-    "seconds": 44.64,
-    "source": "local-rvy-formal"
+    "seconds": 152.337,
+    "source": "local-l1d-phase",
+    "parallel_workers": 2,
+    "memory_peak_bytes": 308256768,
+    "memory_source": "local-l1d-phase",
+    "observations": [
+      {
+        "seconds": 44.64,
+        "source": "local-rvy-formal"
+      }
+    ]
   }
 }
