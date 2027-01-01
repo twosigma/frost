@@ -19,7 +19,7 @@
  *
  * Drives the live fetch PC (o_pc), dedicated predictor lookup copies
  * (o_pc_tage_lookup, o_pc_even_btb_idx, o_pc_even_dir_idx), the IMMU's
- * registered page-end bit (o_pc_page_cross), tagged path-history events, and
+ * address and page-end bit (o_immu_pc, o_pc_page_cross), tagged path-history events, and
  * registered provider retarget pulses (including o_fetch_xret_retarget for
  * xRET arm-1 redirects).
  *
@@ -37,7 +37,7 @@
  *           the last word of a FETCH_LINE_BYTES line on realignment or a tier change,
  *           so subsequent windows realign to 8 bytes
  *
- * Reset loads o_pc and o_pc_page_cross from i_boot_addr at the flop only.
+ * Reset loads o_pc, o_immu_pc and o_pc_page_cross from i_boot_addr at the flop only.
  */
 module fetch_pc_decoupled #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
@@ -102,6 +102,7 @@ module fetch_pc_decoupled #(
 
     // Registered fetch PC and dedicated lookup address copies
     output logic [XLEN-1:0] o_pc,
+    output logic [XLEN-1:0] o_immu_pc,
     // &o_pc[11:2]: the PC is the last word of its 4 KiB page, so word 1 of
     // its window lies on the next page.
     output logic o_pc_page_cross,
@@ -136,6 +137,9 @@ module fetch_pc_decoupled #(
   localparam int unsigned EvenBtbBits = BTB_INDEX_BITS - 1;
   localparam int unsigned EvenDirBits = BIM_BITS - 2;
 
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
   logic [XLEN-1:0] pc_q;
   // Registered beside pc_q so the IMMU's split hint and word-1 page select,
   // which reach the response-valid and next-PC logic, need no page-end test
@@ -144,7 +148,10 @@ module fetch_pc_decoupled #(
   // of the address it loads.
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic pc_page_cross_q;
-  (* keep = "true", equivalent_register_removal = "no", max_fanout = 32 *)
+  (* max_fanout = 32 *)
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
   logic [riscv_pkg::TageLookupHiBit:2] pc_tage_lookup_q;
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
@@ -475,10 +482,8 @@ module fetch_pc_decoupled #(
 
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
-      pc_q                    <= i_boot_addr;
       pc_page_cross_q         <= page_last_word(i_boot_addr);
       o_realign_allowed       <= 1'b1;
-      pc_tage_lookup_q        <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
       pc_even_btb_idx_q       <= boot_even_btb_idx;
       pc_even_dir_idx_q       <= boot_even_dir_idx;
       o_tage_hist_push        <= 1'b0;
@@ -488,10 +493,8 @@ module fetch_pc_decoupled #(
       o_fetch_xret_retarget   <= 1'b0;
     end else begin
       if (pc_update_en) begin
-        pc_q              <= next_pc_load;
         pc_page_cross_q   <= next_cross_load;
         o_realign_allowed <= next_realign_load;
-        pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
       end else if (i_any_redirect || i_force_short) begin
@@ -508,6 +511,44 @@ module fetch_pc_decoupled #(
     end
   end
 
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  always_ff @(posedge i_clk) begin
+    if (i_reset || pc_update_en) begin
+      if (i_reset) pc_q <= i_boot_addr;
+      else pc_q <= next_pc_load;
+    end
+  end
+
+  // The predictor's existing word address must stay separate from the
+  // matching bits of the translation register even after enable extraction.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  always_ff @(posedge i_clk) begin
+    if (i_reset || pc_update_en) begin
+      if (i_reset) pc_tage_lookup_q <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
+      else pc_tage_lookup_q <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
+    end
+  end
+
+  // Keep translation and the fetch providers off the predictor's PC.
+  // Both registers hold through the same stall and accept the same redirects.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+  logic [XLEN-1:0] immu_pc_q;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  always_ff @(posedge i_clk) begin
+    if (i_reset || pc_update_en) begin
+      if (i_reset) immu_pc_q <= i_boot_addr;
+      else immu_pc_q <= next_pc_load;
+    end
+  end
+  assign o_immu_pc         = immu_pc_q;
   assign o_pc              = pc_q;
   assign o_pc_page_cross   = pc_page_cross_q;
   assign o_pc_tage_lookup  = pc_tage_lookup_q;
@@ -535,6 +576,8 @@ module fetch_pc_decoupled #(
     if (i_reset) begin
       page_cross_reset_seen_q <= 1'b1;
     end else if (page_cross_reset_seen_q && !$isunknown({pc_q, pc_page_cross_q})) begin
+      p_immu_pc_exact : assert (immu_pc_q == pc_q);
+      p_lookup_pc_exact : assert (pc_tage_lookup_q == pc_q[riscv_pkg::TageLookupHiBit:2]);
       p_pc_page_cross_exact : assert (pc_page_cross_q == page_last_word(pc_q));
     end
   end

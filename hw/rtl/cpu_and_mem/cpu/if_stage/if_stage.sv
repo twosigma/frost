@@ -374,6 +374,7 @@ module if_stage #(
   logic [FAST_BTB_INDEX_BITS-2:0] pc_even_btb_idx;
   logic [riscv_pkg::BpDirIdxBits-3:0] pc_even_dir_idx;
   logic [XLEN-1:0] next_pc;
+  logic [XLEN-1:0] immu_pc;
   logic pc_update_en;
   logic f0_self_loop;
   logic [riscv_pkg::PcNextArms-1:0] npc_sel;
@@ -1036,6 +1037,7 @@ module if_stage #(
       .i_btb_page_cross(f0_btb_page_cross),
       .i_btb_even_dir_idx(f0_btb_even_dir_idx),
       .o_pc(pc),
+      .o_immu_pc(immu_pc),
       .o_pc_page_cross(pc_page_cross),
       .o_realign_allowed(pc_realign_allowed),
       .o_pc_tage_lookup(pc_tage_lookup),
@@ -1074,7 +1076,7 @@ module if_stage #(
       .i_tlb_flush(i_tlb_flush),
       .i_asid(i_fetch_asid),
       .i_full_flush(i_flush_all),
-      .i_pc(pc),
+      .i_pc(immu_pc),
       .i_pc_page_cross(pc_page_cross),
       .o_pa0(fetch_pa0_live),
 `ifdef FROST_RVY

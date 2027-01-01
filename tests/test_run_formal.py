@@ -3508,7 +3508,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_sideband_delivery.sby",
-        "In both hart configurations each required clean IF word and its sideband match "
+        "In both hart configurations translation follows the fetch PC. Each required "
+        "clean IF word and its sideband match "
         "the output of that word's registered provider; a clean ready word 1, and a "
         "clean word 0 from a leading provider, also match that provider's bank or strict "
         "uncached slot (fetch_owner_lead separately proves that word 0's provider leads "
@@ -3517,14 +3518,16 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_owner_lead.sby",
-        "In both hart configurations every non-faulting F1 or collapsed IF accept takes "
+        "In both hart configurations translation follows the fetch PC. Every "
+        "non-faulting F1 or collapsed IF accept takes "
         "word 0 from a provider that leads its held request, under six core-level "
         "translation-context, redirect, debug-mode, and fatal-stop assumptions",
         tasks=("prove", "cover", "prove_pair_uncached", "cover_pair_uncached"),
     ),
     FormalTarget(
         "fetch_parcel_delivery.sby",
-        "Normal and collapsed IF accepts through queued and bypassed parcels to both PD "
+        "Translation follows the fetch PC. Normal and collapsed IF accepts through "
+        "queued and bypassed parcels to both PD "
         "packets, including taken pair PCs, compressed expansion and illegal status",
         tasks=("bmc", "cover"),
     ),
@@ -5926,7 +5929,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, page-end bit, history events and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, "
+        "translation PC, predictor address, page-end bit, history events and retarget "
+        "pulses match reference",
         tasks=(
             "pc_tage_events_prove",
             "pc_tage_events_btb_512_prove",
@@ -16089,25 +16094,25 @@ def test_dot_and_wrap_check_counts(
     [
         ("fetch_sideband_store", "prove", "cover", 4, 1, 3),
         ("fetch_sideband_store", "prove_direct", "cover_direct", 16, 3, 10),
-        ("fetch_sideband_delivery", "prove", "cover", 26, 1, 6),
+        ("fetch_sideband_delivery", "prove", "cover", 27, 1, 6),
         (
             "fetch_sideband_delivery",
             "prove_pair_uncached",
             "cover_pair_uncached",
-            28,
+            29,
             1,
             6,
         ),
-        ("fetch_owner_lead", "prove", "cover", 34, 8, 3),
+        ("fetch_owner_lead", "prove", "cover", 35, 8, 3),
         (
             "fetch_owner_lead",
             "prove_pair_uncached",
             "cover_pair_uncached",
-            34,
+            35,
             8,
             3,
         ),
-        ("fetch_parcel_delivery", "bmc", "cover", 10, 2, 12),
+        ("fetch_parcel_delivery", "bmc", "cover", 11, 2, 12),
     ],
 )
 def test_fetch_sideband_delivery(
@@ -16192,10 +16197,10 @@ def test_fetch_sideband_delivery(
 
     assert safety.files["fetch_window_contract.svh"] == "fetch_window_contract.svh"
     reader = commands[0]
-    kept = {"if_stage", "fetch_parcel_queue", "pd_stage"}
+    kept = {"if_stage", "fetch_pc_decoupled", "immu", "fetch_parcel_queue", "pd_stage"}
     cuts = [cmd[1:] for cmd in commands if cmd[0] == "cutpoint"]
     if name == "fetch_sideband_delivery":
-        kept |= {"cpu_ooo", "fetch_provider", "immu", "fetch_pc_decoupled"}
+        kept |= {"cpu_ooo", "fetch_provider"}
         kept.add("frost_fetch_owner")
         cached = check == "prove"
         assert f"-GCACHE_NORMAL_MEMORY={int(cached)}" in reader

@@ -60,7 +60,8 @@ module pc_tage_events_formal #(
     input logic [   XLEN-1:0] i_btb_target,
     input logic [BimBits-3:0] i_btb_even_dir_idx
 );
-  logic [XLEN-1:0] o_pc;
+  logic [XLEN-1:0] o_pc, o_immu_pc;
+  logic [riscv_pkg::TageLookupHiBit:2] o_pc_tage_lookup;
   logic o_pc_page_cross;
   logic o_realign_allowed;
   logic [BimBits-3:0] o_even_dir_idx;
@@ -122,9 +123,10 @@ module pc_tage_events_formal #(
       .i_btb_page_cross(&i_btb_target[11:2]),
       .i_btb_even_dir_idx,
       .o_pc,
+      .o_immu_pc,
       .o_pc_page_cross,
       .o_realign_allowed,
-      .o_pc_tage_lookup(),
+      .o_pc_tage_lookup,
       .o_pc_even_btb_idx(o_even_btb_idx),
       .o_pc_even_dir_idx(o_even_dir_idx),
       .o_next_pc,
@@ -240,6 +242,9 @@ module pc_tage_events_formal #(
     p_next_pc_matches_ref : assert (o_next_pc == ref_next_pc);
     // From the first reset on, the registered page-end bit equals the test of
     // the registered PC.
+    if (seen_reset_q) p_translation_tracks_pc : assert (o_immu_pc == o_pc);
+    if (seen_reset_q)
+      p_lookup_tracks_pc : assert (o_pc_tage_lookup == o_pc[riscv_pkg::TageLookupHiBit:2]);
     if (seen_reset_q) p_page_cross_tracks_pc : assert (o_pc_page_cross == (&o_pc[11:2]));
 
     if (prev_valid_q) begin
