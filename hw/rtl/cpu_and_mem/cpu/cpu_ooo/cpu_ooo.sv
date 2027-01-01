@@ -6114,6 +6114,12 @@ module cpu_ooo #(
 `endif
 
 `ifndef SYNTHESIS
+    // The take is an M or S interrupt, a Debug Mode halt request or a go,
+    // which come at any retiring head.
+    logic rvy_async_take;
+    assign rvy_async_take = dbg_go_taken ||
+        (trap_to_d ? (trap_dbg_cause == riscv_pkg::DcsrCauseHaltreq) :
+                     (trap_cause_internal[XLEN-1] && !trap_no_csr));
     // The PCC changes only at a commit that discards every younger
     // instruction: trap entry and xRET (a full flush follows,
     // full_flush_side_effect_kill) or a JALR's commit-time recovery
@@ -6169,10 +6175,13 @@ module cpu_ooo #(
 `endif
         // The commit-time recovery belongs to the registered commit, and the
         // side RAM entry rvy_pcc read a cycle earlier at head_tag is its own.
+        // An interrupt or a debug request taken while the mispredicted head
+        // retires keeps that commit off the bus, and its full flush drops the
+        // recovery.
         p_rvy_recovery_is_commit :
         assert (!mispredict_recovery_pending ||
-                (rob_commit.valid && rob_commit.misprediction &&
-                 (rob_commit.tag == $past(head_tag))));
+                (rob_commit.misprediction && (rob_commit.tag == $past(head_tag)) &&
+                 (rob_commit.valid || (trap_taken_reg && $past(rvy_async_take)))));
       end
     end
 `endif
