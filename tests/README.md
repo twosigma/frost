@@ -1812,7 +1812,9 @@ Unit Tests F runs `coherent_zero_c0` and `coherent_zero_c0_link1` with
 Delayed AXI read responses for two independent DMA reads and one side load
 place a DMA completion on the same edge that the home arbiter stalls GetMZero
 C0, next to a control run that completes GetMZero C0 first with a single
-arbiter selection cycle. The contention run checks the exact C transfer order.
+arbiter selection cycle. The bench starts from delays calibrated against the
+control run and tries their neighbours, nearest first and at most 25 in all,
+until the two completions meet. That run checks the exact C transfer order.
 The control run checks that C0 comes first and each DMA read completes once,
 in either order: the reads name different lines, and the L1D's page filter can
 answer the second snapshot early. Both runs check zero release, dirty
