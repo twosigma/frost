@@ -819,6 +819,10 @@ The attached loads that a grant answers are outside the hit path (lookup
 and acquire merges exclude hit-path slots, and stage-1 early attachments
 suppress the hit-port offer).
 
+The read selector excludes the stage 3 slot on a hit and any stage 4
+slot waiting for its answer. It decodes the slot directly from the hit
+pipeline, independently of which endpoint supplies a grant response.
+
 A fatal stop reaches the L1D controller through one flop and takes effect on
 the cycle after it rises, so no selection or capture enable starts at the
 fatal logic. The CPU's retirement stop takes effect on the cycle after the

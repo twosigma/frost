@@ -4456,7 +4456,10 @@ module coherence_l1d #(
     s4_slot_q <= s3_slot_q;
   end
   // The hit path holds a slot from its stage-3 hit until its answer.
-  assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
+  // Keep the hit slot decode independent of the grant response ID.
+  (* keep = "true" *) wire [7:0] hit_slot;
+  assign hit_slot = s3_valid_q ? 8'd1 << s3_slot_q : 8'd0;
+  assign path_owned = (path_hit ? hit_slot : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
   // Defer early shadow lookups for an offered load and its stage-2 tag check
   // when at least four store records are occupied, a store-miss stream is
