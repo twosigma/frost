@@ -25,7 +25,8 @@ cover_mode: smtbmc boolector
 
 [script]
 # The same queue with capability stores and loads. Check the full-width
-# payload on forwarding and the block invalidation on write launch.
+# payload on forwarding, exclusion of single-beat shortcuts for every
+# live capability store and the block invalidation on write launch.
 rvy: verilog_defines -D FROST_RVY=1
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
 read -sv sdp_dist_ram.sv
@@ -38,7 +39,7 @@ hierarchy -top store_queue
 script free_undefined.ys
 prep -top store_queue
 ~rvy: select -assert-count 142 t:$check r:FLAVOR=assert %i
-rvy: select -assert-count 145 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 146 t:$check r:FLAVOR=assert %i
 select -assert-count 31 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

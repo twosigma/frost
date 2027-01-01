@@ -461,8 +461,11 @@ its dword never fills the L0, even after the entry is freed.
 assumption on any input, that both beat sets or the veto name every buffered
 dword that a load reads from, except for a write absorbed in the last
 cycle. There it models the store's SQ slot.
-`formal/lq_sq_commit_window.sby` checks the plain store case with the
-real queue. The hybrid exclusion tasks count both beats of an absorbed
+`formal/lq_sq_commit_window.sby` checks scalar loads around stores with
+the real queue. Its `rvy_hybrid_` tasks allow capability stores. Their
+bounded checks compare both dwords and the tag at the registered SQ
+write and check the byte seen by the load. The hybrid exclusion tasks
+count both beats of an absorbed
 capability store and cover a read of its high beat before the sets name
 it. They also check a capability load with buffered data in the upper
 beat alone. Such a load always probes. The real SQ blocks every key for
@@ -479,6 +482,7 @@ forwarding (including an independent capture-time payload reference around
 `u_sq_data_fwd`), and that committed stores survive a partial flush.
 The nine-cycle `store_queue:rvy_bmc` task checks the unshifted upper bits
 from the selected row and the block invalidation for capability writes.
+It also checks that no live capability store advertises just one beat.
 The `sq_forwarding_unit` target proves the forwarding rule by four-step
 induction at eight and sixteen entries (`prove` and `prove_cpu`) and runs
 a six-step `cover` at sixteen. With RVY, `rvy_prove` and `rvy_cover` check

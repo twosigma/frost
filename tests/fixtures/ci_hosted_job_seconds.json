@@ -204,16 +204,16 @@
     "Frontend and fetch": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8501.55830 s.",
     "Load and store queues serial 1": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 7554.394 s.",
     "Memory management and interrupts": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9148.26525597530 s.",
-    "Load and store queues 2": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8570.96579290 s.",
+    "Load and store queues 2": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9428.07133670 s.",
     "Scheduling and commit 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8293.91747560350 s.",
     "Payload twin and retire": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 5280.68040 s.",
     "Coherence L1D serial 7": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8423.60480 s.",
     "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9334.90370 s.",
     "Vector FP 512": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 1918.12560 s.",
     "RVY tag controller": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 3322.05 s.",
-    "RVY memory and coherence": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4608.425 s.",
-    "RVY capability core": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8118.396 s.",
-    "RVY Zyhybrid": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 2851.542 s."
+    "RVY memory and coherence": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4943.987 s.",
+    "RVY capability core": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8176.035 s.",
+    "RVY Zyhybrid": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4078.973 s."
   },
   "formal": {
     "Coherence L1D serial 1": 9812,
@@ -279,16 +279,16 @@
     "Frontend and fetch": 8502,
     "Load and store queues serial 1": 7555,
     "Memory management and interrupts": 9149,
-    "Load and store queues 2": 8571,
+    "Load and store queues 2": 9429,
     "Scheduling and commit 1": 8294,
     "Payload twin and retire": 5281,
     "Coherence L1D serial 7": 8424,
     "Vector and floating-point 5": 9335,
     "Vector FP 512": 1919,
     "RVY tag controller": 3323,
-    "RVY memory and coherence": 4609,
-    "RVY capability core": 8119,
-    "RVY Zyhybrid": 2852
+    "RVY memory and coherence": 4944,
+    "RVY capability core": 8177,
+    "RVY Zyhybrid": 4079
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. The BRAM vector string groups use run 52382430913. FP load squash uses main run 49905458299. Unit Tests A through I use four-worker Clang parallel plans derived from main run 51719284497 until measured separately. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
 }

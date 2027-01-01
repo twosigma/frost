@@ -1,26 +1,36 @@
 [tasks]
 bmc bounded d17
-bmc_warm bounded warm d18
+bmc_warm bounded warm d20
 bmc_direct_drain bounded direct d16
-bmc_warm_direct_drain bounded warm direct d18
+bmc_warm_direct_drain bounded warm direct d20
 cover d17
-cover_warm warm d18
+cover_warm warm d20
 cover_direct_drain direct d16
-cover_warm_direct_drain warm direct d18
+cover_warm_direct_drain warm direct d20
+rvy_hybrid_bmc bounded d17 hybrid
+rvy_hybrid_bmc_warm bounded warm d20 hybrid
+rvy_hybrid_bmc_direct_drain bounded direct d16 hybrid
+rvy_hybrid_bmc_warm_direct_drain bounded warm direct d20 hybrid
+rvy_hybrid_cover d17 hybrid
+rvy_hybrid_cover_warm warm d20 hybrid
+rvy_hybrid_cover_direct_drain direct d16 hybrid
+rvy_hybrid_cover_warm_direct_drain warm direct d20 hybrid
 
 [options]
+hybrid: timeout 660
 bounded: mode bmc
 bounded: aigsmt boolector
 ~bounded: mode cover
 d16: depth 16
 d17: depth 17
-d18: depth 18
+d20: depth 20
 
 [engines]
 bounded: abc bmc3 -c
 ~bounded: smtbmc boolector
 
 [script]
+hybrid: verilog_defines -D FROST_RVY=1 -D FROST_RVY_HYBRID=1
 read -sv riscv_pkg.sv vec_hold_rows.sv
 read -sv sdp_dist_ram.sv
 read -sv sq_forwarding_unit.sv
@@ -42,8 +52,10 @@ hierarchy -top lq_sq_commit_window_formal
 script free_undefined.ys
 prep -flatten -top lq_sq_commit_window_formal
 check -assert
-select -assert-count 3 t:$check r:FLAVOR=assert %i
-select -assert-count 8 t:$check r:FLAVOR=cover %i
+~hybrid: select -assert-count 3 t:$check r:FLAVOR=assert %i
+hybrid: select -assert-count 1 c:p_granule_write t:$check %i r:FLAVOR=assert %i
+hybrid: select -assert-count 4 t:$check r:FLAVOR=assert %i
+select -assert-count 10 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 memory_map -keepdc

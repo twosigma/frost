@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_commit_window_cover_warm_direct_drain]": {
-    "seconds": 74,
-    "source": "local-write-buffer-exclusion-container",
+    "seconds": 313.768,
+    "source": "local-granule-loads",
     "memory_peak_bytes": 1951114036,
     "memory_source": "local-sq-commit-window-peaks",
     "observations": [
@@ -19,6 +19,10 @@
       },
       {
         "seconds": 53,
+        "source": "local-write-buffer-exclusion-container"
+      },
+      {
+        "seconds": 74,
         "source": "local-write-buffer-exclusion-container"
       }
     ]

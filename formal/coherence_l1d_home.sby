@@ -32,6 +32,8 @@ ordinary_cover covers profile1
 absorbed_cover covers profile2
 other_cover covers profile3
 endpoints_cover covers profile7
+rvy_endpoints_cover covers rvy7 hybrid
+rvy_tags_prove tags hybrid
 
 [options]
 ~covers: mode prove
@@ -54,8 +56,13 @@ profile2: depth 191
 profile2: skip 190
 profile3: depth 191
 profile3: skip 190
+# Sample the scalar history at frame 50. For RVY also sample both
+# tag transfers, which are single-cycle events later in the sequence.
 profile7: depth 51
 profile7: skip 50
+rvy7: depth 150
+tags: depth 4
+tags: timeout 600
 env: timeout 390
 metadata: timeout 450
 owned: timeout 2400
@@ -69,11 +76,13 @@ store_pair: timeout 1260
 array: timeout 840
 covers: timeout 360
 endpoints_cover: timeout 420
+rvy_endpoints_cover: timeout 900
 env_prove: timeout 390
 metadata_prove: timeout 450
 other_cover: timeout 420
 
 [engines]
+tags: smtbmc --nopresat boolector -- --noincr
 env: smtbmc --nopresat boolector -- --noincr
 metadata: smtbmc --nopresat boolector -- --noincr
 owned: smtbmc boolector -- --noincr -t 0:8:8
@@ -87,6 +96,7 @@ covers: btor btormc
 
 [script]
 core_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF coherence_l1d_home_unit.sv
+tags: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DL1D_HOME_PROOF coherence_l1d_home_unit.sv
 owned_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_OWNED_PROOF -DGRANT_LINE_RECORDS_PROOF coherence_l1d_home_unit.sv
 pair_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DGRANT_LINE_RECORDS_PROOF coherence_l1d_home_unit.sv
 lookup_model: read_slang --top coherence_l1d_home_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DL1D_HOME_ZERO_AUX coherence_l1d_home_unit.sv
@@ -95,6 +105,7 @@ profile1: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis
 profile2: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=2 coherence_l1d_home_cover_unit.sv
 profile3: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=3 coherence_l1d_home_cover_unit.sv
 profile7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GCOVER_PROFILE=7 coherence_l1d_home_cover_unit.sv
+rvy7: read_slang --top coherence_l1d_home_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -GCOVER_PROFILE=7 coherence_l1d_home_cover_unit.sv
 ~covers: hierarchy -top coherence_l1d_home_formal
 covers: hierarchy -top coherence_l1d_home_cover
 script free_undefined.ys
@@ -106,8 +117,13 @@ metadata: setattr -set keep 1 c:gen_route_engine_ack*.p_route_ack_error
 ~covers: prep -flatten -top coherence_l1d_home_formal
 covers: prep -flatten -top coherence_l1d_home_cover
 # Only the original CPU contracts remain; the L1D home contracts are absent.
-select -assert-count 23 t:$check r:FLAVOR=assume %i
+~hybrid: select -assert-count 23 t:$check r:FLAVOR=assume %i
+# The additional capability-store alignment contract follows from rvy_write_cap.
+hybrid: select -assert-count 24 t:$check r:FLAVOR=assume %i
 ~covers: chformal -cover -remove
+# These three local interface checks need no grant or store ownership lemmas.
+tags: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_rvy_read_cap_stable c:p_rvy_read_cap_source c:p_rvy_mem_req_read_ctag_zero %u %u %d
+tags: select -assert-count 3 t:$check r:FLAVOR=assert %i
 # First prove the home's four input contracts, their five supporting facts,
 # and thirteen array/controller facts used by ownership induction.
 env: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_env_* %d
@@ -197,6 +213,11 @@ profile3: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_1 c:c_h
 profile3: select -assert-count 2 t:$check r:FLAVOR=cover %i
 profile7: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_0 %d
 profile7: select -assert-count 1 t:$check r:FLAVOR=cover %i
+# The RVY prefix must reach both tag transfers and write back the entire granule.
+rvy7: select -set tag_covers c:*c_rvy_read_ctag_set c:*c_rvy_mem_write_ctag_set c:c_rvy_prefix_writeback %u %u t:$check %i r:FLAVOR=cover %i
+rvy7: select -assert-count 3 @tag_covers
+rvy7: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_0 @tag_covers %u %d
+rvy7: select -assert-count 4 t:$check r:FLAVOR=cover %i
 select -clear
 delete -output w:*
 setattr -unset keep

@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_rvy_tags64_prove]": {
+    "seconds": 21.345,
+    "source": "local-store-granules",
+    "parallel_workers": 2,
+    "memory_peak_bytes": 348442624,
+    "memory_source": "local-store-granules"
+  }
+}

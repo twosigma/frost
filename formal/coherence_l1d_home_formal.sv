@@ -66,13 +66,11 @@ module coherence_l1d_home_formal (
     input logic [4:0] i_mem_resp_rot,
     input logic i_mem_resp_error,
     input logic [511:0] i_mem_resp_data,
-    input logic i_fatal_stop
-`ifdef FROST_RVY
-    , input logic i_rvy_write_cap = 1'b0
-    , input logic [63:0] i_rvy_write_hi = '0
-    , input logic i_rvy_write_ctag = 1'b0
-    , input logic [3:0] i_rvy_mem_resp_ctag = '0
-`endif
+    input logic i_fatal_stop,
+    input logic i_rvy_write_cap = 1'b0,
+    input logic [63:0] i_rvy_write_hi = '0,
+    input logic i_rvy_write_ctag = 1'b0,
+    input logic [3:0] i_rvy_mem_resp_ctag = '0
 );
   localparam int AddrWidth = 32, AddrBits = 32, LineBytes = 64, L1dMisses = 8;
   // The L1D's production store ring: eight ordered records.
@@ -90,9 +88,9 @@ module coherence_l1d_home_formal (
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready;
   logic l1d_w_valid, l1d_w_ready, l1d_wa_valid, l1d_wa_ready;
   logic l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
-  logic [AddrWidth+coherence_pkg::ChPBits-1:0] home_p;
-  logic [AddrWidth+coherence_pkg::ChRBits-1:0] l1d_r;
-  logic [AddrWidth+coherence_pkg::ChWBits-1:0] l1d_w;
+  logic [ AddrWidth+coherence_pkg::ChPBits-1:0] home_p;
+  logic [ AddrWidth+coherence_pkg::ChRBits-1:0] l1d_r;
+  logic [ AddrWidth+coherence_pkg::ChWBits-1:0] l1d_w;
   logic [AddrWidth+coherence_pkg::ChWaBits-1:0] home_wa;
   logic home_d_valid, home_d_ready, home_c_valid, home_c_ready;
   logic home_g_valid, home_g_ready, home_u_valid, home_u_ready;
@@ -372,10 +370,10 @@ module coherence_l1d_home_formal (
       .i_mem_valid(mem_resp_valid),
       .i_mem_id(mem_resp_id),
       .i_mem_error(i_mem_resp_error),
-      .i_mem_data(i_mem_resp_data)
 `ifdef FROST_RVY
-      , .i_mem_ctag(i_rvy_mem_resp_ctag)
+      .i_mem_ctag(i_rvy_mem_resp_ctag),
 `endif
+      .i_mem_data(i_mem_resp_data)
   );
   assign home_d_ready = foundation.home.o_d_ready;
   assign l1d_p_valid = foundation.home.o_p_valid;

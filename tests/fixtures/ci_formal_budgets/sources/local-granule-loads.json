@@ -1,0 +1,5 @@
+{
+  "local-granule-loads": {
+    "description": "SymbiYosys wall times in the pinned project image, including preparation and witness replay where applicable. One successful run per changed comparison on 2026-12-31, with up to four concurrent tasks. Larger observations retained."
+  }
+}

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_store_update_rvy_hybrid_cover]": {
-    "seconds": 57.293,
-    "source": "local-rvyr-ci-formal",
+    "seconds": 77.748,
+    "source": "local-granule-loads",
     "memory_peak_bytes": 404541440,
     "memory_source": "local-rvyr-ci-formal",
     "observations": [
@@ -9,6 +9,10 @@
         "seconds": 56.609,
         "source": "local-rvyr-ci-formal",
         "memory_peak_bytes": 404541440
+      },
+      {
+        "seconds": 57.293,
+        "source": "local-rvyr-ci-formal"
       }
     ]
   }

@@ -82,6 +82,23 @@ module coherence_l1d_home_cover #(
   logic c_mem_req_ready, c_mem_resp_valid, c_mem_resp_write;
   logic sc_fire, ordinary_store_ok, dma_g_hit;
 
+  // Before the first writeback the only source of a tag is the
+  // prefix store. Later fills supply a tagged low granule on reads.
+  logic wrote_back_q;
+  always_ff @(posedge i_clk)
+    if (rst) wrote_back_q <= 1'b0;
+    else if (dut.mem_req_valid && dut.mem_req_write && c_mem_req_ready) wrote_back_q <= 1'b1;
+
+`ifdef FROST_RVY
+  // Before the first writeback no memory response can supply this tag.
+  always_ff @(posedge i_clk)
+    if (!rst)
+      c_rvy_prefix_writeback :
+      cover (!wrote_back_q && dut.mem_req_valid && dut.mem_req_write && c_mem_req_ready &&
+          dut.mem_req_ctag[0] && dut.foundation.home.o_mem_req_addr == 32'h1000 &&
+          dut.foundation.home.o_mem_req_data[127:0] == {64'h8765_4321, 64'h1234_5678});
+`endif
+
   // Cover-only schedules select SC outcomes and ordinary or absorbed
   // write-back acknowledgements. The safety model keeps its CPU inputs free.
   logic [2:0] cover_case_q;
@@ -380,7 +397,11 @@ module coherence_l1d_home_cover #(
       .i_mem_resp_go(prefix_full_q),
       .i_mem_resp_rot(5'b0),
       .i_mem_resp_error(1'b0),
-      .i_mem_resp_data(512'b0),
+      .i_mem_resp_data(COVER_PROFILE == 7 ? {8{64'h1234_5678}} : '0),
+      .i_rvy_mem_resp_ctag(COVER_PROFILE == 7 && wrote_back_q ? 4'h1 : '0),
+      .i_rvy_write_cap(prefix_store),
+      .i_rvy_write_hi(64'h8765_4321),
+      .i_rvy_write_ctag(prefix_store),
       .i_fatal_stop(1'b0)
   );
   assign dma_g_hit = dut.dma_g_hit;

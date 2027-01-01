@@ -10,7 +10,7 @@ rvy_hybrid_cover is_cover rvy_hybrid
 # first hit after a partial update, a cut, an external write and a refill.
 is_bmc: mode bmc
 is_bmc: depth 13
-is_bmc: timeout 900
+is_bmc: timeout 1980
 is_bmc: aigsmt boolector
 is_cover: mode cover
 is_cover: depth 13
@@ -34,7 +34,7 @@ prep -top lq_l0_store_update_formal
 is_cover: chformal -assert -remove
 is_bmc: select -assert-count 30 t:$check r:FLAVOR=assert %i
 is_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-is_cover: select -assert-count 27 t:$check r:FLAVOR=cover %i
+is_cover: select -assert-count 28 t:$check r:FLAVOR=cover %i
 is_cover: select -assert-none t:$check r:FLAVOR=assert %i
 
 [files]

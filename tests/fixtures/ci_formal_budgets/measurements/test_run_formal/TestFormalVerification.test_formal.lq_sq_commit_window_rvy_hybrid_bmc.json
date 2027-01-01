@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_commit_window_rvy_hybrid_bmc]": {
+    "seconds": 265.724,
+    "source": "local-store-granules",
+    "parallel_workers": 3,
+    "memory_peak_bytes": 897347584,
+    "memory_source": "local-store-granules"
+  }
+}

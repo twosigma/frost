@@ -808,8 +808,9 @@ A store that updates the L0 after the cut installs after that write, so
 its bytes remain the newest. An older read still in flight cannot fill
 over the store (see the response tracking above).
 `formal/lq_l0_store_update.sby` checks every L0 hit on a tracked byte
-against the newest value under this ordering, and that a clean answer stays
-true through the hold.
+against the newest value under this ordering. A capability lookup must
+miss between scalar hits on the same dword. A clean answer must stay true
+through the hold.
 
 `frost` passes down `L0_CACHE_DEPTH`, a power of two from 8 through 2^28.
 The index needs at least one bit above a four-dword DMA line. The hash needs
@@ -1192,8 +1193,11 @@ selection picking an older load at a higher physical slot than a younger
 eligible load.
 `coherent_cpu` repeats all five unbounded `coh_lq_*` prove tasks with
 `PROBE_LAUNCH=1`. `lq_sq_commit_window` checks loads around a store's registered
-commit with the production SQ and write buffer and a modeled L1D, and that the
-exclusion check sees each store's beat until its bytes are in an L1D record.
+commit with the production SQ, a buffered or direct drain and a modeled
+L1D. Each scalar task has a matching `rvy_hybrid_` task. The hybrid BMCs
+check both dwords and the tag at the SQ output and follow a byte from
+either half of a capability store to a scalar load. The exclusion check
+must see each store's beat until its bytes are in an L1D record.
 `coherence_store_boundary` checks composed SQ, router, L1D,
 and LQ ordering with `PROBE_LAUNCH=1` and decoupled `store_ack`
 (`bmc_load_same_probe_launch`, `bmc_probe_kept_other_flow`,
