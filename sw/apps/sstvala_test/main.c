@@ -58,6 +58,14 @@
 #define MSTATUS_TW (1ul << 21)
 #define MSTATUS_TSR (1ul << 22)
 
+/* menvcfg bits that the setup keeps. With menvcfg.Y (bit 9) clear, S-mode
+ * runs in integer pointer mode, where the purecap S handler cannot run. */
+#ifdef FROST_PURECAP_HYBRID
+#define MENVCFG_KEEP (1ul << 9)
+#else
+#define MENVCFG_KEEP 0ul
+#endif
+
 #define MODE_U 0ul
 #define MODE_S 1ul
 #define MODE_M 3ul
@@ -291,7 +299,7 @@ int main(void)
     csr_write_ptr(stvec, frost_code_here(&s_handler));
     csr_write(medeleg, 0);
     csr_write(mcounteren, 0);
-    csr_write(menvcfg, 0);
+    csr_write(menvcfg, MENVCFG_KEEP);
     csr_write(satp, 0);
 
     /* Reserved encodings in M, S and U. */
