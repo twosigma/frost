@@ -1567,6 +1567,30 @@ def test_vec_fp_sum_beat_ram(lanes: int, tmp_path: Path) -> None:
 
 
 @pytest.mark.synthesis
+def test_cache_flash_valid_storage() -> None:
+    """Keep one write and two reads for all 2,048 instruction-cache valid bits."""
+    lib = "hw/rtl/lib"
+    _evaluate_module(
+        "read_verilog",
+        "frost_cache",
+        [
+            f"{lib}/cache/cache_perf_pkg.sv",
+            f"{lib}/ram/sdp_block_ram.sv",
+            f"{lib}/ram/sdp_ram_byte_en.sv",
+            f"{lib}/ram/sdp_packed_tag_uram.sv",
+            f"{lib}/cache/frost_cache.sv",
+        ],
+        {"FLASH_INVALIDATE": 1, "CACHE_SIZE_BYTES": 65536, "LINE_BYTES": 32, "WAYS": 4},
+        [],
+        [
+            "memory_collect",
+            "select -assert-count 1 frost_cache/t:$mem_v2 a:ram_style=distributed %i "
+            "r:WIDTH=32 %i r:SIZE=64 %i r:RD_PORTS=2 %i r:WR_PORTS=1 %i",
+        ],
+    )
+
+
+@pytest.mark.synthesis
 def test_vec_mul_lane_byte_dsps() -> None:
     """Keep the DSP mapping request on all eight byte products."""
     vector = "hw/rtl/cpu_and_mem/cpu/vector"

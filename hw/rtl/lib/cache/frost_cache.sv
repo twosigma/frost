@@ -98,9 +98,9 @@
  * o_maint_busy covers the walk and the drain of its writebacks.
  * SIM_FAST_MAINT (simulation only) makes the sweep one cycle and has
  * writeback-all visit only the sets with dirty lines. FLASH_INVALIDATE (the
- * L1I, synthesizable) keeps the valid bits in flip-flops and clears them all
- * at once, so invalidate-all takes one sweep cycle in hardware too; the
- * reset sweep still walks every set to clear the tag and replacement RAMs.
+ * L1I, synthesizable) clears one live flag per row of valid bits in parallel,
+ * so invalidate-all takes one sweep cycle in hardware too. The reset sweep
+ * still walks every set to clear the tag and replacement RAMs.
  *
  * Probes (NUM_PROBE > 0, the L1D) are per-line coherence requests on the
  * upstream port. PROBE_CLEAN writes a dirty copy back and leaves it valid and
@@ -160,10 +160,9 @@ module frost_cache #(
     // verilog_lint: waive explicit-parameter-storage-type
     parameter TAG_MEMORY_PRIMITIVE = "block",
     parameter int unsigned TAG_READ_LATENCY = 1,
-    // 1: keep the valid bits in flip-flops beside the tag RAM, so
-    // invalidate-all clears every line in one cycle instead of sweeping the
-    // sets (fence.i on the L1I). Needs one-cycle block tags; like
-    // invalidate-all itself, only for a read-only cache.
+    // Use rows of valid bits with a separate live flag for each row so
+    // fence.i on the L1I invalidates every line in one cycle. Requires
+    // one-cycle block tags and a read-only cache.
     parameter bit FLASH_INVALIDATE = 1'b0,
     // Simulation only: bulk-clear tags in one cycle and walk only dirty sets
     // for writeback-all. The resulting invalidation/writeback behavior matches
@@ -428,41 +427,58 @@ module frost_cache #(
     assign {tag_ram_valid[gw], tag_rdata_dirty[gw], tag_rdata_tag[gw]} = tag_rdata[gw];
   end
 
-  // Flash invalidate: the valid bits live in flip-flops, written by every tag
-  // write and read like the one-cycle tag RAM (a read in the cycle of a write
-  // to its set returns the old bits, as the RAM does). The whole sweep state
-  // clears them, so invalidate-all needs one sweep cycle and the RAM's valid
-  // bit goes unused. The other tag fields of an invalid way are don't-care:
-  // every use of the dirty bit and the tag is qualified by valid.
+  // A live row holds the valid bits for several sets. Clearing just the
+  // live flags invalidates the entire cache in one sweep cycle. The first
+  // write to a cleared row starts from zero so no untouched way or set can
+  // regain validity. A read takes the old bits even on a same-row write.
   if (FLASH_INVALIDATE) begin : gen_flash_valid
-    logic [WAYS-1:0] valid_q[NumSets];
+    localparam int unsigned SetsPerRow = NumSets >= 16 ? 8 : NumSets / 2;
+    localparam int unsigned Rows = NumSets / SetsPerRow;
+    localparam int unsigned RowWidth = SetsPerRow * WAYS;
+    localparam int unsigned IndexBits = $clog2(Rows);
+    wire [IndexBits-1:0] read_row = tag_raddr[IndexBits-1:0];
+    wire [IndexBits-1:0] write_row = tag_waddr[IndexBits-1:0];
+    logic [Rows-1:0] live_q;
+    (* ram_style = "distributed" *) logic [RowWidth-1:0] row_q[Rows];
+    logic [RowWidth-1:0] next_row;
     logic [WAYS-1:0] valid_rd_q;
-    always_ff @(posedge i_clk) begin
-      if (i_rst) begin
-        for (int s = 0; s < int'(NumSets); s++) valid_q[s] <= '0;
-      end else if (mstate_q == M_SWEEP) begin
-        for (int s = 0; s < int'(NumSets); s++) valid_q[s] <= '0;
-      end else begin
-        for (int w = 0; w < int'(WAYS); w++)
-        if (tag_we[w]) valid_q[tag_waddr][w] <= tag_wdata[TagEntryBits-1];
-      end
+    always_comb begin
+      next_row = live_q[write_row] ? row_q[write_row] : '0;
+      for (int w = 0; w < int'(WAYS); w++)
+      if (tag_we[w])
+        next_row[(int'(tag_waddr) / Rows)*WAYS+w] = tag_wdata[TagEntryBits-1];
     end
     always_ff @(posedge i_clk) begin
+      if (i_rst || mstate_q == M_SWEEP) live_q <= '0;
+      else if (|tag_we) live_q[write_row] <= 1'b1;
+      if (|tag_we) row_q[write_row] <= next_row;
       if (i_rst) valid_rd_q <= '0;
-      else valid_rd_q <= valid_q[tag_raddr];
+      else
+        valid_rd_q <= live_q[read_row] ?
+            row_q[read_row][(int'(tag_raddr) / Rows)*WAYS+:WAYS] : '0;
     end
     assign tag_rdata_valid = valid_rd_q;
 `ifdef CACHE_FLASH_PROOF
-    // formal/cache_flash_valid.sby. With SIM_FAST_MAINT the RAM's valid bits
-    // are bulk-cleared in the same sweep cycle, so once a sweep has cleared
-    // both after reset and its read has left the read register, every tag
-    // read returns the RAM's valid bits from the flip-flops. Without
-    // SIM_FAST_MAINT an invalidate-all sweep lasts one cycle.
+    // With SIM_FAST_MAINT the tag RAM clears its own valid bits on
+    // the same sweep. After that read leaves the pipeline, the live rows
+    // must give the same answers as the tag RAM.
     logic proof_swept_q = 1'b0, proof_swept2_q = 1'b0, proof_inval_q = 1'b0;
     logic proof_past_valid_q = 1'b0;
     logic [NumSets*WAYS-1:0] proof_valid_bits;
     for (genvar s = 0; s < int'(NumSets); s++) begin : gen_proof_valid_bits
-      assign proof_valid_bits[s*WAYS+:WAYS] = valid_q[s];
+      assign proof_valid_bits[s*WAYS+:WAYS] = live_q[s%Rows] ?
+          row_q[s%Rows][(s/Rows)*WAYS+:WAYS] : '0;
+    end
+    // A flat reference checks the logical effect of every row write,
+    // including preservation of the other sets and ways in that row.
+    logic [NumSets*WAYS-1:0] proof_next_bits;
+    always_comb begin
+      proof_next_bits = proof_valid_bits;
+      if (i_rst || mstate_q == M_SWEEP) proof_next_bits = '0;
+      else begin
+        for (int w = 0; w < int'(WAYS); w++)
+        if (tag_we[w]) proof_next_bits[int'(tag_waddr)*WAYS+w] = tag_wdata[TagEntryBits-1];
+      end
     end
     always_ff @(posedge i_clk) begin
       proof_past_valid_q <= 1'b1;
@@ -474,14 +490,12 @@ module frost_cache #(
         proof_swept2_q <= proof_swept_q;
       end
       proof_inval_q <= (mstate_q == M_IDLE) && i_invalidate_all && pipeline_idle && !i_rst;
-      // Assignment checks: these restate reset/clear priority and the
-      // registered read equation; they are not an independent hit reference.
       if (proof_past_valid_q) begin
-        if ($past(i_rst || (mstate_q == M_SWEEP))) assert (proof_valid_bits == '0);
+        assert (proof_valid_bits == $past(proof_next_bits));
         if ($past(i_rst)) begin
           assert (valid_rd_q == '0);
         end else begin
-          assert (valid_rd_q == $past(valid_q[tag_raddr]));
+          assert (valid_rd_q == $past(proof_valid_bits[int'(tag_raddr)*WAYS+:WAYS]));
         end
       end
     end
@@ -493,7 +507,7 @@ module frost_cache #(
     end
 `endif
 
-    // The per-set valid flops supply lookup validity in this mode.
+    // The live rows supply lookup validity in this mode.
     logic ram_valid_unused;
     assign ram_valid_unused = ^tag_ram_valid;
   end else begin : gen_ram_valid
@@ -2283,7 +2297,7 @@ module frost_cache #(
           // Maintenance has priority and waits for the pipeline to drain
           // (ready is masked while it is requested).
           if (i_invalidate_all && pipeline_idle) begin
-            // Flash invalidate clears every valid bit in the sweep's first
+            // Flash invalidate clears all row flags in the sweep's first
             // cycle, so the sweep starts at its last set and ends there.
             sweep_idx_q <= FLASH_INVALIDATE ? {SetBits{1'b1}} : '0;
             mstate_q    <= M_SWEEP;
@@ -2340,7 +2354,7 @@ module frost_cache #(
   // Independent event reference for one arbitrary line. Installation comes
   // from a committed MSHR installation; tag-only updates do not count.
   // Invalidation comes from acceptance of the
-  // invalidate-all request, not from valid_q, its read register, the RAM's
+  // invalidate-all request, not from live_q, valid_rd_q, the RAM's
   // valid bits or the sweep's clear assignment. Check the consumer's hit.
   (* anyconst *) logic [SetBits-1:0] flash_watch_set;
   (* anyconst *) logic [TagBits-1:0] flash_watch_tag;

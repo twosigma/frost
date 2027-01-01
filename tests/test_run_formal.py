@@ -3865,7 +3865,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cache_flash_valid.sby",
-        "Flash-valid assignment checks and independent watched-line hit exclusion "
+        "Flash-valid row updates, reads and independent watched-line hit exclusion "
         "after invalidation, with install/invalidate/refill covers in each mode",
         tasks=(
             "bmc_fast",

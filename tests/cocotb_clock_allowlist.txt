@@ -16,7 +16,6 @@ cache/test_axi_behavioral_memory.py 1
 cache/test_cluster_alias.py 1
 cache/test_dma_test_engine_axi.py 1
 cache/test_dma_test_engine_wide.py 1
-cache/test_fence_speed.py 1
 cache/test_frost_cache.py 1
 cache/test_l2_stream_prefetcher.py 1
 cache/test_line_port_arbiter.py 1

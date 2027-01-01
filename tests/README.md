@@ -6865,6 +6865,11 @@ queue that Vivado needs for RAM inference. At both FP lane counts,
 marked for distributed RAM with a whole-beat asynchronous read and
 a synchronous write.
 
+`test_cache_flash_valid_storage` checks that the 64 KiB instruction
+cache stores its per-way valid bits in one distributed memory. One
+read supplies the lookup and the other preserves the untouched bits
+of a row during an update.
+
 The multiply lane check `test_vec_mul_lane_byte_dsps` verifies that the
 DSP inference attribute reaches every byte product.
 
@@ -7946,7 +7951,7 @@ settings to the tool directly, as in
 | `FROST_NIC_MAC_CLOCKS` | Overrides the whole-SoC program or TestRIG default. `1` starts both NIC MAC clocks. `0` holds the clocks and clock-OK inputs low. The program bench fails on NIC register access in this mode. TestRIG uses harness RAM for device accesses and has the NIC port tied off. The ISA, torture and TestRIG runners default to `0`. |
 | `MEMORY_LINK_STAGES` | Register stages between the hart and the cluster memory in `frost` builds (default 0). The `*_link1` registry entries run the memory-system programs with one stage |
 | `MISALIGNED_HW` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Defaults to 1 with the cached tier and 0 without it. Set to 0 to exercise firmware handling with either memory layout |
-| `SIM_FAST_MAINT` | Clears coherent-array tags, coherence states and replacement bits in one simulation cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all (default 1). L1I invalidate-all clears valid flip-flops in one cycle in either mode. Data RAM is not cleared. Hardware uses 0. Coherent fences leave dirty L1D data available to home probes. The Physical address aperture (1 GiB / Bare access) CI job uses 0 with randomized start values to cover the real reset sweep |
+| `SIM_FAST_MAINT` | Clears coherent-array tags, coherence states and replacement bits in one simulation cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all (default 1). L1I invalidate-all clears the live flags for all rows of valid bits in one cycle in either mode. Data RAM is not cleared. Hardware uses 0. Coherent fences leave dirty L1D data available to home probes. The Physical address aperture (1 GiB / Bare access) CI job uses 0 with randomized start values to cover the real reset sweep |
 
 ### DDR timing and replay
 
@@ -9259,7 +9264,7 @@ whole second, plus setup and upload.
 | --- | --- |
 | `coherence_stale_line_misses8`, `coherence_stale_line_stages`, `coherence_stale_line_prefetch` | Replay all three node reuse, copy and zero-twin programs with the selected endpoint, link or prefetch setting. |
 | `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
-| `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
+| `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback followed by one cycle of L1I invalidation, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
 | `memory_late_alias_core_reset` | Check stale-response drain, merged cold-line store and reload with a CPU-only reset on a common clock. |
 | `vcu118_boot_chain` | Boot through OpenSBI and check the complete reload across SYSRESET. |

@@ -25,53 +25,29 @@ reads return the new data. Extended Cocotb runs both builds on BRAM.
 
 In the slow build, writeback-all walks the L1D's dirty set span. The fast
 build visits only the sets with dirty lines. Both builds invalidate the L1I in
-one cycle: the slow build clears its valid flip-flops (FLASH_INVALIDATE), the
-fast one also bulk-clears the tag RAM. The count is logged as
+one cycle by clearing the live flags for all rows of valid bits
+(FLASH_INVALIDATE). The fast build also clears the tag RAM. The log reports
 `FENCE_I_MAINT_CYCLES=<n>`.
 """
 
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.cache.line_scoreboard import drained
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
-    CLOCK_PERIOD_NS,
     LINE_BYTES,
     ReferenceModel,
-    _clear_inputs,
     _port_transaction,
+    _setup,
 )
 
-# The slow reset sweep visits all 8,192 L2 sets before accepting requests.
-READY_TIMEOUT_CYCLES = 100_000
 FENCE_TIMEOUT_CYCLES = 200_000
 
 # Number of distinct dirty D-side lines to publish before the fence.
 NUM_DIRTY_LINES = 16
-
-
-async def _setup(dut: Any) -> None:
-    """Start the clock, reset, and wait out every level's tag-invalidate sweep."""
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
-    _clear_inputs(dut)
-    dut.i_rst.value = 1
-    for _ in range(4):
-        await RisingEdge(dut.i_clk)
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = 0
-    for _ in range(READY_TIMEOUT_CYCLES):
-        await FallingEdge(dut.i_clk)
-        # No upstream ready reflects the L2, so read its sweep state directly.
-        if (
-            int(dut.o_up_req_ready.value) == 1
-            and int(dut.o_iup_req_ready.value) == 1
-            and int(dut.cache_hierarchy.cluster_cache.l2_cache.o_maint_busy.value) == 0
-        ):
-            return
-    raise AssertionError("cache never became ready after reset (sweep stuck?)")
 
 
 async def _measure_fence_cycles(dut: Any) -> int:
@@ -93,8 +69,9 @@ async def _measure_fence_cycles(dut: Any) -> int:
         d_busy_cycles += d_busy
         i_busy_cycles += i_busy
         if int(dut.o_fence_done.value) == 1:
-            assert d_busy_cycles and i_busy_cycles, (
-                "fence skipped a maintenance interval"
+            assert d_busy_cycles, "fence skipped L1D writeback"
+            assert i_busy_cycles == 1, (
+                f"expected one L1I invalidate cycle, observed {i_busy_cycles}"
             )
             assert not (d_busy or i_busy), "fence done while maintenance was busy"
             break
@@ -111,6 +88,7 @@ async def _measure_fence_cycles(dut: Any) -> int:
 
 
 @cocotb.test()
+@drained
 async def test_fence_i_maintenance_cycles(dut: Any) -> None:
     """Time fence.i and check that tagged instruction reads see the new lines."""
     await _setup(dut)
