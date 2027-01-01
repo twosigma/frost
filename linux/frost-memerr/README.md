@@ -231,7 +231,7 @@ hardware error counts must be zero on both boards. The stage reloads the
 module at the default daily rate and checks that the device's
 `patrol_lines` attribute is readable again before continuing.
 
-## As a DKMS module on Debian
+## As a DKMS module
 
 As root on the board, from a checkout of this repository:
 
@@ -244,9 +244,9 @@ dkms build "frost-memerr/$ver" -k "$kernel_release"
 dkms install "frost-memerr/$ver" -k "$kernel_release"
 ```
 
-udev then loads the module at boot from the device tree's node. Unlike the NIC
-driver, it is not needed to mount an NFS root, so it need not be in the
-initramfs.
+udev can load the module at boot from the device tree's node. The module
+is optional in the initramfs. The [NFS root setup](../../docs/ubuntu_nfsroot.md#build-drivers-and-initramfs)
+uses the same DKMS workflow for Ubuntu and Debian.
 
 ## Changing the driver
 

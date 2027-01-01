@@ -12,6 +12,8 @@ DDR in hardware by default (`MISALIGNED_HW`). VCU118 also has SPI flash boot
 into OpenSBI and U-Boot. See the
 [FPGA guide](../fpga/README.md) for X3 usage
 and the [VCU118 guide](vcu118/README.md) for its board integration and usage.
+For an NFS root, use the [Ubuntu guide](../docs/ubuntu_nfsroot.md) or the
+[Debian guide](../docs/debian_nfsroot.md). Scalar images use Debian.
 
 The X3 instruction cache has four ways, 512 sets and 32-byte lines.
 It selects the set with bits 13 through 5 of the translated address, so

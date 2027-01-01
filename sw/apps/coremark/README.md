@@ -78,7 +78,7 @@ plain build to enable the C extension. Both plain builds use
 allows GCC's source-location warning for that entry point and rejects
 profile mismatches in the timed functions.
 
-Run the following commands on Debian in the directory containing the executable.
+Run the following commands on Linux in the directory containing the executable.
 The first three arguments select the seeds. The fourth sets the iteration
 count. These examples use 30,000 iterations. The X3 record uses 20,000.
 Increase the count if either run takes less than ten seconds. The fifth
@@ -106,20 +106,21 @@ data BRAM ports run at the same clock as the CPU (1:1). Use a hardware build
 without the optional profiling counters.
 
 Set up the [FPGA runner](../../../fpga/README.md#hardware-regression)
-and the [Debian NFS root](../../../docs/debian_nfsroot.md#coremark-executables).
+and the [Linux NFS roots](../../../docs/ubuntu_nfsroot.md#coremark-executables).
 To match the X3 record, set the
 [CPU clock divider](../../../fpga/README.md#divided-clock-builds) to 2
 and turn profiling counters off. Export `FROST_CPU_CLK_HZ` with the
 value printed for that build. Use 20,000 iterations per data set.
 At the default X3 clock only the on-chip thresholds apply.
 
-From the repository root, run the first command for all 13 pairs or the
-second for the Debian checks and the plain `-O3` pair with the C extension
-disabled for the benchmark sources.
+From the repository root, run the first command for all pairs or the
+second for the Linux checks and the plain `-O3` pair with the C extension
+disabled for the benchmark sources. Each command selects the configured
+Linux systems unless `--linux-system` selects one.
 
 ```bash
-./fpga/hw_regression.py --board x3 --timeout 4200 --linux-timeout 3600 coremark
-./fpga/hw_regression.py --board x3 --timeout 4200 --linux-timeout 3600 --coremark-variant linux-o3
+./fpga/hw_regression.py --board x3 --timeout 4200 coremark
+./fpga/hw_regression.py --board x3 --timeout 100 --coremark-variant linux-o3
 ```
 
 Use any entry in this table with `--coremark-variant`. Repeat the option
@@ -127,23 +128,26 @@ to select more than one pair. Each selection runs performance and validation.
 The default full regression and subsets measure each selected data set once.
 Add `--coremark-json PATH` or `--coremark-baseline PATH` to the full matrix
 for a record session and pass the programmed image digest with
-`--coremark-image-sha256 SHA256`. It measures the whole table once in each
-of three rounds and requires successful validation for both official data
-sets in every round. The published score is the measured throughput of the
-middle performance run for that build, with validation from the same round.
+`--coremark-image-sha256 SHA256`. Select one Linux system with
+`--linux-system`. A record session measures the whole table once in each of
+three rounds, with a fresh boot of that Linux system in each round. Both
+official data sets must pass validation in every round. The published score
+comes from the middle performance run for that build, with validation from
+the same round.
 
 | Environment | Tuned with profiles | Tuned without profiles | Plain GCC `-O3` |
 | --- | --- | --- | --- |
 | On-chip code, data and stack | `bram-pgo` | `bram-tuned` | `bram-o3` |
 | Cached DDR code, data and stack, translation off | `ddr-pgo` | `ddr-tuned` | `ddr-o3` |
 | Cached DDR in user mode with 4 KiB Sv39 pages | `sv39-pgo` | `sv39-tuned` | `sv39-o3` |
-| Debian, single process on CPU 0 | `linux-pgo` | `linux-tuned` | `linux-o3` |
-| Debian, compressed instructions on CPU 0 | — | — | `linux-o3-rvc` |
+| Linux, single process on CPU 0 | `linux-pgo` | `linux-tuned` | `linux-o3` |
+| Linux, compressed instructions on CPU 0 | — | — | `linux-o3-rvc` |
 
-The last Debian row adds compressed instructions to the plain Linux build. Both use
-`-mcmodel=medany`. Selecting Linux includes the Debian checks and requires
-the [NFS root](../../../docs/debian_nfsroot.md#coremark-executables).
-Selecting only bare-metal variants requires no Linux setup.
+The last row adds compressed instructions to the plain Linux build. Both use
+`-mcmodel=medany`. Each Linux system runs its
+[NFS root checks](../../../docs/ubuntu_nfsroot.md#coremark-executables) before
+its benchmarks. When both run, each has its own result file. A bare-metal
+subset requires only the FPGA setup.
 
 Leave compiler, memory and data set overrides unset. The runner uses the
 larger of the board's usual iteration count and the count needed for ten
@@ -154,9 +158,9 @@ Publication also requires the ABI, code model, carry-less multiply extensions
 and default optimization settings described in the benchmark guide.
 
 The [X3 record](scores.json) gives the commit of the checkout that built
-the programs, the target, CPU and DDR clocks, compiler, flags, program digests,
-iterations, time and CRCs. New records also retain every round, its timer
-ticks and the programmed image digest. The four reference
+the programs, the target, Linux system, CPU and DDR clocks, compiler, flags,
+program digests, iterations, time and CRCs. New records retain every round,
+its timer ticks and the programmed image digest. The four reference
 CRCs cover the seed, list, matrix and state in that order. The final CRC
 also depends on the iteration count. The [runner options](../../../fpga/README.md#coremark-results)
 cover comparisons and partial records.
@@ -164,8 +168,8 @@ The publisher checks the effective optimization level, the profile setting and
 the build defines before updating the record and guides. Include paths and
 linker scripts can contain text that resembles a compiler option.
 
-The full X3 command writes `sw/apps/coremark/coremark-results-x3.json` on
-success. The single-pair command writes
+For one system the full X3 command writes `sw/apps/coremark/coremark-results-x3.json`
+on success. The single-pair command writes
 `sw/apps/coremark/coremark-results-x3.partial.json` and leaves any earlier
 complete file in place. To update the reference and both README files,
 run the full matrix with an explicit `--coremark-json PATH` and the image
@@ -245,15 +249,15 @@ Where it runs. CoreMark's 2,000-byte work buffer is on the stack in every row:
 - **Bare metal, DDR with the MMU on:** the port sets up Sv39 in machine mode
   and runs CoreMark in user mode. The benchmark's pages are 4 KiB, and
   virtual and physical addresses are equal.
-- **Debian Linux:** a program on one CPU under Debian 13 with Debian's riscv64
-  kernel, statically linked with musl. Its code, data and stack are in cached
-  DDR4, with the MMU on.
+- **Ubuntu and Debian:** a program on one CPU under the distribution's
+  RISC-V kernel, statically linked with musl. Its code, data and stack are
+  in cached DDR4, with the MMU on.
 
 Bare metal uses FROST's port and counts CPU cycles. Linux uses CoreMark's own
 POSIX port and `clock_gettime`. The record lists the iteration count for
 each data set. The bare-metal DDR builds reserve a 1 MiB stack. The CPU-facing
 on-chip memory ports and the L1 and L2 caches run at the core clock (1:1).
-The DDR4 memory clock is 8.3 times the core clock. Bare-metal DDR and Debian
+The DDR4 memory clock is 8.3 times the core clock. Bare-metal DDR and Linux
 scores depend on that ratio. The hardware measured here was built with RVY, and
 the programs use integer pointers.
 These results cannot predict your program's throughput.

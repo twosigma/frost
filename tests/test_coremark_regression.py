@@ -158,9 +158,14 @@ def _bare_report(mode: str, seed: str, *, ticks: int = 2000000000) -> str:
     )
 
 
-def _reference(board: str = "x3") -> cm.Record:
+def _reference(board: str = "x3", *, linux_system: str = "debian") -> cm.Record:
     result = cm.Record(
-        "d" * 40, board, board == "x3", HZ / 1e6, cm.ddr_clock_mhz(board)
+        "d" * 40,
+        board,
+        board == "x3",
+        HZ / 1e6,
+        cm.ddr_clock_mhz(board),
+        linux_system=linux_system,
     )
     for variant in cm.VARIANTS:
         place, mode = variant.split("-", 1)
@@ -534,6 +539,33 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return state
 
 
+@pytest.fixture
+def named_roots(
+    rig: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """Give the runner two named roots with distinguishable loader settings."""
+    roots = {}
+    for system in ("ubuntu", "debian"):
+        nfsroot = f"192.0.2.1:/fixture/{system}"
+        monkeypatch.setenv(f"FROST_LINUX_{system.upper()}_NFSROOT", nfsroot)
+        roots[system] = hw.LinuxRoot(
+            nfsroot,
+            "192.0.2.1",
+            tmp_path,
+            "192.0.2.2:::::eth0:off",
+            "eth0",
+            tmp_path / "Image",
+            tmp_path / "initrd",
+            system=system,
+            release=hw.UBUNTU_RELEASE if system == "ubuntu" else hw.KERNEL_RELEASE,
+            net10g_version="1.8",
+            memerr_version="1.7",
+        )
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda *, system: roots[system])
+    monkeypatch.setattr(hw, "linux_loader_env", lambda root: {"SYSTEM": root.system})
+    return roots
+
+
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
 @pytest.mark.parametrize("explicit_baseline", [False, True], ids=["json", "baseline"])
 def test_record_repeats_the_whole_table_in_order(
@@ -583,6 +615,139 @@ def test_record_repeats_the_whole_table_in_order(
     assert result.table(summary=True) in output
     assert "riscv64-linux-musl" in result.measurements[-1].compiler
     assert "tolerance 0.5%" in output and "tolerance 1%" in output
+
+
+@pytest.mark.parametrize("ubuntu_status", ["PASS", "FAIL", "TIMEOUT", "ENV_FAIL"])
+def test_named_linux_records_and_boot_order(
+    rig: SimpleNamespace,
+    named_roots: dict[str, Any],
+    ubuntu_status: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each Linux boot owns its variants and leaves separate evidence."""
+    if ubuntu_status == "ENV_FAIL":
+        named_roots["ubuntu"] = replace(named_roots["ubuntu"], dtb=tmp_path / "missing")
+    calls = []
+    original = hw.run_uart_stage
+
+    def load(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if args[3].app != "linux_boot":
+            return original(*args, **kwargs)
+        system = args[7]["SYSTEM"]
+        calls.append((system, args[4]))
+        status = ubuntu_status if system == "ubuntu" else "PASS"
+        note = "kernel panic" if status == "FAIL" else ""
+        return dict(stage="linux_boot", status=status, elapsed=1.0, note=note)
+
+    monkeypatch.setattr(hw, "run_uart_stage", load)
+    both_passed = ubuntu_status == "PASS"
+    args = () if both_passed else ("--coremark-variant", "linux-o3")
+    assert rig.run(*args, default_path=True, explicit_baseline=False) == int(
+        not both_passed
+    )
+    timed_boots = list(hw.LINUX_NAMED_TIMEOUTS.items())
+    assert calls == (timed_boots[1:] if ubuntu_status == "ENV_FAIL" else timed_boots)
+    output = capsys.readouterr().out
+    assert output.index(f"linux_boot-ubuntu: {ubuntu_status}") < output.index(
+        "linux_boot-debian: PASS"
+    )
+    previous_bare = None
+    for system in ("ubuntu", "debian"):
+        path = tmp_path / cm.BASELINE.with_name(f"coremark-results-x3-{system}.json")
+        if both_passed:
+            record = cm.Record.read(path)
+            assert record.linux_system == system and len(record.measurements) == 26
+            assert record.repetitions is None
+            assert {row.system for row in record.measurements} == {None, system}
+            bare = [row for row in record.measurements if row.system is None]
+            if previous_bare is not None:
+                assert bare == previous_bare
+            previous_bare = bare
+        else:
+            data = json.loads(path.with_suffix(".partial.json").read_text())
+            assert data["linux_system"] == system and data["complete"] is False
+            assert len(data["measurements"]) == (2 if system == "debian" else 0)
+
+
+@pytest.mark.parametrize("system", ["ubuntu", "debian"])
+def test_full_record_defaults_to_the_reference_system(
+    rig: SimpleNamespace,
+    named_roots: dict[str, Any],
+    system: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Select the reference system for all three rounds when both are present."""
+    rig.baseline_record = _reference(linux_system=system)
+    assert rig.run("coremark") == 0
+    assert rig.events.count("boot") == 3
+    assert cm.Record.read(rig.path).linux_system == system
+    output = capsys.readouterr().out
+    other = "ubuntu" if system == "debian" else "debian"
+    assert f"FROST_LINUX_SYSTEM {system}" in output
+    assert f"FROST_LINUX_SYSTEM {other}" not in output
+
+
+def test_named_record_keeps_the_middle_pair_and_same_system_floor(
+    rig: SimpleNamespace,
+    named_roots: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Bootstrap Ubuntu, then use Ubuntu's own retained runs as its reference."""
+    performance = "linux-pgo-performance"
+    validation = "linux-pgo-validation"
+    rig.ticks_by_run[performance] = (10040, 10080, 10225)
+    rig.ticks_by_run[validation] = (10120, 10130, 10125)
+    select = ("--linux-system", "ubuntu", "coremark")
+    assert rig.run(*select, explicit_baseline=False) == 0
+    assert rig.events.count("boot") == 3
+    assert "no baseline for Ubuntu Linux" in capsys.readouterr().out
+    saved = rig.path.read_bytes()
+    reference = cm.Record.read(rig.path)
+    assert reference.linux_system == "ubuntu"
+    assert reference.repetitions is not None and reference.image_sha256 == IMAGE_DIGEST
+    rows = [row for row in reference.measurements if row.variant == "linux-pgo"]
+    assert [(row.system, row.round, row.ticks) for row in rows] == [
+        ("ubuntu", 2, 10080),
+        ("ubuntu", 2, 10130),
+    ]
+    docs = coremark_docs.documents(reference, REPO_ROOT)
+    assert "| Ubuntu Linux |" in docs[REPO_ROOT / "README.md"]
+    assert "| Ubuntu Linux |" in docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
+    rig.baseline_record = reference
+    rig.ticks_by_run[performance] = (10080, 10230, 10245)
+    assert rig.run(*select) == 1
+    output = capsys.readouterr().out
+    assert (
+        "performance regression" in output and "slowest kept baseline round 3" in output
+    )
+    assert rig.path.read_bytes() == saved
+    assert rig.run("--score-tolerance", "5", *select) == 0
+    assert "tolerance 5%" in capsys.readouterr().out
+
+    # A different system in a retained round invalidates the entire record.
+    data = json.loads(rig.path.read_text())
+    data["repetitions"]["linux-pgo"]["runs"][0]["performance"]["linux_system"] = (
+        "debian"
+    )
+    rig.path.write_text(json.dumps(data))
+    with pytest.raises(
+        ValueError, match="Linux system differs from the CoreMark record"
+    ):
+        cm.Record.read(rig.path)
+
+
+def test_explicit_reference_rejects_a_different_linux_system(
+    rig: SimpleNamespace,
+    named_roots: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject an explicitly mismatched reference before any guest loads."""
+    with pytest.raises(SystemExit) as exit_info:
+        rig.run("--linux-system", "ubuntu", "coremark")
+    assert exit_info.value.code == 2 and not rig.events
+    assert "CoreMark baseline names a different Linux system" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
@@ -1158,12 +1323,14 @@ def test_published_coremark_measurements() -> None:
     guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
     _check_overview(root, guide)
     grid = _overview_grid(root)
-    for place, environment in cm.ENVIRONMENTS.items():
+    labels = {
+        place: environment.table for place, environment in cm.ENVIRONMENTS.items()
+    }
+    labels["linux"] = cm.LINUX_LABELS[record.linux_system]
+    for place, name in labels.items():
         for mode, how in cm.MODES.items():
             perf = scores.get((f"{place}-{mode}", "performance"))
-            assert grid[environment.table, how.table] == (
-                "-" if perf is None else f"{perf:.2f}"
-            )
+            assert grid[name, how.table] == ("-" if perf is None else f"{perf:.2f}")
     assert f"The best of the 13 scores is {headline[0]:.2f} CoreMark/MHz." in root
     assert f"`{record.commit[:12]}`" in guide
     assert guide.count("<!-- /coremark-details -->") == 1
@@ -1184,7 +1351,7 @@ def test_published_coremark_measurements() -> None:
             assert (f"MMU {state}" in row[0]) == (f", MMU {state}," in line)
     for variant in cm.VARIANTS:
         place, mode = variant.split("-", 1)
-        label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
+        label = f"{labels[place]} | {cm.MODES[mode].table}"
         perf = scores[variant, "performance"]
         valid = scores[variant, "validation"]
         assert f"| {label} | {perf:.2f} | {valid:.2f} |" in lines
@@ -1699,6 +1866,19 @@ def _copy_guides(tmp_path: Path) -> list[Path]:
     return paths
 
 
+def test_publish_ubuntu_requires_a_full_record(tmp_path: Path) -> None:
+    """A single Ubuntu pass cannot replace the published measurements."""
+    paths = _copy_guides(tmp_path)
+    before = [(tmp_path / path).read_bytes() for path in paths]
+    source = _reference(linux_system="ubuntu").write(
+        tmp_path / "singleton.json", success=True
+    )
+    with pytest.raises(ValueError, match="full three-round record"):
+        coremark_docs.publish(source, tmp_path)
+    assert [(tmp_path / path).read_bytes() for path in paths] == before
+    assert not (tmp_path / cm.BASELINE).exists()
+
+
 @pytest.mark.parametrize(
     ("field", "old", "new"),
     [
@@ -1935,7 +2115,7 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     assert grid[where, how] == "12.00" and f"| {where} | {how} | 12.00 |" in guide
     assert grid["Debian Linux", "Plain `-O3`, compressed instructions"] == "5.00"
     assert grid["Debian Linux", "Plain `-O3`"] == "10.00"
-    assert "Bare-metal DDR and Debian\nscores depend on that ratio." in guide
+    assert "Bare-metal DDR and Linux\nscores depend on that ratio." in guide
     assert "The X3 iteration counts vary." in guide
     assert "Check the count for each data set in the record." in guide
     assert "CPU clock divider" not in guide

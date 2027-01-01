@@ -610,11 +610,13 @@ The full benchmark requires an external loopback and is excluded from unattended
 test sequences. The `NIC_BENCH_QUICK` build uses raw MAC loopback
 and a short frame plan for functional simulation.
 
-## Debian over NFS
+## Linux over NFS
 
 Both Ethernet interfaces support the shared Linux NIC driver and NFS boot.
-Follow the [Debian guide](../../docs/debian_nfsroot.md) to prepare the server,
-kernel, NIC module and initramfs. Use `vcu118` for the JTAG loader's board
+Follow the [NFS setup guide](../../docs/ubuntu_nfsroot.md) to prepare the server.
+A scalar image uses [Debian](../../docs/debian_nfsroot.md).
+For the Debian example below, prepare the kernel, NIC module and initramfs.
+Use `vcu118` for the JTAG loader's board
 argument. The supplied device trees enumerate QSFP1 as `eth0` and RJ-45 as
 `eth1`; use `eth1` in the kernel `ip=` parameter for RJ-45 and preserve that
 interface's configuration in Debian.

@@ -49,6 +49,7 @@ ENVIRONMENTS = {
     ),
     "linux": _Label("Debian Linux", "on Debian Linux"),
 }
+LINUX_LABELS = {"ubuntu": "Ubuntu Linux", "debian": ENVIRONMENTS["linux"].table}
 MODES = {
     "pgo": _Label(
         "Tuned flags and a CoreMark profile",
@@ -272,6 +273,14 @@ class Measurement:
     coremark_per_mhz: float
     round: int | None = None
     image_sha256: str | None = None
+    linux_system: str | None = None
+
+    @property
+    def system(self) -> str | None:
+        """Legacy Linux measurements belong to Debian."""
+        if self.variant.startswith("linux-"):
+            return self.linux_system or "debian"
+        return None
 
     def extra_options(self) -> list[str]:
         """Read one line of build options, omitting include paths and linker scripts."""
@@ -287,6 +296,12 @@ class Measurement:
         """Fail closed on invalid or internally inconsistent evidence."""
         if self.variant not in VARIANTS or self.dataset not in CRCS:
             raise ValueError("unknown CoreMark variant or data set")
+        if self.linux_system is not None and (
+            not isinstance(self.linux_system, str)
+            or self.linux_system not in LINUX_LABELS
+            or self.system is None
+        ):
+            raise ValueError("invalid Linux system for CoreMark measurement")
         if (
             not self.compiler
             or not self.extra_flags
@@ -446,7 +461,7 @@ class Repetitions:
 
 @dataclass
 class Record:
-    """A selected measurement pair per variant with optional repeat evidence."""
+    """The measured table for one Linux system, with optional repeat evidence."""
 
     commit: str
     board: str
@@ -457,6 +472,14 @@ class Record:
     complete: bool = False
     repetitions: dict[str, Repetitions] | None = None
     image_sha256: str | None = None
+    linux_system: str = "debian"
+
+    def _check_measurement(self, measurement: Measurement) -> None:
+        measurement.check(self.cpu_mhz)
+        if measurement.system is not None and measurement.system != self.linux_system:
+            raise ValueError(
+                f"{measurement.variant}: Linux system differs from the CoreMark record"
+            )
 
     def measure(
         self,
@@ -491,8 +514,9 @@ class Record:
             coremark_per_mhz=report.iterations / seconds / self.cpu_mhz,
             round=round_number,
             image_sha256=self.image_sha256,
+            linux_system=self.linux_system if variant.startswith("linux-") else None,
         )
-        measurement.check(self.cpu_mhz)
+        self._check_measurement(measurement)
         return measurement
 
     def add(
@@ -524,6 +548,11 @@ class Record:
             not valid_image_digest(self.image_sha256) or self.repetitions is None
         ):
             raise ValueError("invalid image digest or missing CoreMark rounds")
+        if (
+            not isinstance(self.linux_system, str)
+            or self.linux_system not in LINUX_LABELS
+        ):
+            raise ValueError("invalid Linux system in CoreMark record")
         pairs = {(m.variant, m.dataset): m for m in self.measurements}
         if self.repetitions is not None:
             if self.repetitions.keys() - set(VARIANTS):
@@ -535,7 +564,7 @@ class Record:
                 _, selected = repeats.select(variant, self.image_sha256)
                 for run in repeats.runs:
                     for measurement in run.values():
-                        measurement.check(self.cpu_mhz)
+                        self._check_measurement(measurement)
                 if any(selected[d] != pairs.get((variant, d)) for d in CRCS):
                     raise ValueError(
                         f"{variant} record disagrees with the selected run"
@@ -549,7 +578,7 @@ class Record:
                 "expected one performance and validation result per variant"
             )
         for measurement in self.measurements:
-            measurement.check(self.cpu_mhz)
+            self._check_measurement(measurement)
             if measurement.image_sha256 != self.image_sha256:
                 raise ValueError(
                     f"{measurement.variant}: inconsistent record image digest"
@@ -629,7 +658,8 @@ class Record:
                     key: value
                     for key, value in fields
                     if value is not None
-                    or key not in {"round", "image_sha256", "repetitions"}
+                    or key
+                    not in {"round", "image_sha256", "repetitions", "linux_system"}
                 },
             )
             if self.repetitions is not None:
@@ -657,6 +687,8 @@ class Record:
         self.check_complete()
         scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in self.measurements}
         ranked = [m.variant.split("-", 1) for m in self.ranked()]
+        labels = {place: label.table for place, label in ENVIRONMENTS.items()}
+        labels["linux"] = LINUX_LABELS[self.linux_system]
         if summary:
             # Rows and columns follow their best scores, so the leader comes first.
             places = list(dict.fromkeys(place for place, _ in ranked))
@@ -669,7 +701,7 @@ class Record:
                 )
                 rows.append(
                     [
-                        ENVIRONMENTS[place].table,
+                        labels[place],
                         *("-" if cell is None else f"{cell:.2f}" for cell in cells),
                     ]
                 )
@@ -682,7 +714,7 @@ class Record:
             performance = scores[f"{place}-{mode}", "performance"]
             validation = scores[f"{place}-{mode}", "validation"]
             lines.append(
-                f"| {ENVIRONMENTS[place].table} | {MODES[mode].table} | "
+                f"| {labels[place]} | {MODES[mode].table} | "
                 f"{performance:.2f} | {validation:.2f} |"
             )
         return "\n".join(lines)
@@ -692,7 +724,7 @@ class Record:
     ) -> tuple[bool, str]:
         """Gate each data set against its own result on comparable hardware."""
         # On-chip RAM and CPU run in lockstep. DDR latency in CPU cycles can
-        # vary with the clock ratio for cached DDR, Sv39 and Debian. Linux
+        # vary with the clock ratio for cached DDR, Sv39 and Linux. Linux
         # also includes scheduler and interrupt time in its elapsed seconds.
         score = measurement.coremark_per_mhz
         units = (
@@ -701,6 +733,14 @@ class Record:
             else "iterations/s/MHz"
         )
         note = f"{score:.4f} {units}"
+        system = measurement.system
+        if system is not None:
+            if system != self.linux_system:
+                raise ValueError(
+                    "measurement names a different Linux system from its record"
+                )
+            if system != baseline.linux_system:
+                return True, f"{note}, no baseline for {LINUX_LABELS[system]}"
         published = next(
             m
             for m in baseline.measurements

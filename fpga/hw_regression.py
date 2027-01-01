@@ -31,13 +31,13 @@ It uses the normal UART verdict and stage timeout.
 
 Linux preflight reads ``fpga/site.env`` and environment overrides before board
 access, unpacks the initramfs with ``unmkinitramfs``, and requires every
-``frost_net10g`` module copy inside it to report this tree's version via
+``frost_net10g`` module copy inside it to report the expected version via
 ``modinfo -F version``. Setup errors report ``ENV_FAIL``. Where the
 controller has a JTAG ECC window, the last stage checks it after all
 traffic.
 
 Run natively: ``./fpga/hw_regression.py --board x3 [stage ...]``.
-See ``fpga/README.md`` and ``docs/debian_nfsroot.md`` for setup and limits.
+See ``fpga/README.md`` and ``docs/ubuntu_nfsroot.md`` for setup and limits.
 """
 
 import argparse
@@ -60,7 +60,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -225,21 +225,24 @@ BOOTROM_FAILURE_RE = re.compile(
     r"[^\r\n]*"
 )
 
-# --- Linux stage: Debian 13 on its NFS root over the NIC ---------------------
+# --- Linux stage: Ubuntu and Debian NFS roots over the NIC -------------------
 #
-# Hardware regression boots Debian over NFS; CI separately checks the test initramfs.
+# The Linux regression boots a named root over NFS. CI uses the test initramfs.
 #
 # The site supplies the NFS export and board IP in SITE_ENV_FILE or the
 # environment, which takes precedence. Default kernel and initramfs paths use
-# the pinned release. Check all settings before running stages; see
-# docs/debian_nfsroot.md for root setup.
+# the pinned release. See docs/ubuntu_nfsroot.md for root setup.
 LINUX_NFSROOT_ENV = "FROST_LINUX_NFSROOT"
 LINUX_IP_ENV = "FROST_LINUX_IP"
 LINUX_KERNEL_ENV = "FROST_LINUX_KERNEL"
 LINUX_INITRD_ENV = "FROST_LINUX_INITRD"
 LINUX_DTB_ENV = "FROST_LINUX_DTB"
 LINUX_EXTRA_BOOTARGS_ENV = "FROST_LINUX_EXTRA_BOOTARGS"
-# Masked on the kernel command line so periodic Debian jobs stay off CoreMark.
+UBUNTU_RELEASE = "7.0.0-43-generic"
+LINUX_DISTRIBUTIONS = {"ubuntu": "Ubuntu 26.04", "debian": "Debian GNU/Linux"}
+LINUX_NAMED_TIMEOUTS = {"ubuntu": 2200.0, "debian": 2100.0}
+LINUX_SYSTEM_MARKER = "FROST_LINUX_SYSTEM"
+# Masked on the kernel command line so periodic jobs stay off CoreMark.
 LINUX_MASKED_UNITS = (
     "apt-daily.timer",
     "apt-daily-upgrade.timer",
@@ -264,14 +267,25 @@ LINUX_DERIVED_ENV_VARS = (
     LINUX_INITRD_ENV,
     LINUX_DTB_ENV,
 )
+LINUX_SYSTEM_VARS = (
+    *LINUX_ROOT_ENV_VARS,
+    *LINUX_DERIVED_ENV_VARS,
+    "FROST_LINUX_NET10G_VERSION",
+    "FROST_LINUX_MEMERR_VERSION",
+)
 SITE_ENV_FILE = SCRIPT_DIR / "site.env"
+
+
+def linux_system_var(system: str, key: str) -> str:
+    """Give a setting its distribution-specific environment key."""
+    return f"FROST_LINUX_{system.upper()}_{key.removeprefix('FROST_LINUX_')}"
 
 
 def read_site_env(path: Path | None = None) -> dict[str, str]:
     """Read allowed ``NAME=value`` settings from the optional site file.
 
-    Accept only ``LINUX_ROOT_ENV_VARS`` and ``LINUX_DERIVED_ENV_VARS``.
-    Ignore blank lines, comments, malformed lines, and other names.
+    Accept the common and per-system Linux settings. Ignore blank lines,
+    comments, malformed lines, and other names.
     """
     # Resolved per call, not bound as a default, so SITE_ENV_FILE can be
     # pointed elsewhere.
@@ -281,6 +295,11 @@ def read_site_env(path: Path | None = None) -> dict[str, str]:
     except OSError:
         return {}
     wanted = set(LINUX_ROOT_ENV_VARS) | set(LINUX_DERIVED_ENV_VARS)
+    wanted.update(
+        linux_system_var(system, key)
+        for system in LINUX_DISTRIBUTIONS
+        for key in LINUX_SYSTEM_VARS
+    )
     values: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -414,11 +433,10 @@ LINUX_COUNTER_FAIL_RE = re.compile(
     LINUX_COUNTER_LINE + r"(?: \w+=[\w.+-]+)* verdict=FAIL", re.MULTILINE
 )
 
-# The memory error unit's driver (linux/frost-memerr). The Debian root does not
-# carry it, so the preflight installs the module built for the pinned kernel
-# beside the programs. Check the scrub self-test and an accelerated RAM patrol,
-# allowing up to LINUX_MEMERR_PATROL_WAITS one-second sleeps for a pass, then
-# reload with the daily default.
+# The unqualified Debian setup stages the memory error module beside its
+# programs. Named roots use their DKMS module. Check the scrub self-test and
+# an accelerated RAM patrol, allowing up to LINUX_MEMERR_PATROL_WAITS
+# one-second sleeps for a pass, then reload with the daily default.
 # Hardware error counts must stay zero. The self-test accounts for 64 scrubbed
 # lines and one skipped MMIO request on the pinned kernel's 4 KiB pages.
 # Collect both raw poll counts. The counter stops at its maximum even while
@@ -809,6 +827,10 @@ class LinuxRoot:
     kernel: Path
     initrd: Path
     dtb: Path | None = None
+    system: str = "debian"
+    release: str | None = None
+    net10g_version: str | None = None
+    memerr_version: str | None = None
 
 
 def nfs_interface(ip_spec: str) -> str:
@@ -830,30 +852,34 @@ def linux_root_from_env(
     site: Mapping[str, str] | None = None,
     *,
     dtb_override: Path | None = None,
+    system: str | None = None,
 ) -> LinuxRoot:
     """Resolve the NFS root from environment settings, then site-file values.
 
-    The server/export and board IP must be supplied; guessing could select
-    another site's root. ``FROST_LINUX_NFSROOT`` must be ``<server>:/<path>``.
-    Default the kernel and export's initramfs to the pinned release; both paths
-    can be overridden.
+    Named roots use distribution-specific settings and share the common board
+    IP unless overridden. Unqualified settings describe the Debian root.
     """
     remember_serial(environment)
     site = read_site_env() if site is None else site
-    values = {
-        name: (environment.get(name, "") or site.get(name, "")).strip()
-        for name in (*LINUX_ROOT_ENV_VARS, *LINUX_DERIVED_ENV_VARS)
-    }
+
+    def setting(name: str) -> str:
+        return (environment.get(name, "") or site.get(name, "")).strip()
+
+    legacy = system is None or (
+        system == "debian" and not setting(linux_system_var(system, LINUX_NFSROOT_ENV))
+    )
+    values = {}
+    for name in LINUX_SYSTEM_VARS:
+        value = setting(linux_system_var(system, name)) if system else ""
+        if not value and (legacy or name == LINUX_IP_ENV):
+            value = setting(name)
+        values[name] = value
     missing = [name for name in LINUX_ROOT_ENV_VARS if not values[name]]
     if missing:
         raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: {', '.join(missing)} unset. The {LINUX_STAGE} stage "
-            "boots Debian from its NFS root over the NIC, and which host exports "
-            "that root and which address the board takes are site facts no "
-            f"checkout knows. Set {', '.join(LINUX_ROOT_ENV_VARS)} in "
-            f"{SITE_ENV_FILE.name} beside hw_regression.py, or in the "
-            'environment, as docs/debian_nfsroot.md ("Hardware regression") '
-            "describes."
+            f"{ENV_NOT_READY}: {', '.join(linux_system_var(system, name) if system else name for name in missing)} unset. "
+            f"Set the NFS export and board IP in {SITE_ENV_FILE.name} or the "
+            "environment as docs/ubuntu_nfsroot.md describes."
         )
     nfsroot = values[LINUX_NFSROOT_ENV]
     server, separator, path = nfsroot.partition(":")
@@ -865,17 +891,28 @@ def linux_root_from_env(
         )
     ip_spec = values[LINUX_IP_ENV]
     export = Path(path)
-    # The pinned release's own image, at the path debian_kernel.py computes,
-    # and that release's initramfs in the export. The preflight checks both
-    # exist and that the kernel carries the pinned banner, so a derivation
-    # that is wrong for a site is reported rather than booted.
+    release = UBUNTU_RELEASE if system == "ubuntu" else KERNEL_RELEASE
+    image_name = f"Image-{release}" if system == "ubuntu" else f"vmlinux-{release}"
+    named_versions = [
+        values[key] or None
+        for key in ("FROST_LINUX_NET10G_VERSION", "FROST_LINUX_MEMERR_VERSION")
+    ]
+    if system and any(
+        version and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version)
+        for version in named_versions
+    ):
+        raise LinuxEnvironmentError(f"{ENV_NOT_READY}: invalid {system} driver version")
     kernel = (
-        Path(values[LINUX_KERNEL_ENV]) if values[LINUX_KERNEL_ENV] else kernel_image()
+        Path(values[LINUX_KERNEL_ENV])
+        if values[LINUX_KERNEL_ENV]
+        else kernel_image()
+        if legacy
+        else export / "boot" / image_name
     )
     initrd = (
         Path(values[LINUX_INITRD_ENV])
         if values[LINUX_INITRD_ENV]
-        else export / "boot" / f"initrd.img-{KERNEL_RELEASE}"
+        else export / "boot" / f"initrd.img-{release}"
     )
     dtb = (
         dtb_override.resolve()
@@ -891,7 +928,36 @@ def linux_root_from_env(
         kernel=kernel,
         initrd=initrd,
         dtb=dtb,
+        system=system or "debian",
+        release=release if system else None,
+        net10g_version=named_versions[0] if system else None,
+        memerr_version=named_versions[1] if system else None,
     )
+
+
+def linux_system_selection(
+    requested: Sequence[str],
+    vector: bool,
+    environment: Mapping[str, str],
+    site: Mapping[str, str],
+) -> tuple[str | None, ...]:
+    """Select the configured roots in Ubuntu, Debian order."""
+    if requested:
+        return tuple(system for system in LINUX_DISTRIBUTIONS if system in requested)
+
+    def configured(key: str) -> bool:
+        return bool((environment.get(key, "") or site.get(key, "")).strip())
+
+    ubuntu = configured(linux_system_var("ubuntu", LINUX_NFSROOT_ENV))
+    debian = configured(linux_system_var("debian", LINUX_NFSROOT_ENV))
+    legacy = configured(LINUX_NFSROOT_ENV)
+    if ubuntu and vector:
+        return ("ubuntu", "debian") if debian or legacy else ("ubuntu",)
+    if debian:
+        return ("debian",)
+    if legacy or not ubuntu:
+        return (None,)
+    return ("ubuntu",)
 
 
 def linux_quiet_bootargs() -> str:
@@ -911,6 +977,8 @@ def linux_loader_env(root: LinuxRoot) -> dict[str, str]:
         env[LINUX_DTB_ENV] = str(root.dtb)
         env[LINUX_EXTRA_BOOTARGS_ENV] = ""
     else:
+        if root.release:
+            env[LINUX_DTB_ENV] = ""
         env[LINUX_EXTRA_BOOTARGS_ENV] = linux_quiet_bootargs()
     return env
 
@@ -1284,7 +1352,7 @@ def _install_root_binary(cross: str, built: Path, target: Path) -> None:
 
 @dataclass(frozen=True)
 class LinuxCoreMark:
-    """Identity of a static CoreMark executable installed in the Debian root."""
+    """Identity of a static CoreMark executable installed in a Linux root."""
 
     name: str
     sha256: str
@@ -1504,7 +1572,7 @@ def initrd_driver_note(initrd: Path, limit: int = 8 << 20) -> list[str]:
 
     initramfs-tools can put compressed modules in an uncompressed cpio segment,
     leaving their names readable. Absence here is inconclusive; use the
-    ``lsinitramfs`` check in docs/debian_nfsroot.md, step 3.
+    ``lsinitramfs`` check in docs/ubuntu_nfsroot.md.
     """
     with initrd.open("rb") as handle:
         head = handle.read(limit)
@@ -1516,7 +1584,7 @@ def initrd_driver_note(initrd: Path, limit: int = 8 << 20) -> list[str]:
 DRIVER_SOURCE = Path("linux/frost-net10g/frost_net10g.c")
 DRIVER_VERSION_RE = re.compile(r'MODULE_VERSION\("([^"]+)"\)')
 DRIVER_REBUILD_REMEDY = (
-    "rebuild it from this tree: docs/debian_nfsroot.md, step 3 (dkms add, "
+    "rebuild it from this tree (docs/ubuntu_nfsroot.md; dkms add, "
     "build and install frost-net10g/<version> for the root's kernel, then "
     "update-initramfs -u -k <kernel>)"
 )
@@ -1535,9 +1603,9 @@ MODINFO_TIMEOUT_S = 30.0
 MAX_REPORTED_VERSION_LEN = 80
 
 
-def source_driver_version(repo: Path) -> str:
-    """Return the ``MODULE_VERSION`` the tree's NIC driver is built with."""
-    source = repo / DRIVER_SOURCE
+def source_driver_version(repo: Path, driver: Path = DRIVER_SOURCE) -> str:
+    """Return the ``MODULE_VERSION`` declared by a driver."""
+    source = repo / driver
     try:
         text = source.read_text(errors="replace")
     except OSError as error:
@@ -1703,7 +1771,9 @@ def _parse_modinfo_version(stdout: str, target: str, wanted: str, rebuild: str) 
     return lines[0]
 
 
-def check_initrd_driver_version(initrd: Path, repo: Path) -> list[str]:
+def check_initrd_driver_version(
+    initrd: Path, repo: Path, *, wanted: str | None = None
+) -> list[str]:
     """Fail unless every unpacked ``frost_net10g`` module matches the tree.
 
     Unpacks the initramfs into a private temporary directory with
@@ -1716,7 +1786,7 @@ def check_initrd_driver_version(initrd: Path, repo: Path) -> list[str]:
     driver's version directly from ``/sys/module/frost_net10g/version`` after
     boot.
     """
-    wanted = source_driver_version(repo)
+    wanted = wanted or source_driver_version(repo)
     rebuild = DRIVER_REBUILD_REMEDY
     for tool in (UNMKINITRAMFS_TOOL, MODINFO_TOOL):
         if shutil.which(tool) is None:
@@ -1830,9 +1900,8 @@ def subnet_note(root: LinuxRoot) -> list[str]:
     ]
 
 
-# Debian's root has no usable root password, so the console login the stage
-# drives has to be an autologin; without it the stage can only time out at the
-# prompt. The drop-in is in docs/debian_nfsroot.md, "2. Configure the tree".
+# The roots have no usable root password, so the console login needs a getty
+# autologin. The drop-in is in docs/ubuntu_nfsroot.md, "Configure the root".
 CONSOLE_UNIT = "serial-getty@ttyS0.service"
 CONSOLE_AUTOLOGIN = "--autologin"
 
@@ -1916,16 +1985,19 @@ def _linux_root_preflight(
         raise LinuxEnvironmentError(
             f"{ENV_NOT_READY}: {LINUX_KERNEL_ENV}={root.kernel} carries no "
             "'Linux version' banner, so it is not an uncompressed flat Image. "
-            "Debian installs one as /boot/vmlinux-<release>; vmlinuz-<release> "
-            "is the compressed kernel, which the packer cannot use."
+            "See docs/ubuntu_nfsroot.md for extracting the Ubuntu vmlinuz payload."
         )
-    if release != KERNEL_RELEASE:
+    expected = root.release or KERNEL_RELEASE
+    if release != expected:
+        pin = (
+            "docs/ubuntu_nfsroot.md"
+            if root.system == "ubuntu"
+            else "linux/debian_kernel.py"
+        )
         raise LinuxEnvironmentError(
             f"{ENV_NOT_READY}: {LINUX_KERNEL_ENV}={root.kernel} is "
-            f"{release}, and this tree pins {KERNEL_RELEASE} "
-            "(linux/debian_kernel.py). The stage requires the pinned banner, so "
-            "one kernel is under test on either root: install that version on "
-            "the root (docs/debian_nfsroot.md) or bump the pin."
+            f"{release}, and this tree pins {expected} for {root.system} ({pin}). "
+            "Install that kernel and its matching initramfs."
         )
     initrd_mib = root.initrd.stat().st_size / (1 << 20)
     notes.append(
@@ -1954,21 +2026,70 @@ def _linux_root_preflight(
             )
         notes.append(f"device tree {root.dtb} ({totalsize} B)")
     notes.extend(initrd_driver_note(root.initrd))
-    notes.extend(check_initrd_driver_version(root.initrd, repo))
+    if root.net10g_version:
+        notes.extend(
+            check_initrd_driver_version(root.initrd, repo, wanted=root.net10g_version)
+        )
+    else:
+        notes.extend(check_initrd_driver_version(root.initrd, repo))
+    if root.release:
+        notes.extend(check_root_dkms(root, repo))
     notes.extend(subnet_note(root))
     consoles = console_autologin_files(root.export)
     if not consoles:
         raise LinuxEnvironmentError(
             f"{ENV_NOT_READY}: no {CONSOLE_AUTOLOGIN} in the export's "
             f"{CONSOLE_UNIT} override. The stage logs in on the UART, and "
-            "Debian's root has no usable password, so the console getty has to "
+            "the root has no usable password, so the console getty has to "
             "log root in by itself; add the drop-in from "
-            'docs/debian_nfsroot.md, "2. Configure the tree".'
+            'docs/ubuntu_nfsroot.md, "Configure the root".'
         )
     notes.append(f"console autologin from {consoles[0]}")
     cross = resolve_cross_compile(repo, environment)
     notes.append(install_root_programs(repo, root.export, cross))
-    notes.append(install_root_module(root.export, cross, environment))
+    if not root.release:
+        notes.append(install_root_module(root.export, cross, environment))
+    return notes
+
+
+def memerr_source_version(repo: Path) -> str:
+    """Read the memory error driver's version from its module source."""
+    return source_driver_version(repo, Path("linux/frost-memerr/frost_memerr.c"))
+
+
+def check_root_dkms(root: LinuxRoot, repo: Path) -> list[str]:
+    """Verify the selected modules' versions and ABI inside a named root."""
+    versions = {
+        DRIVER_MODULE: root.net10g_version or source_driver_version(repo),
+        MEMERR.name: root.memerr_version or memerr_source_version(repo),
+    }
+    notes = []
+    for module, expected in versions.items():
+        target = f"{root.system} {module}"
+        remedy = "install the DKMS module for this root and rebuild its initramfs"
+        args = ["-b", str(root.export), "-k", root.release or KERNEL_RELEASE]
+        version = _run_initrd_tool(
+            MODINFO_TOOL,
+            [*args, "-F", "version", module],
+            MODINFO_TIMEOUT_S,
+            target,
+            expected,
+            remedy,
+        ).splitlines()
+        magic = _run_initrd_tool(
+            MODINFO_TOOL,
+            [*args, "-F", "vermagic", module],
+            MODINFO_TIMEOUT_S,
+            target,
+            expected,
+            remedy,
+        ).split()
+        if version != [expected] or magic[:1] != [root.release]:
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: {target} must be version {expected} for "
+                f"{root.release}; {remedy}"
+            )
+        notes.append(f"{target} version {expected} for {root.release}")
     return notes
 
 
@@ -2162,7 +2283,9 @@ def root_alive_status(serial_buf: str) -> int | None:
     return int(matches[-1]) if matches else None
 
 
-def root_mount_verdict(serial_buf: str, nfsroot: str) -> tuple[bool, str]:
+def root_mount_verdict(
+    serial_buf: str, nfsroot: str, *, tcp: bool = False
+) -> tuple[bool, str]:
     """Require ``findmnt`` to report the packed NFS export mounted with ``vers=3``."""
     match = LINUX_ROOT_MOUNT_RE.search(serial_buf)
     if match is None:
@@ -2178,10 +2301,12 @@ def root_mount_verdict(serial_buf: str, nfsroot: str) -> tuple[bool, str]:
             f"/ is {fstype} from {source}, and {LINUX_NFSROOT_ENV} names that "
             f"server {want_server}; give it as the address the mount shows"
         )
-    if LINUX_ROOT_MOUNT_VERS not in options.split(","):
-        return False, (
-            f"/ is {fstype} from {source} without {LINUX_ROOT_MOUNT_VERS}: {options}"
-        )
+    required = (LINUX_ROOT_MOUNT_VERS, "proto=tcp") if tcp else (LINUX_ROOT_MOUNT_VERS,)
+    missing = next(
+        (option for option in required if option not in options.split(",")), None
+    )
+    if missing:
+        return False, (f"/ is {fstype} from {source} without {missing}: {options}")
     return True, f"/ on {source} ({fstype},{options})"
 
 
@@ -2870,12 +2995,33 @@ def supm_probe_verdict(serial_buf: str, run_id: str) -> tuple[bool, bool, str]:
     return False, True, f"supm probe ({count}/{count} cases)"
 
 
+def dkms_memerr_command() -> str:
+    """Run the patrol with DKMS and print both loaded module versions."""
+    load = f"modprobe --first-time {MEMERR.name}"
+    command = LINUX_MEMERR_COMMAND.replace(f"insmod {LINUX_MEMERR_MODULE}", load)
+    accelerated = f"{load} patrol_seconds=10; then "
+    read_version = f"mv=$(cat /sys/module/{MEMERR.name}/version 2>/dev/null); "
+    return (
+        command.replace(
+            accelerated,
+            accelerated
+            + read_version
+            + 'printf "FROST_MEMERR_PATROL_VERSION=%s\\n" "$mv"; ',
+            1,
+        )
+        + "; "
+        + read_version
+        + 'printf "FROST_MEMERR_VERSION=%s\\n" "$mv"'
+    )
+
+
 def linux_stage(
     root: LinuxRoot,
     net_repeat: int = 1,
     net_poke_s: int = 0,
     driver_version: str | None = None,
     *,
+    memerr_version: str | None = None,
     board: str = "x3",
     isa_expect: str = LINUX_ISA_EXPECT_DEFAULT,
     isa_run_id: str | None = None,
@@ -2883,7 +3029,7 @@ def linux_stage(
     isa_zvvm_mask: int | None = None,
     isa_zvvm_state: bool | None = None,
 ) -> UartStage:
-    """Build UART checks for Debian booting from the NFS root.
+    """Build UART checks for a distribution booting from its NFS root.
 
     Require the pinned kernel and driver before login. After login, check the
     NFSv3 mount, the loaded ``frost_net10g`` module version from
@@ -2903,19 +3049,29 @@ def linux_stage(
         if driver_version is None
         else driver_version
     )
+    release = root.release or KERNEL_RELEASE
+    success_markers = (
+        (
+            f"Linux version {release} ",
+            LINUX_DISTRIBUTIONS[root.system],
+            LINUX_LOGIN_PROMPT,
+        )
+        if root.release
+        else LINUX_SUCCESS_MARKERS
+    )
     if isa_expect not in LINUX_ISA_EXPECT_CHOICES:
         raise ValueError(
             f"isa_expect must be one of {LINUX_ISA_EXPECT_CHOICES}, got {isa_expect!r}"
         )
     run_id = secrets.token_hex(4) if isa_run_id is None else isa_run_id
-    # Debian's initramfs does not run this tree's init scripts. Require the
+    # Distribution initramfs images use their own scripts. Require the
     # driver's own probe message before login.
     boot_lines = ((LINUX_DRIVER_LINE, re.compile(re.escape(LINUX_DRIVER_LINE))),)
     has_ecc_reader = board in CPU_ECC_READER_BOARDS
 
     def lx_login(serial_buf: str) -> bool:
         """Return True once the kernel and login markers have been captured."""
-        return all(marker in serial_buf for marker in LINUX_SUCCESS_MARKERS)
+        return all(marker in serial_buf for marker in success_markers)
 
     def lx_reasons(serial_buf: str) -> list[str]:
         """Return every terminal failure the output shows, most specific first."""
@@ -3012,14 +3168,16 @@ def linux_stage(
                 note += f"; {LINUX_NET_COMMAND} repetitions before the last: "
                 note += done or "none finished"
             return False, note
-        missing = [m for m in LINUX_SUCCESS_MARKERS if m not in serial_buf]
+        missing = [m for m in success_markers if m not in serial_buf]
         if missing:
             return False, f"missing: {', '.join(repr(m) for m in missing)}"
         prompt_at = serial_buf.find(LINUX_LOGIN_PROMPT)
         for line, pattern in boot_lines:
             if not pattern.search(serial_buf[:prompt_at]):
                 return False, f"{line!r} not printed before the login prompt"
-        mounted, mount_note = root_mount_verdict(serial_buf, root.nfsroot)
+        mounted, mount_note = root_mount_verdict(
+            serial_buf, root.nfsroot, tcp=bool(root.release)
+        )
         if not mounted:
             return False, mount_note
         driver_ok, driver_note = driver_version_verdict(serial_buf, expected_driver)
@@ -3052,6 +3210,13 @@ def linux_stage(
         memerr_bad = memerr_problems(memerr, has_ecc_reader=has_ecc_reader)
         if memerr_bad:
             return False, f"{LINUX_MEMERR_TOKEN}: " + "; ".join(memerr_bad)
+        if memerr_version:
+            for token in ("FROST_MEMERR_PATROL_VERSION", "FROST_MEMERR_VERSION"):
+                versions = re.findall(
+                    rf"^\r*{token}=([^\r\n]*)\r*\n", serial_buf[prompt_at:], re.M
+                )
+                if versions != [memerr_version]:
+                    return False, f"expected {token}={memerr_version}"
         _, isa_ok, isa_note = isa_probe_verdict(
             serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )
@@ -3089,13 +3254,15 @@ def linux_stage(
         if has_ecc_reader:
             polls = memerr["polls_after"] - memerr["polls_before"]
             memory_note = f"no memory errors ({polls} ECC polls)"
+        if memerr_version:
+            memory_note += f", {MEMERR.name} {memerr_version}"
         patrol = memerr["patrol_after"] - memerr["patrol_before"]
         tolerated = tolerated_systemd_units(serial_buf)
         systemd_note = LINUX_SYSTEMD_RUNNING
         if tolerated:
             systemd_note += f" (tolerated {', '.join(tolerated)}: resources)"
         return True, (
-            f"{KERNEL_RELEASE}, {driver_note}, {mount_note}, systemd "
+            f"{release}, {driver_note}, {mount_note}, systemd "
             f"{systemd_note}, login, stress token, counters "
             f"{summary}, {memory_note}, scrub self-test, "
             f"RAM patrol ({patrol} lines, a full pass), {isa_note}, "
@@ -3114,7 +3281,11 @@ def linux_stage(
             (LINUX_SHELL_PROMPT, LINUX_SYSTEMD_COMMAND + "\r"),
             (LINUX_SHELL_PROMPT, LINUX_STRESS_COMMAND + "\r"),
             (LINUX_SHELL_PROMPT, LINUX_COUNTER_COMMAND + "\r"),
-            (LINUX_SHELL_PROMPT, LINUX_MEMERR_COMMAND + "\r"),
+            (
+                LINUX_SHELL_PROMPT,
+                (dkms_memerr_command() if memerr_version else LINUX_MEMERR_COMMAND)
+                + "\r",
+            ),
             (
                 LINUX_SHELL_PROMPT,
                 isa_probe_command(run_id, isa_expect, isa_vlenb, isa_zvvm_mask) + "\r",
@@ -4419,7 +4590,7 @@ def run_coremark_variant(
 def _coremark_schedule(
     stages: list[str], *, record: bool
 ) -> list[tuple[str, int | None]]:
-    """Keep each complete record pass together and boot Debian for that pass."""
+    """Keep each complete record pass together, including its Linux boot."""
     schedule: list[tuple[str, int | None]] = [(stage, None) for stage in stages]
     if record:
         boot = stages.index(LINUX_STAGE)
@@ -4651,6 +4822,156 @@ def main() -> int:
         sys.stdout, sys.stderr = real_out, real_err
 
 
+@dataclass
+class LinuxRun:
+    """One root's preflight and results that may affect its CoreMark stages."""
+
+    name: str | None
+    root: LinuxRoot | None = None
+    setup_error: str | None = None
+    error: str | None = None
+    ready: bool = False
+    programs: dict[str, LinuxCoreMark | str] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)
+
+
+def prepare_linux_run(
+    run: LinuxRun,
+    args: argparse.Namespace,
+    vector: bool,
+    *,
+    keep_going: bool,
+    variants: Sequence[str],
+    baseline: cm.Record | None,
+    repeat_coremark: bool,
+    check_dtb: Callable[[Path], None] | None = None,
+) -> bool:
+    """Prepare one root before any load and report setup errors for that root."""
+    label = f"{LINUX_STAGE}-{run.name}" if run.name else LINUX_STAGE
+    try:
+        if run.name == "ubuntu" and not vector:
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: Ubuntu requires a vector build"
+            )
+        options: dict[str, Any] = {}
+        if args.linux_dtb is not None:
+            options["dtb_override"] = args.linux_dtb
+        if run.name is not None:
+            options["system"] = run.name
+        root = linux_root_from_env(**options)
+        run.root = root
+        if check_dtb is not None and root.dtb is not None:
+            check_dtb(root.dtb)
+        build_linux_firmware(args.repo)
+        for note in linux_root_preflight(root, args.repo):
+            print(f"[hw_regression] {label}: {mask_serial(note)}", flush=True)
+    except Exception as error:  # noqa: BLE001 - host and export errors belong to preflight
+        run.setup_error = mask_serial(
+            str(error)
+            if isinstance(error, LinuxEnvironmentError)
+            else f"{ENV_NOT_READY}: {error}"
+        )
+        if "coremark" in args.stages:
+            run.setup_error += (
+                "\nFor the on-chip check alone use --coremark-variant bram-pgo"
+            )
+        print(f"\nERROR: {label}: {run.setup_error}", file=sys.stderr)
+        return keep_going
+    for variant in variants:
+        try:
+            binary = install_linux_coremark(
+                args.repo,
+                root.export,
+                resolve_cross_compile(args.repo),
+                variant.split("-", 1)[1],
+            )
+            run.programs[variant] = binary
+            print(
+                f"installed {binary.name} SHA256={binary.sha256} flags={binary.flags} {binary.port_flags}",
+                flush=True,
+            )
+        except (
+            OSError,
+            ValueError,
+            LinuxEnvironmentError,
+            subprocess.SubprocessError,
+        ) as error:
+            assert baseline is not None
+            # Only another GCC version excuses a failed optional default build.
+            if (
+                not repeat_coremark
+                and not args.stages
+                and not _is_reference_gcc(args.repo, baseline)
+            ):
+                run.skipped[variant] = (
+                    f"{error}. Add --skip-coremark or use Buildroot's GCC 16.2"
+                )
+                print(
+                    f"{SKIP_STATUS}: {label} coremark-{variant}: {run.skipped[variant]}",
+                    file=sys.stderr,
+                )
+                continue
+            run.programs[variant] = str(error)
+            print(
+                f"ERROR: {label} coremark-{variant}: {error}. Check the Linux compiler or pass --skip-coremark for the other checks.",
+                file=sys.stderr,
+            )
+            if not keep_going:
+                return False
+    return True
+
+
+def schedule_linux(
+    stages: list[str],
+    runs: Sequence[LinuxRun],
+    variants: Sequence[str],
+    *,
+    record: bool,
+) -> list[tuple[str, int | None, LinuxRun | None]]:
+    """Place every Linux score directly after its own system's boot."""
+    schedule = _coremark_schedule(stages, record=record)
+    if record:
+        (run,) = runs
+        return [
+            (
+                stage,
+                number,
+                run
+                if stage == LINUX_STAGE or stage.startswith("coremark-linux-")
+                else None,
+            )
+            for stage, number in schedule
+        ]
+    if not runs:
+        return [(stage, number, None) for stage, number in schedule]
+    boot = stages.index(LINUX_STAGE)
+    end = boot + 1 + len(variants)
+    return [
+        *((stage, number, None) for stage, number in schedule[:boot]),
+        *((stage, number, run) for run in runs for stage, number in schedule[boot:end]),
+        *((stage, number, None) for stage, number in schedule[end:]),
+    ]
+
+
+def coremark_outputs(
+    path: Path, records: Mapping[str, cm.Record]
+) -> list[tuple[Path, cm.Record]]:
+    """Separate Linux records and include the common bare-metal measurements."""
+    if len(records) < 2:
+        return [(path, record) for record in records.values()]
+    first = next(iter(records.values()))
+    bare = [row for row in first.measurements if row.system is None]
+    return [
+        (
+            path.with_stem(f"{path.stem}-{system}"),
+            record
+            if record is first
+            else replace(record, measurements=[*bare, *record.measurements]),
+        )
+        for system, record in records.items()
+    ]
+
+
 def _main() -> int:
     """Run the selected stages in order and print the final summary."""
     parser = argparse.ArgumentParser(
@@ -4691,15 +5012,24 @@ def _main() -> int:
     parser.add_argument(
         "--linux-timeout",
         type=float,
-        default=DEFAULT_LINUX_TIMEOUT,
         help=(
-            "linux_boot timeout in seconds (default: "
-            f"{DEFAULT_LINUX_TIMEOUT:.0f}). The initial firmware preparation "
+            "Override each Linux boot and check timeout in seconds. "
+            f"The unqualified Debian default is {DEFAULT_LINUX_TIMEOUT:.0f}. The initial firmware preparation "
             "and NFS root preflight run before the Linux stage timer starts. "
             "The stage timeout covers the loader's firmware check, image "
             "packing and JTAG load, Linux boot through the NFS mount, "
             "systemd startup, and the stage tests. Extra repetitions and "
             "slower images can take longer."
+        ),
+    )
+    parser.add_argument(
+        "--linux-system",
+        choices=tuple(LINUX_DISTRIBUTIONS),
+        action="append",
+        help=(
+            "Select a Linux system (repeat for both). Configured systems run by "
+            "default. A full CoreMark record selects one, using the reference's "
+            "system when both are configured."
         ),
     )
     parser.add_argument(
@@ -4736,7 +5066,7 @@ def _main() -> int:
     selection.add_argument(
         "--skip-coremark",
         action="store_true",
-        help="Omit the CoreMark matrix, leaving CoreMark-PRO and Debian checks enabled",
+        help="Omit the CoreMark matrix, leaving CoreMark-PRO and Linux checks enabled",
     )
     selection.add_argument(
         "--coremark-variant",
@@ -5052,7 +5382,50 @@ def _main() -> int:
         if board_vlen == 0:
             parser.error("--vec-advertise requires a nonzero --vlen")
 
+    linux_vector = board == "x3" or vcu118_vector
+    linux_runs = (
+        [
+            LinuxRun(system)
+            for system in linux_system_selection(
+                args.linux_system or (), linux_vector, os.environ, read_site_env()
+            )
+        ]
+        if LINUX_STAGE in selected
+        else []
+    )
+    linux_variants = [variant for variant in variants if variant.startswith("linux-")]
+    linux_profile = None
+    expected_linux_vlen = 0
+    if linux_runs:
+        if linux_vector:
+            if board == "vcu118" and args.vlen is not None:
+                expected_linux_vlen = args.vlen
+            elif vcu118_meta is not None and vcu118_meta["vector"]:
+                expected_linux_vlen = int(vcu118_meta["vlen"])
+            else:
+                expected_linux_vlen = 256
+        try:
+            switches = zvvm.recorded_switches(vcu118_meta) if vcu118_meta else {}
+            linux_profile = zvvm.Profile.from_env(
+                switches or os.environ, linux_vector, expected_linux_vlen or 256
+            )
+        except ValueError as error:
+            parser.error(str(error))
+
+    def verify_linux_dtb(path: Path) -> None:
+        """Check a root's DTB against the hardware configuration in use."""
+        assert linux_profile is not None
+        verify_dtb_vector_config(
+            path.read_bytes(),
+            expected_vector=linux_vector,
+            expected_vlen=expected_linux_vlen,
+            source=f"linux_dtb ({path})",
+            matrix=linux_profile,
+            zvvm_policy=zvvm.publication_policy(os.environ),
+        )
+
     record = baseline = None
+    records: dict[str, cm.Record] = {}
     match_baseline_program = False
     if variants:
         if _loader_extra_has_option(
@@ -5084,6 +5457,21 @@ def _main() -> int:
                 )
         try:
             baseline = cm.Record.read(args.coremark_baseline or args.repo / cm.BASELINE)
+            if repeat_coremark and len(linux_runs) > 1:
+                if args.linux_system:
+                    parser.error("a full CoreMark record requires one --linux-system")
+                linux_runs = [
+                    run for run in linux_runs if run.name == baseline.linux_system
+                ]
+            if (
+                args.coremark_baseline
+                and linux_variants
+                and not any(
+                    (run.name or "debian") == baseline.linux_system
+                    for run in linux_runs
+                )
+            ):
+                parser.error("CoreMark baseline names a different Linux system")
             has_rvy = bool(args.rvy_hybrid) or (
                 bool(vcu118_meta["rvy"])
                 if vcu118_meta is not None and "rvy" in vcu118_meta
@@ -5119,7 +5507,16 @@ def _main() -> int:
                 ddr_mhz,
                 repetitions={} if repeat_coremark else None,
                 image_sha256=args.coremark_image_sha256 if repeat_coremark else None,
+                linux_system=(linux_runs[0].name or "debian")
+                if linux_runs
+                else "debian",
             )
+            records[record.linux_system] = record
+            for run in linux_runs[1:]:
+                assert run.name is not None
+                records[run.name] = replace(
+                    record, linux_system=run.name, measurements=[]
+                )
             match_baseline_program = (
                 repeat_coremark
                 and args.coremark_baseline is not None
@@ -5142,6 +5539,15 @@ def _main() -> int:
             flush=True,
         )
 
+    multi_linux = len(linux_runs) > 1
+    if multi_linux and args.linux_dtb is not None:
+        parser.error("configure each system's DTB separately for multiple Linux roots")
+    jobs = schedule_linux(selected, linux_runs, linux_variants, record=repeat_coremark)
+    labels = []
+    for stage, number, run in jobs:
+        label = f"{stage}-{run.name}" if multi_linux and run and run.name else stage
+        labels.append(f"{label}-round-{number}" if number is not None else label)
+
     # The debug and ECC stages use JTAG only; the UART check matters to the rest.
     uses_uart = any(stage not in (DEBUG_STAGE, ECC_STAGE) for stage in selected)
     holders = serial_holders(serial) if uses_uart else []
@@ -5156,147 +5562,90 @@ def _main() -> int:
         print("Close it (or pass another --serial) and re-run.", file=sys.stderr)
         return 1
 
-    # Check the firmware and NFS setup before any stage. On failure,
-    # --keep-going runs the other stages and reports Linux as ENV_FAIL.
-    linux_root: LinuxRoot | None = None
-    linux_env_error: str | None = None
-    if LINUX_STAGE in selected:
-        try:
-            linux_root = (
-                linux_root_from_env(dtb_override=args.linux_dtb)
-                if args.linux_dtb is not None
-                else linux_root_from_env()
-            )
-            build_linux_firmware(args.repo)
-            for note in linux_root_preflight(linux_root, args.repo):
-                print(f"[hw_regression] Linux root: {mask_serial(note)}", flush=True)
-        except Exception as error:  # noqa: BLE001
-            # Host or export I/O errors are setup failures, not tracebacks.
-            linux_env_error = mask_serial(
-                str(error)
-                if isinstance(error, LinuxEnvironmentError)
-                else f"{ENV_NOT_READY}: {error}"
-            )
-            if "coremark" in args.stages:
-                linux_env_error += (
-                    "\nFor the on-chip check alone use --coremark-variant bram-pgo"
-                )
-            print(f"\nERROR: {LINUX_STAGE}: {linux_env_error}", file=sys.stderr)
-            if not args.keep_going:
-                return 1
+    for linux_run in linux_runs:
+        if not prepare_linux_run(
+            linux_run,
+            args,
+            linux_vector,
+            keep_going=args.keep_going or multi_linux,
+            variants=linux_variants,
+            baseline=baseline,
+            repeat_coremark=repeat_coremark,
+            check_dtb=verify_linux_dtb if multi_linux else None,
+        ):
+            return 1
 
-    linux_programs: dict[str, LinuxCoreMark | str] = {}
-    skipped_linux: dict[str, str] = {}
-    if linux_root is not None and linux_env_error is None:
-        for variant in variants:
-            if not variant.startswith("linux-"):
-                continue
-            try:
-                binary = install_linux_coremark(
-                    args.repo,
-                    linux_root.export,
-                    resolve_cross_compile(args.repo),
-                    variant.split("-", 1)[1],
-                )
-                linux_programs[variant] = binary
-                print(
-                    f"installed {binary.name} SHA256={binary.sha256} flags={binary.flags} {binary.port_flags}",
-                    flush=True,
-                )
-            except (
-                OSError,
-                ValueError,
-                LinuxEnvironmentError,
-                subprocess.SubprocessError,
-            ) as error:
-                assert baseline is not None
-                # Only another GCC version excuses a failed build.
-                if (
-                    not repeat_coremark
-                    and not args.stages
-                    and not _is_reference_gcc(args.repo, baseline)
-                ):
-                    skipped_linux[variant] = (
-                        f"{error}. Add --skip-coremark or use Buildroot's GCC 16.2"
-                    )
-                    print(
-                        f"{SKIP_STATUS}: coremark-{variant}: {skipped_linux[variant]}",
-                        file=sys.stderr,
-                    )
-                    continue
-                linux_programs[variant] = str(error)
-                print(
-                    f"ERROR: coremark-{variant}: {error}. Check the Linux compiler or pass --skip-coremark for the other checks.",
-                    file=sys.stderr,
-                )
-                if not args.keep_going:
-                    return 1
-
-    linux_ready = False
-    linux_setup_error = linux_env_error
-    schedule = _coremark_schedule(selected, record=repeat_coremark)
-    labels = [
-        f"{stage}-round-{number}" if number is not None else stage
-        for stage, number in schedule
-    ]
     results: list[dict[str, Any]] = []
     serial_fd: int | None = None
     stages_finished = False
+    last_linux = None
     try:
-        for index, (stage_name, round_number) in enumerate(schedule, start=1):
+        for index, (stage_name, round_number, linux_run) in enumerate(jobs, start=1):
             label = labels[index - 1]
+            system = linux_run.name if linux_run else None
+            if system != last_linux:
+                print(f"{LINUX_SYSTEM_MARKER} {system or 'none'}", flush=True)
+                last_linux = system
             print(
-                f"\n===== {board} {label} [{index}/{len(schedule)}] =====",
+                f"\n===== {board} {label} [{index}/{len(jobs)}] =====",
                 flush=True,
             )
-            if stage_name == LINUX_STAGE:
-                linux_env_error = linux_setup_error
-            if stage_name == LINUX_STAGE and linux_env_error is not None:
+            if stage_name == LINUX_STAGE and linux_run:
+                linux_run.error = linux_run.setup_error
+            if stage_name == LINUX_STAGE and linux_run and linux_run.error is not None:
                 result = {
                     "stage": LINUX_STAGE,
                     "status": ENV_FAIL_STATUS,
                     "elapsed": 0.0,
-                    "note": linux_env_error,
+                    "note": linux_run.error,
                 }
             elif stage_name.startswith("coremark-"):
                 assert record is not None and baseline is not None
-                if serial_fd is None:
+                if serial_fd is None and (linux_run is None or linux_run.ready):
                     serial_fd = configure_serial(serial)
                 variant = stage_name.removeprefix("coremark-")
-                program = linux_programs.get(variant)
-                if variant in skipped_linux:
+                if linux_run and variant in linux_run.skipped:
                     result = dict(
                         stage=stage_name,
                         status=SKIP_STATUS,
                         elapsed=0.0,
-                        note=skipped_linux[variant],
+                        note=linux_run.skipped[variant],
                     )
                 else:
+                    program = None
+                    variant_record = record
+                    if linux_run:
+                        program = (
+                            linux_run.programs.get(variant)
+                            if linux_run.ready
+                            else linux_run.error
+                        )
+                        variant_record = records[system or "debian"]
                     result = run_coremark_variant(
                         args.repo,
-                        serial_fd,
+                        serial_fd if serial_fd is not None else -1,
                         variant,
                         timeout,
                         target,
                         args.loader_extra,
                         args.vector,
-                        program if linux_ready else linux_env_error,
-                        record,
+                        program,
+                        variant_record,
                         baseline,
                         args.score_tolerance,
                         args.keep_going,
                         round_number=round_number,
                         match_baseline_program=match_baseline_program,
                     )
-                    if variant.startswith("linux-"):
+                    if linux_run:
                         if result.get("timed_out"):
-                            linux_ready = False
-                            linux_env_error = "Linux console timed out"
+                            linux_run.ready = False
+                            linux_run.error = "Linux console timed out"
                         elif result.get("env_error") is not None:
-                            linux_ready = False
-                            linux_env_error = str(result["env_error"])
+                            linux_run.ready = False
+                            linux_run.error = str(result["env_error"])
             elif stage_name == ECC_STAGE:
-                check_walk = index > 1 and schedule[index - 2][0] == WALK_STAGE
+                check_walk = index > 1 and jobs[index - 2][0] == WALK_STAGE
                 result = run_ecc_stage(
                     args.repo, board, target, ECC_STAGE_TIMEOUT_S, check_walk=check_walk
                 )
@@ -5332,50 +5681,37 @@ def _main() -> int:
                 loader_env = None
                 if stage_name == LINUX_STAGE:
                     _linux_console_scanner.reset()
-                    assert linux_root is not None
+                    assert linux_run is not None and linux_run.root is not None
+                    linux_root = linux_run.root
                     isa_expect = args.linux_isa_expect
                     if isa_expect is None:
                         isa_expect = default_linux_isa_expect(
                             board, vector=vcu118_vector, vlen=args.vlen
                         )
-                    expected_linux_vector = True if board == "x3" else vcu118_vector
-                    if not expected_linux_vector:
-                        expected_linux_vlen = 0
-                    elif board == "vcu118" and args.vlen is not None:
-                        expected_linux_vlen = args.vlen
-                    elif vcu118_meta is not None and vcu118_meta["vector"]:
-                        expected_linux_vlen = int(vcu118_meta["vlen"])
-                    else:
-                        expected_linux_vlen = 256
-                    try:
-                        switches = (
-                            zvvm.recorded_switches(vcu118_meta) if vcu118_meta else {}
-                        )
-                        profile = zvvm.Profile.from_env(
-                            switches or os.environ,
-                            expected_linux_vector,
-                            expected_linux_vlen or 256,
-                        )
-                        if linux_root.dtb is not None:
-                            verify_dtb_vector_config(
-                                linux_root.dtb.read_bytes(),
-                                expected_vector=expected_linux_vector,
-                                expected_vlen=expected_linux_vlen,
-                                source=f"linux_dtb ({linux_root.dtb})",
-                                matrix=profile,
-                                zvvm_policy=zvvm.publication_policy(os.environ),
-                            )
-                    except (OSError, ValueError) as error:
-                        parser.error(str(error))
+                    assert linux_profile is not None
+                    if linux_root.dtb is not None and not multi_linux:
+                        try:
+                            verify_linux_dtb(linux_root.dtb)
+                        except (OSError, ValueError) as error:
+                            parser.error(str(error))
                     stage = linux_stage(
                         linux_root,
                         net_repeat,
                         net_poke_s,
-                        driver_version=source_driver_version(args.repo),
+                        driver_version=(
+                            (linux_root.net10g_version if system else None)
+                            or source_driver_version(args.repo)
+                        ),
+                        memerr_version=(
+                            linux_root.memerr_version
+                            or memerr_source_version(args.repo)
+                        )
+                        if system
+                        else None,
                         board=board,
                         isa_expect=isa_expect,
-                        isa_zvvm_mask=profile.mask,
-                        isa_zvvm_state=profile.has_state,
+                        isa_zvvm_mask=linux_profile.mask,
+                        isa_zvvm_state=linux_profile.has_state,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,
@@ -5384,7 +5720,13 @@ def _main() -> int:
                             vlen=args.vlen,
                         ),
                     )
-                    stage_timeout = args.linux_timeout
+                    stage_timeout = (
+                        args.linux_timeout
+                        if args.linux_timeout is not None
+                        else LINUX_NAMED_TIMEOUTS.get(
+                            system or "", DEFAULT_LINUX_TIMEOUT
+                        )
+                    )
                     if linux_root.dtb is not None:
                         print(
                             "[hw_regression] Using the boot arguments in the "
@@ -5424,8 +5766,9 @@ def _main() -> int:
                     loader_env,
                 )
             if stage_name == LINUX_STAGE:
-                linux_ready = result["status"] == "PASS"
-            if round_number is not None:
+                assert linux_run is not None
+                linux_run.ready = result["status"] == "PASS"
+            if round_number is not None or (multi_linux and system):
                 result["stage"] = label
             results.append(result)
 
@@ -5443,19 +5786,26 @@ def _main() -> int:
                 print("loader tail:", flush=True)
                 print("\n".join(result["loader_tail"]), flush=True)
 
-            if result["status"] not in ("PASS", SKIP_STATUS) and not args.keep_going:
+            if (
+                result["status"] not in ("PASS", SKIP_STATUS)
+                and not args.keep_going
+                and not (
+                    multi_linux
+                    and linux_run
+                    and jobs[index : index + 1]
+                    and jobs[index][2] is not None
+                )
+            ):
                 break
         stages_finished = True
     finally:
         if serial_fd is not None:
             os.close(serial_fd)
-        if (
-            not stages_finished
-            and record is not None
-            and (record.measurements or record.repetitions)
-        ):
-            destination = record.write(args.coremark_json, success=False)
-            print(f"CoreMark record: {destination}", flush=True)
+        if not stages_finished:
+            for path, sample in coremark_outputs(args.coremark_json, records):
+                if sample.measurements or sample.repetitions:
+                    destination = sample.write(path, success=False)
+                    print(f"CoreMark record: {destination}", flush=True)
 
     skipped = labels[len(results) :]
     bad = [r for r in results if r["status"] not in ("PASS", SKIP_STATUS)]
@@ -5476,21 +5826,21 @@ def _main() -> int:
     # A skipped stage is neither a pass nor a failure; all-skipped checked nothing.
     verdict = "PASS" if passed and not bad and not skipped else "FAIL"
     tail = f", {len(not_run)} skipped" if not_run else ""
-    if record is not None:
+    for path, sample in coremark_outputs(args.coremark_json, records):
         try:
-            destination = record.write(args.coremark_json, success=verdict == "PASS")
+            destination = sample.write(path, success=verdict == "PASS")
         except ValueError as error:
             print(f"ERROR: invalid CoreMark record: {error}", file=sys.stderr)
             verdict = "FAIL"
             tail += ", invalid CoreMark record"
-            destination = record.write(args.coremark_json, success=False)
+            destination = sample.write(path, success=False)
         print(f"CoreMark record: {destination}")
-        if record.complete:
+        if sample.complete:
             print("\nCoreMark/MHz (performance)\n")
-            print(record.table(summary=True))
+            print(sample.table(summary=True))
             print("\nIterations/s/MHz (both data sets)\n")
-            print(record.table())
-    print(f"\nREGRESSION {verdict}: {passed}/{len(schedule)} stages passed{tail}")
+            print(sample.table())
+    print(f"\nREGRESSION {verdict}: {passed}/{len(jobs)} stages passed{tail}")
     return 0 if verdict == "PASS" else 1
 
 

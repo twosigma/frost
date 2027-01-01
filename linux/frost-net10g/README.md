@@ -177,9 +177,9 @@ closing the interface because RESET clears them.
 kernel's headers, and `../debian_kernel.py initramfs` adds the module and a
 boot script that loads it. See [Driver modules](../README.md#driver-modules).
 
-## As a DKMS module on Debian
+## As a DKMS module
 
-Debian's kernel does not include this driver. Install it with DKMS so that
+Ubuntu and Debian package their kernels separately from this driver. Install it with DKMS so that
 kernel updates rebuild the module whenever their headers are installed.
 
 As root on the board, from a checkout of this repository:
@@ -193,14 +193,15 @@ dkms build "frost-net10g/$ver" -k "$kernel_release"
 dkms install "frost-net10g/$ver" -k "$kernel_release"
 ```
 
-For a riscv64 root tree on another machine, steps 1 and 3 of the
-[NFS-root guide](../../docs/debian_nfsroot.md) run these commands through
+For a riscv64 root tree on another machine, the
+[NFS-root guide](../../docs/ubuntu_nfsroot.md#build-drivers-and-initramfs) runs these commands through
 `chroot`.
 
 `ls /lib/modules` lists the installed kernel versions, and `uname -r` on the
 board names the running one; without `-k`, DKMS builds for the running
 kernel. `dkms add` copies the directory to `/usr/src/frost-net10g-<version>`.
-DKMS installs `/lib/modules/<version>/updates/dkms/frost_net10g.ko.xz` and
+DKMS installs `frost_net10g.ko` under `/lib/modules/<version>/updates/dkms/`
+with the distribution's module compression and
 runs `depmod`. To install the pinned Debian 13 `trixie-backports` kernel and
 headers together, enable `trixie-backports` and pass `-t trixie-backports`
 with the matching `linux-image-*`, `linux-headers-*`, and `linux-kbuild-*`
@@ -213,8 +214,7 @@ and, unless the module is signed with a key the kernel trusts, unsigned
 
 ### An NFS root needs the module in the initramfs
 
-Debian's kernel builds its NFS client as a module and has no `ip=`
-autoconfiguration, so it mounts an NFS root from its initramfs
+The distribution's initramfs mounts the NFS root
 (initramfs-tools, `boot=nfs`), and that initramfs must carry this driver.
 initramfs-tools' default `MODULES=most` picks network drivers by directory
 (`drivers/net`), which leaves out DKMS's `updates/dkms`, so list the module:

@@ -56,6 +56,7 @@ dependencies.
 | | pip / setuptools / wheel | 26.2.2 / 84.2.1 / 0.48.0 |
 | **Build** | CMake / Meson / Ninja | 4.4.4 / 1.12.1 / 1.13.2 |
 | | Buildroot / OpenSBI | 2026.08.1 / 1.9 |
+| | Ubuntu Linux kernel | 7.0.0-43.43.1 (`7.0.0-43-generic`, resolute) |
 | | Debian Linux kernel | 7.3.4-1~bpo13+1 (`7.3.4+deb13-riscv64`, trixie-backports) |
 | **Testbench** | Cocotb / pytest / pytest-cov | 2.1.0 / 9.1.1 / 7.1.0 |
 | **Simulator** | Verilator / QEMU | 5.054 / 11.1.2 |
@@ -203,7 +204,7 @@ riscv64-linux-gdb --version
 The bare-metal Python build and load helpers look on PATH first, then in
 `linux/build-mmu/host/bin`. Use `RISCV_PREFIX` for bare-metal Make builds.
 `FROST_LINUX_CROSS_COMPILE` selects the prefix for standalone OpenSBI and
-Debian module builds and the Linux regression programs. The standalone
+the test initramfs module builds and the Linux regression programs. The standalone
 helpers also accept `--cross`. Buildroot's defconfig pins the external
 toolchain for its userspace. `linux_boot` prefers that toolchain for firmware
 and modules. For the boot shim, `linux_boot` tries `RISCV_PREFIX`,
@@ -323,7 +324,8 @@ the language lockfiles consistent. Some constraints that are easy to break:
   output directory. With `FROST_LINUX_PREBUILT=1`, `linux_boot` checks for
   staged images and derives `sw64.mem` without invoking the firmware builder.
   `opensbi_smoke`'s `clean` keeps matching firmware. `distclean` removes it.
-- The Debian kernel and its headers must match the driver modules' ABI.
+- Each distribution's kernel and headers must match the driver modules' ABI.
+  [Ubuntu setup](ubuntu_nfsroot.md), [Debian setup](debian_nfsroot.md)
 - OpenOCD is Ubuntu's package, and `OPENOCD_VERSION` is the upstream release
   it must report. The image build fails when a base-image change or an
   archive update brings another release. Update the ARG and the
