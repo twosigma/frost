@@ -28,6 +28,8 @@ from typing import Any
 
 import pytest
 
+from scripts import prepare_sail
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERIF_DIR = REPO_ROOT / "verif"
 if str(VERIF_DIR) not in sys.path:
@@ -36,6 +38,24 @@ if str(VERIF_DIR) not in sys.path:
 rvfi_dii = importlib.import_module("testrig.rvfi_dii")
 preamble = importlib.import_module("testrig.preamble")
 test_testrig = importlib.import_module("test_testrig")
+
+
+@pytest.mark.parametrize("source", ("A body B", "AAB", "ABB", "B", "A", "BA"))
+def test_sail_instruction_boundaries(source: str) -> None:
+    """Only one ordered pair can delimit imported instruction clauses."""
+    if source == "A body B":
+        assert prepare_sail.section(source, "A", "B") == "A body "
+    else:
+        with pytest.raises(ValueError):
+            prepare_sail.section(source, "A", "B")
+
+
+def test_sail_rewrite_counts() -> None:
+    """An upstream spelling change must interrupt the image build."""
+    assert prepare_sail.rewrite("ab ab", "ab", "c", 2) == "c c"
+    for source in ("", "ab", "ab ab ab"):
+        with pytest.raises(ValueError):
+            prepare_sail.rewrite(source, "ab", "c", 2)
 
 
 def test_server_ports_survive_immediate_reuse(monkeypatch: pytest.MonkeyPatch) -> None:

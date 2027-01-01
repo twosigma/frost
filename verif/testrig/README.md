@@ -80,7 +80,8 @@ uses Integer Pointer Mode with the reset authority for data and instructions.
 It covers `misa.Y`, the `menvcfg.Y` and `senvcfg.Y` gates, `mstateen0.TIDC`
 and `sstateen0.TIDC`, the delegation mask and reads of `ddc`. The comparison
 does not cover capability memory operations, mode changes, modifying `ddc`,
-other capability CSRs or capability fault delivery. The mask test checks
+other capability CSRs, capability fault delivery or the eight Zba+Y
+shift-add operations (`ysh1add` through `ysh4add.uw`). The mask test checks
 writability of `medeleg` bits 36–32.
 
 The comparison fixes two implementation choices in the RVY draft.
@@ -137,7 +138,8 @@ The TestRIG platform passes tag bits between its AXI bridge and the behavioral
 DDR model on the sideband wires. Its entire DDR aperture is addressable.
 In particular, the vector fault-only-first tests cross the 1 GiB aperture's
 upper boundary at `0xc0000000`. A platform that stores tags in the upper
-1/128 of DDR has a different boundary.
+1/128 of DDR has a different boundary. TestRIG bypasses the hardware tag
+controller, its DDR tag table and the PMA guard for that table.
 
 The runner reuses a matching `rvfi_dii` build when available. Changes to
 DDR capacity, VLEN or WFI timeout can select a different model or trigger a
@@ -399,7 +401,7 @@ different implementation choice:
 | `mstatus.VS` | Read-only zero in the scalar fixture. The vector overlays allow all four VS states |
 | HPM counters | Machine counters 3..10 have storage; random and saved traces keep their selectors disabled. User aliases 3..10 mirror machine storage; aliases 11..31 read zero in M-mode and trap below M-mode |
 | Counter enables | `mcounteren`, `scounteren`: CY, TM, IR and HPM3..10; `mcountinhibit`: CY, IR and HPM3..10 |
-| Delegation | `medeleg` mask 0xB3FF; `mideleg` mask 0x2222 |
+| Delegation | `medeleg` mask `0x0000_001F_0000_B3FF` and `mideleg` mask `0x2222` |
 | PMP | None |
 | LR/SC | 32-byte reservation set, cancelled by a store or AMO from the hart to it and by xRET. See [The A extension](#the-a-extension) for trap and fence handling. |
 | WFI | The default configuration completes legal WFI at once. Sail treats WFI as a nop in this configuration and skips the S-mode `mstatus.TW` check. The directed `--wfi` comparison checks legal M-mode and S-mode WFI, the S-mode TW trap, and the U-mode illegal-instruction trap |
@@ -442,7 +444,7 @@ result depends on timing, out of the default run:
 | Unnamed CSR addresses | Include FROST's custom profiling CSRs |
 | The `atomic` and `memAmo` templates | They put traps between LR and SC (see [The A extension](#the-a-extension)); `--atomics` covers the A extension instead |
 | `unstructured` template | Random 32-bit words reach custom CSRs and other implementation-defined encodings |
-| CHERI templates | Not run. The comparison does not cover RVY (CHERI) instructions yet |
+| QCVEngine CHERI templates | Unused. [`--capabilities`](#rv64y-register-comparison) generates RV64Y register instructions for Integer Pointer Mode |
 | HPM event templates | Not applicable |
 | Vector stores that trap part-way | Sail emits the last performed element's store fields on a trapping partial vector store while FROST's RVFI emits none (see [The vector extension](#the-vector-extension)) |
 
