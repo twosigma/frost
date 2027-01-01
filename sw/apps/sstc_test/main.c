@@ -85,6 +85,14 @@ static void uart_hex(unsigned long v)
 #define SENVCFG_PMM (3ul << 32) /* Ssnpm: 11 (PMLEN 16) is a legal value */
 #define ENVCFG_Y_FIXED 0ul
 #endif
+/* S-mode runs capability code only while menvcfg.Y is set, and U-mode needs
+ * senvcfg.Y too. A hybrid purecap build keeps both bits after part A. */
+#ifdef FROST_PURECAP_HYBRID
+#define ENVCFG_KEEP ENVCFG_Y
+#else
+#define ENVCFG_KEEP 0ul
+#endif
+#define set_menvcfg(val) csr_write_num(0x30A, ENVCFG_KEEP | (val))
 #define COUNTEREN_ALL 0x7FFul
 #define COUNTEREN_TM (1ul << 1)
 
@@ -351,9 +359,12 @@ int main(void)
                  SENVCFG_PMM | ENVCFG_CBZE | ENVCFG_CBCFE | ENVCFG_CBIE | ENVCFG_FIOM | ENVCFG_Y);
     csr_write_num(0x10A, 0);
     ok &= report("A senvcfg-clear", csr_read_num(0x10A), ENVCFG_Y_FIXED);
+#ifdef FROST_PURECAP_HYBRID
+    csr_write_num(0x10A, ENVCFG_KEEP);
+#endif
 
     /* B: stimecmp is M-accessible under every (STCE, mcounteren.TM) pair. */
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write_num(0x14D, 0x4111222233334444ul);
     ok &= report("B m-stce0-tm1", csr_read_num(0x14D), 0x4111222233334444ul);
@@ -362,7 +373,7 @@ int main(void)
     csr_write_num(0x14D, 0x4222333344445555ul);
     ok &= report("B m-stce0-tm0", csr_read_num(0x14D), 0x4222333344445555ul);
 
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write_num(0x14D, 0x4333444455556666ul);
     ok &= report("B m-stce1-tm1", csr_read_num(0x14D), 0x4333444455556666ul);
@@ -371,7 +382,7 @@ int main(void)
     csr_write_num(0x14D, 0x4444555566667777ul);
     ok &= report("B m-stce1-tm0", csr_read_num(0x14D), 0x4444555566667777ul);
 
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write_num(0x14D, ~0ul);
 
@@ -402,18 +413,18 @@ int main(void)
     }
     ok &= report("C stce0-cmp-silent", csr_read(mip) & MIP_STIP, 0);
     ok &= report("C stce0-cmp-retained", csr_read_num(0x14D), past_cmp);
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     ok &= report("C stce1-activates-cmp", poll_mip(MIP_STIP, MIP_STIP), MIP_STIP);
     csr_write_num(0x14D, ~0ul);
     ok &= report("C stce1-clears-cmp", poll_mip(MIP_STIP, 0), 0);
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
 
     /* D: S-mode and U-mode stimecmp legality across (STCE, mcounteren.TM). */
     const unsigned long sentinel = 0x55AA55AA55AA55AAul;
     csr_write_num(0x14D, sentinel);
 
     /* D1: S-mode with STCE=0, TM=1 -> read and write trap illegal. */
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write_num(0x106, COUNTEREN_ALL);
     cause = run_in_s(&su_read_stimecmp);
@@ -425,7 +436,7 @@ int main(void)
     ok &= report("D1 s-stce0-tm1-unchanged", csr_read_num(0x14D), sentinel);
 
     /* D2: S-mode with STCE=1, TM=0 -> read and write trap illegal! */
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write(mcounteren, COUNTEREN_ALL & ~COUNTEREN_TM);
     cause = run_in_s(&su_read_stimecmp);
     ok &= report("D2 s-stce1-tm0-rd-cause", cause, 2);
@@ -436,7 +447,7 @@ int main(void)
     ok &= report("D2 s-stce1-tm0-unchanged", csr_read_num(0x14D), sentinel);
 
     /* D3: S-mode with STCE=0, TM=0 -> read and write trap illegal. */
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     csr_write(mcounteren, COUNTEREN_ALL & ~COUNTEREN_TM);
     cause = run_in_s(&su_read_stimecmp);
     ok &= report("D3 s-stce0-tm0-rd-cause", cause, 2);
@@ -445,7 +456,7 @@ int main(void)
     ok &= report("D3 s-stce0-tm0-unchanged", csr_read_num(0x14D), sentinel);
 
     /* D4: S-mode with STCE=1, TM=1, scounteren=0 -> read and write succeed. */
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write_num(0x106, 0);
     g_s_read = 0;
@@ -474,7 +485,7 @@ int main(void)
         unsigned long old_v = 0;
 
         /* M-mode with STCE=0, TM=0: all immediate forms succeed. */
-        csr_write_num(0x30A, 0);
+        set_menvcfg(0);
         csr_write(mcounteren, 0);
         csr_write_num(0x14D, sentinel);
         __asm__ volatile("mv t0, zero\n .4byte 0x14dad2f3\n mv %0, t0" : "=r"(old_v) : : "t0");
@@ -513,7 +524,7 @@ int main(void)
         csr_write_num(0x14D, sentinel);
         csr_write_num(0x106, COUNTEREN_ALL);
         for (int p = 0; p < 3; p++) {
-            csr_write_num(0x30A, s_bad_menvcfg[p]);
+            set_menvcfg(s_bad_menvcfg[p]);
             csr_write(mcounteren, s_bad_mcounteren[p]);
             for (int k = 0; k < 5; k++) {
                 cause = run_in_s(imm_fns[k]);
@@ -526,7 +537,7 @@ int main(void)
         /* S-mode legal pair: STCE=1, TM=1, scounteren=0 (sie=0 so small compare
          * values do not take an interrupt). */
         csr_write(sie, 0);
-        csr_write_num(0x30A, MENVCFG_STCE);
+        set_menvcfg(MENVCFG_STCE);
         csr_write(mcounteren, COUNTEREN_ALL);
         csr_write_num(0x106, 0);
         csr_write_num(0x14D, sentinel);
@@ -565,16 +576,16 @@ int main(void)
 
     /* E: STCE=1 makes mip.STIP and mvip.STIP read-only in M-mode without
      * overwriting the underlying software STIP latch. */
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     csr_clear(mip, MIP_STIP);
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write_num(0x14D, rdmtime() + 200);
     ok &= report("E stip-fires", poll_mip(MIP_STIP, MIP_STIP), MIP_STIP);
     csr_set(mip, MIP_STIP);
     csr_write_num(0x309, MIP_STIP);
     csr_write_num(0x14D, ~0ul);
     ok &= report("E stip-clears", poll_mip(MIP_STIP, 0), 0);
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     ok &= report("E sw-latch-stays-0", csr_read(mip) & MIP_STIP, 0);
 
     /* Now seed the software STIP latch to 1 under STCE=0, verify STCE=1 hides
@@ -582,12 +593,12 @@ int main(void)
      * exposes the preserved 1 again. */
     csr_set(mip, MIP_STIP);
     ok &= report("E2 sw-latch-seeded-1", csr_read(mip) & MIP_STIP, MIP_STIP);
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     ok &= report("E2 stce1-reads-cmp-0", csr_read(mip) & MIP_STIP, 0);
     ok &= report("E2 stce1-mvip-0", csr_read_num(0x309) & MIP_STIP, 0);
     csr_clear(mip, MIP_STIP);
     csr_write_num(0x309, 0);
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
     ok &= report("E2 sw-latch-preserved-1", csr_read(mip) & MIP_STIP, MIP_STIP);
     csr_clear(mip, MIP_STIP);
     ok &= report("E2 sw-latch-cleared", csr_read(mip) & MIP_STIP, 0);
@@ -596,7 +607,7 @@ int main(void)
      * and sie = 0 so S-mode reads sip directly without taking an interrupt). */
     csr_clear(mstatus, 1ul << 1);
     csr_write(sie, 0);
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write(mcounteren, COUNTEREN_ALL);
     csr_write(mideleg, MIP_STIP);
     csr_write_num(0x14D, 0ul);
@@ -622,12 +633,12 @@ int main(void)
     cause = run_in_s(&s_read_sip);
     ok &= report("F s-sip-undeleg-masked", g_s_read & MIP_STIP, 0);
     csr_write_num(0x14D, ~0ul);
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
 
     /* G: delegated S timer interrupt through stimecmp: the S handler sees
      * scause = S-timer, silences stimecmp, and ecalls out (cause 9). */
     g_s_cause = ~0ul;
-    csr_write_num(0x30A, MENVCFG_STCE);
+    set_menvcfg(MENVCFG_STCE);
     csr_write(mideleg, MIP_STIP);
     csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
     csr_write(sie, MIP_STIP);
@@ -640,7 +651,7 @@ int main(void)
     ok &= report("G scause", g_s_cause, 0x8000000000000000ul | 5ul);
     csr_write(mideleg, 0);
     csr_write(sie, 0);
-    csr_write_num(0x30A, 0);
+    set_menvcfg(0);
 
     uart_puts(ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
