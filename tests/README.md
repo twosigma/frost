@@ -873,8 +873,8 @@ program, the checker and the record layout of slice 0 and add no case to ordinar
   the harness the user-mode retirement it needs to treat the boot as complete.
 - Slice 3 (24 records). One user load through a 4 KiB leaf for each flag variant:
   RSW 1 to 3 (ignored), accessed clear (a Svade fault), dirty clear (a load needs
-  no D), write without read, execute only, no U bit, not valid, each reserved bit
-  54 to 60 alone, PBMT 3, N set on a PPN that is not `0b1000` in its low nibble,
+  no D), write without read, execute only, no U bit, not valid, each leaf bit
+  from 54 to 60 alone, PBMT 3, N set on a PPN that is not `0b1000` in its low nibble,
   read-write-execute and read-execute; then four tagged loads, PMLEN 7 and
   PMLEN 16 each with an all-ones and an alternating tag.
 
@@ -4164,8 +4164,11 @@ Each cocotb shortcut cleans the simulator build before starting the runner.
   framework trap buffer. A missing mapping and a malformed leaf can cause
   the same trap, so the checker compares both the mapping and the trap log.
   Svade checks both A and D at each level. Other cases cover RSW and global
-  mappings, U access to supervisor pages, misaligned superpages, reserved
-  bits 60 through 54, PBMT with PBMTE clear, MPRV with SUM set and clear,
+  mappings, U access to supervisor pages, misaligned superpages, leaf PTE
+  bits 60 through 54 (under RVY with `mstatus.YRGE` clear, leaf bit 58 is
+  `pte.y` and leaves ordinary access permissions unchanged while bits 54
+  through 57 and 59 through 60 still fault; with `FROST_RVY=0`, all seven
+  fault), PBMT with PBMTE clear, MPRV with SUM set and clear,
   Bare and both ends of the virtual address space. The NAPOT source assumes
   a core without Svnapot. Its encoding is valid on X3, so the target checks
   successful access to the first subpage of a 64 KiB mapping. The global
