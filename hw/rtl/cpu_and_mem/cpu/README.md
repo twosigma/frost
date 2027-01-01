@@ -1987,7 +1987,10 @@ head ahead of it, so a mid-run head mismatch before `HM_WAIT_RETIRE` without
 assertions; the head-control unit bench defines `FROST_TEST_VEC_HEAD_MISMATCH`
 to drive such mismatches directly). A flush suppresses walks and publications
 immediately and clears the local state on the following edge; the trap's `vstart` sideband
-remains available on the trap-taking edge. A local CDB acknowledgement
+remains available on the trap-taking edge. The vector line requester and
+the scalar request router each sample the controller's full-flush events
+and reset on the same edge. Vector run cancellation therefore still
+precedes line acceptance in the flush cycle. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement
 or trap wait. The unit reads `rs1` through the integer register file's extra
 read port and checks `vill` (except on whole-register forms), EMUL in
