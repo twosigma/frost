@@ -336,9 +336,13 @@ amount and the entry clear. Its separate `MAX_FANOUT` target of 48
 allows synthesis to replicate the grant near those consumers.
 With capabilities, each prepared pick of either port also reads its row's
 address preparation bit, so that bit does not wait for the live grant.
+Both ports read three bits per group and combine the group hits. In a
+16-entry station the six group hits fit in one final reduction.
 
 Each entry chooses between its two CDB lanes and its stored value before
-the grant arrives. The grant then reads three entries per group, and an OR
+the grant arrives. The wide mux uses a kept select for each source and
+lane after checking CDB validity. This keeps the unqualified tag match
+off the data bits. The grant then reads three entries per group, and an OR
 of the groups gives the operand. `KEEP` on both levels stops synthesis
 from chaining the grant through the entries. The shift amount and the
 back-to-back selects use the same two levels.
@@ -415,10 +419,12 @@ any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
 producer validity for that edge. With capabilities the copy excludes
-the preparation cycle of an address-changing instruction. The raw export
-is masked for that same cycle. Held packets are qualified again every
-cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
-admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
+the preparation cycle of an address-changing instruction. Both ports
+include this veto in the data presented to the admission registers.
+The raw export is masked for that same cycle. Held packets are qualified
+again every cycle, including guard closure and reopening. MEM_RS and
+MUL_RS read the admitted copies on `i_b2b_lane_admitted`. The raw lane
+exports stay available.
 The wrapper supplies the same next guard to these copies and its reference
 admission register, preserving the original issue cycles.
 
