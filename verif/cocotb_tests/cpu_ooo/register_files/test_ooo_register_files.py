@@ -117,6 +117,7 @@ def _clear_writes(dut: Any) -> None:
 
 def _clear_inputs(dut: Any) -> None:
     """Drive all inputs to idle values."""
+    dut.i_rst.value = 0
     _clear_writes(dut)
     _drive_ex_slot(dut)
     _drive_ex_slot(dut, slot2=True)
