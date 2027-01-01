@@ -3342,7 +3342,8 @@ early recovery.
 `debug_fetch_barrier` checks invalidation before GO, retained targets, request
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
-on or after the invalidation edge.
+on or after the invalidation edge. It verifies the Normal return latency,
+replacement on both line parities and single-cycle resident reads.
 `debug_slice_writer` interrupts each mirror phase with one or four loader
 cycles. It checks that each half of a BRAM row reaches the instruction copy
 once and leaves the data copy alone. It resets the writer for one clock and

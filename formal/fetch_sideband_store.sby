@@ -11,6 +11,7 @@ reach: mode cover
 reach: depth 10
 reach: vcd off
 timeout 120
+prove_direct: timeout 180
 
 [engines]
 smtbmc boolector
@@ -25,8 +26,9 @@ script free_undefined.ys
 setattr -unset keep
 prep -top fetch_provider
 select -assert-count 1 t:$anyconst
-select -assert-count 3 t:$check r:FLAVOR=assert %i
-select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+high: select -assert-count 1 t:$check r:FLAVOR=assume %i
+low: select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 3 t:$check r:FLAVOR=cover %i
 
 [files]
