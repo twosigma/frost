@@ -5,7 +5,7 @@
 # the CBO, Sv39 R-only / D=0 / NC / IO aliases, S-mode & U-mode CBIE=01
 # (flush-on-inval) vs CBIE=11 (deterministic post-state), CBIE=00 trap
 # preservation, low-BRAM cbo.inval, and device-window / unmapped cbo.zero faults.
-# Note on cbo.zero: Sail 0.16's RVFI-DII recorder enforces a 16-byte write
+# Note on cbo.zero: Sail's RVFI-DII recorder enforces a 16-byte write
 # limit (core/rvfi_dii.sail:214) and aborts on any retiring 64-byte cbo.zero.
 # This trace covers Sail-comparable faulting cbo.zero paths: same-line
 # pending cached-DDR stores (RO alias, D=0 alias, M-mode MPRV=S, S/U

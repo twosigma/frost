@@ -1177,11 +1177,9 @@ against the architectural reference with `test_testrig.py --trace
 The registry entry sets `FROST_VECTOR_TEST_FP`, which adds the floating-point
 cases: FP vector and scalar source fields, reduction seeds and the wide
 destination read by widening fused operations. The companion
-`vector_source_widths_fp.S` trace checks them against the reference. Sail 0.16
-omits the source-width overlap check for the widening scalar FP
-multiply-accumulate forms, so that trace uses a disjoint source and
-accumulator; `vec_operand_widths` and `vec_fp_test` cover the reserved
-overlaps of those forms.
+`vector_source_widths_fp.S` trace checks them against the reference. Its
+`vfwmsac.vf` pair checks a legal disjoint source and an illegal overlap
+between the narrow source and the wide accumulator.
 
 `TEST_REGISTRY` defines every simulation target: benches for CPU and SoC
 blocks, directed CPU tests, and applications from `sw/apps/`, which the
@@ -4166,8 +4164,8 @@ In the `ddr` tier the misaligned-access engine performs misaligned loads and
 stores, which the pinned Spike cannot model, while low BRAM still traps them.
 The eight privilege tests of the load and store address-misaligned trap
 (`misalign-lh` through `misalign-sd`, `DDR_MISALIGNED_TESTS`) therefore use a
-second reference in that tier, under `sw/apps/arch_test/references_ddr/`,
-generated with the image's Sail model: the TestRIG configuration
+second reference in that tier, under `sw/apps/arch_test/references_ddr/`.
+Sail RISC-V 0.17.1-frost-rvy produces those signatures using the TestRIG configuration
 (`verif/testrig/sail_frost.json`) with misaligned loads and stores supported
 in the DDR region (`generate_references.py --ddr-misaligned`; `--all` makes
 both sets). The `bram` and `icache` tiers, whose data is in low BRAM, compare
@@ -10585,10 +10583,11 @@ The second command writes per-probe inputs, model logs, signatures and
 counts. Save these before another clean. Spike checks start zero. Its probe
 loads at the start of RAM and only payload x5 writes contribute to the
 signature. Sail receives the probe separately from its setup and uses the
-arithmetic restart override only for these traces. Reports
-separate unsupported comparisons, unexpected differences, a possible
-Sail m8 assertion, Sail inactive scalar NV and Spike source-width
-disagreements. Audit the counts before using results. Only ISA comparisons
+arithmetic restart override only for these traces. The probes check exact
+flags on inactive scalar operands and illegal-instruction traps on widening
+operations whose destination group exceeds m8. Reports distinguish
+unsupported Spike probes and Spike source-width differences from
+unexplained outcomes. Only ISA comparisons
 permit whole-element ones for eligible inactive or tail data, including
 legal mixed-width overlap. Empty bodies and prestart elements always
 preserve the original data.

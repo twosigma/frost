@@ -1,4 +1,5 @@
 # Smstateen/Ssstateen v1.0 without H: shared Sail fields and access gates.
+# The shared mask includes mstateen0.TIDC and sstateen0.TIDC (bit 3).
 # AIA fields are covered in ssstateen_test because Sail has no AIA.
 .4byte 0x30c022f3 # CSR 0x30c, op 2, x0, rd x5
 .assert rd_wdata == 0x0 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
@@ -25,19 +26,19 @@
 .4byte 0x0070e0b3 # or x1, x1, x7
 .4byte 0x30c09073 # CSR 0x30c, op 1, x1, rd x0
 .4byte 0x30c022f3 # CSR 0x30c, op 2, x0, rd x5
-.assert rd_wdata == 0xc000000000000000 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
+.assert rd_wdata == 0xc000000000000008 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
 .4byte 0x30c0b2f3 # CSR 0x30c, op 3, x1, rd x5
-.assert rd_wdata == 0xc000000000000000 "CSR 0x30c, op 3, x1, rd x5: rd_wdata"
+.assert rd_wdata == 0xc000000000000008 "CSR 0x30c, op 3, x1, rd x5: rd_wdata"
 .4byte 0x30c022f3 # CSR 0x30c, op 2, x0, rd x5
 .assert rd_wdata == 0x0 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
 .4byte 0x30c0a2f3 # CSR 0x30c, op 2, x1, rd x5
 .assert rd_wdata == 0x0 "CSR 0x30c, op 2, x1, rd x5: rd_wdata"
 .4byte 0x30c022f3 # CSR 0x30c, op 2, x0, rd x5
-.assert rd_wdata == 0xc000000000000000 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
+.assert rd_wdata == 0xc000000000000008 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
 .4byte 0x30cfd2f3 # CSR 0x30c, op 5, x31, rd x5
-.assert rd_wdata == 0xc000000000000000 "CSR 0x30c, op 5, x31, rd x5: rd_wdata"
+.assert rd_wdata == 0xc000000000000008 "CSR 0x30c, op 5, x31, rd x5: rd_wdata"
 .4byte 0x30c022f3 # CSR 0x30c, op 2, x0, rd x5
-.assert rd_wdata == 0x0 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
+.assert rd_wdata == 0x8 "CSR 0x30c, op 2, x0, rd x5: rd_wdata"
 .4byte 0xfff00093 # addi x1, x0, -1
 .4byte 0x30d09073 # CSR 0x30d, op 1, x1, rd x0
 .4byte 0x30d022f3 # CSR 0x30d, op 2, x0, rd x5
@@ -89,7 +90,7 @@
 .4byte 0xfff00093 # addi x1, x0, -1
 .4byte 0x10c09073 # CSR 0x10c, op 1, x1, rd x0
 .4byte 0x10c022f3 # CSR 0x10c, op 2, x0, rd x5
-.assert rd_wdata == 0x0 "CSR 0x10c, op 2, x0, rd x5: rd_wdata"
+.assert rd_wdata == 0x8 "CSR 0x10c, op 2, x0, rd x5: rd_wdata"
 .4byte 0xfff00093 # addi x1, x0, -1
 .4byte 0x10d09073 # CSR 0x10d, op 1, x1, rd x0
 .4byte 0x10d022f3 # CSR 0x10d, op 2, x0, rd x5

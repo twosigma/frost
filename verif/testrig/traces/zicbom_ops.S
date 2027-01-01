@@ -1,6 +1,5 @@
 # Zicbom: cbo.clean, cbo.flush and cbo.inval in M on cached DDR, low BRAM,
 # device windows and beyond the map, with the CBIE and CBCFE fields.
-# Sail 0.16 and FROST agree when this trace replays (DESIGN open check 6).
 # CBIE is WARL {00, 01, 11}: FROST stores 00 for a write of the reserved 10.
 .4byte 0x02000313 # addi x6, x0, 32
 .4byte 0x30a31073 # csrw menvcfg, x6

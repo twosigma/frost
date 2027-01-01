@@ -59,7 +59,7 @@ dependencies.
 | **Testbench** | Cocotb / pytest / pytest-cov | 2.1.0 / 9.1.1 / 7.1.0 |
 | **Simulator** | Verilator / QEMU | 5.054 / 11.1.2 |
 | | Spike | `02b1dc182164bb73b19b050676dd89f0834f8b2e` |
-| | Sail RISC-V model / QuickCheckVEngine | 0.16 / `5e15965a819ca1be9f14d2e8e319e98fd89a557f` |
+| | Sail RISC-V model / QuickCheckVEngine | 0.17.1-frost-rvy / `5e15965a819ca1be9f14d2e8e319e98fd89a557f` |
 | | riscv-vector-tests (built with Go) | `f76bff121dce91b6b23e1d37be77a5e44af914c3` (Go 1.24.4, build stage only) |
 | **Synthesis** | Yosys / sv2v | 0.70 / 0.0.13 |
 | **Formal** | SymbiYosys / Z3 / Boolector | 0.70 / 5.3.2 / 3.2.4 |
@@ -334,10 +334,12 @@ the language lockfiles consistent. Some constraints that are easy to break:
   (which compiles the 25 purecap programs) and run the RVY directed programs.
 - QuickCheckVEngine builds in its own stage with Ubuntu's GHC, which must
   report `GHC_VERSION`; `QCVENGINE_HACKAGE_INDEX_STATE` fixes its Haskell
-  dependencies. A Sail release can change the configuration schema or its
-  defaults: the fast tests validate
-  [`sail_frost.json`](../verif/testrig/sail_frost.json), and a
-  [TestRIG](../verif/testrig/README.md) run checks the rest.
+  dependencies. The `sail_riscv` stage builds one simulator from the pinned
+  RISC-V and CHERI Alliance source archives with Sail 0.20.3.
+  [The build script](../scripts/prepare_sail.py) integrates RV64Y register
+  operations with upstream RVFI-DII and vector support. The fast tests validate the
+  [Sail configuration](../verif/testrig/sail_frost.json) and its overlays.
+  A [TestRIG](../verif/testrig/README.md) run checks the combined behavior.
 
 To validate an update, run `doctor` and `check`, unit and program simulations
 in both memory tiers, formal and synthesis checks, regenerate the Spike

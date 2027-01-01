@@ -80,10 +80,10 @@ docker build -t frost .                   # build the toolchain image
 ./scripts/frost.py cocotb hello_world     # simulate the SoC running Hello World
 ```
 
-The first image build compiles GCC, Verilator, Yosys, the RVY compiler and other
-tools from source, which takes about two hours on GitHub's hosted runners.
-`frost.py` runs the tools in the image. The last command prints
-`Frost: Hello, world!` from the simulated UART.
+We estimate three hours for the first image build on a four-core GitHub-hosted
+runner. Docker builds GCC, Verilator, Yosys, the RVY compiler and the Sail model
+from source. `frost.py` runs the tools in the image.
+The last command prints `Frost: Hello, world!` from the simulated UART.
 
 `./scripts/frost.py cocotb --list-tests` lists the other programs and the tests
 of single modules. The [native simulator](hw/sim/native/README.md) runs the same
@@ -153,8 +153,10 @@ Not implemented:
 CI proves that bounds decoding, bounds setting and permission reads match a
 SystemVerilog reference. It is generated from upstream Sail RISC-V merged with
 the CHERI Alliance's model
-([formal guide](formal/README.md#execution-units-and-cdb)). TestRIG does not
-compare capability instructions yet.
+([formal guide](formal/README.md#execution-units-and-cdb)).
+[TestRIG](verif/testrig/README.md#rv64y-register-comparison) checks
+access to capability registers in integer pointer mode, including the
+privilege gates on `ddc` reads.
 
 The [FPGA builds](fpga/README.md#rvy-design) include RVY. A simulation still
 needs two Verilog defines for it. This command compiles Hello World with

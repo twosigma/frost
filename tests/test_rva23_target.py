@@ -741,6 +741,11 @@ def test_csr_map_ignores_unimplemented_names(tmp_path: Path) -> None:
 
 def test_production_sail_configuration_is_accepted(tmp_path: Path) -> None:
     """The pinned model validates the composed production PMAs and vector settings."""
+    configuration = target.load_json(target.ROOT / target.TEST_CONFIG)
+    version = subprocess.check_output(
+        ["sail_riscv_sim", "--version"], text=True, timeout=30
+    ).strip()
+    assert version == configuration["sail"]["version"]
     path = tmp_path / "sail.json"
     path.write_text(json.dumps(target.sail_config()))
     result = subprocess.run(

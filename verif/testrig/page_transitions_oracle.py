@@ -24,7 +24,7 @@ and appends CSR reads to the second rerun if the trace trapped. Reruns are
 counted apart and cannot stand in for the first replay.
 
 FROST and Sail differ in one place. For a store that faults on its upper page,
-FROST checks both pages before writing, and Sail 0.16 writes the lower page
+FROST checks both pages before writing, and Sail writes the lower page
 first. The session checks each side against its own lower image. It then
 replaces the bytes that differ in Sail's reply so that the engine can compare
 the rest of the trace. A reply that fails its own check is forwarded as is.

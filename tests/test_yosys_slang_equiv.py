@@ -475,6 +475,7 @@ def test_synthesis_views_follow_the_production_top_parameters() -> None:
         ("tests/slang/xilinx_primitives.sv", "", True),
         ("scripts/frost.py", "", True),
         ("docker_entrypoint.py", "", True),
+        ("scripts/prepare_sail.py", "", True),
         (".dockerignore", "", True),
         *[
             (f".github/workflows/yosys-equivalence{suffix}.yml", "", True)

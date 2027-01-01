@@ -320,6 +320,23 @@ def tool_path(name: str, environment_variable: str) -> str:
     return os.environ.get(environment_variable, name)
 
 
+def check_sail_isa(sail: str, config: Path) -> None:
+    """Reject a stale reference before starting either scalar or vector replay."""
+    result = subprocess.run(
+        [sail, "--config-override", str(config), "--print-isa-string"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f"{sail} rejected {config}: {result.stderr.strip()}")
+    isa = result.stdout.strip()
+    base, *extensions = isa.split("_")
+    if not base.startswith("rv64") or "y" not in base or "zyhybrid" not in extensions:
+        raise ValueError(f"{sail} must support RV64Y and Zyhybrid, reported {isa!r}")
+
+
 def load_sail_json(path: Path) -> dict[str, Any]:
     """Read a Sail configuration file, which may carry // comment lines."""
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -975,7 +992,9 @@ def run(arguments: argparse.Namespace) -> int:
     )
     try:
         plan = prepare_inputs(arguments, work_dir, sail_config)
-    except (OSError, ValueError) as input_error:
+        sail_binary = tool_path("sail_riscv_sim", "FROST_SAIL_RISCV_SIM")
+        check_sail_isa(sail_binary, sail_config)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as input_error:
         print(f"TestRIG FAIL: {input_error}", flush=True)
         return 1
     sail_port, frost_port = free_ports()
@@ -1019,7 +1038,7 @@ def run(arguments: argparse.Namespace) -> int:
     try:
         sail = subprocess.Popen(
             [
-                tool_path("sail_riscv_sim", "FROST_SAIL_RISCV_SIM"),
+                sail_binary,
                 "--config-override",
                 str(sail_config),
                 # Injected streams trap to the same handler over and over.

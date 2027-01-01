@@ -2040,3 +2040,10 @@
 .4byte 0x34302573  # csrr a0, mtval
 .assert rd_addr == 10 "vmand under vill=1 mtval writes a0"
 .assert rd_wdata == 0x66432457 "vmand under vill=1 mtval matches instruction"
+
+# A mask source anywhere in a viota.m destination group is reserved.
+.4byte 0xc0127657  # vsetivli a2, 4, e8, m2, tu, mu
+.4byte 0x52982457  # viota.m v8, v9
+.assert trap == 1 "viota source overlaps upper destination register"
+.4byte 0x34202573  # csrr a0, mcause
+.assert rd_wdata == 0x2 "viota upper overlap raises illegal instruction"

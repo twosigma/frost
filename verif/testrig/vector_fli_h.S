@@ -1,10 +1,7 @@
 # Zfa FLI.H with Zvfh at VLEN 128, 256 and 512.
-# Sail 0.16 gates Zvfh on mstatus.VS != Off, so VS is enabled alongside FS;
-# vec_fp_test checks FLI.H with VS Off on RTL and Spike.
 .noshrink
-# Enable FS and VS and clear fcsr.
+# Enable FS, leave VS Off and clear fcsr.
 .4byte 0x000062b7  # lui t0, 0x6
-.4byte 0x60028293  # addi t0, t0, 0x600
 .4byte 0x3002a073  # csrs mstatus, t0
 .4byte 0x00305073  # csrwi fcsr, 0
 

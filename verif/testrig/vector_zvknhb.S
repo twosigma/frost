@@ -1359,6 +1359,42 @@
 .4byte 0xba862877  # vsha2ch.vv v16, v8, v12
 .4byte 0x34202573  # csrr x10, mcause
 .4byte 0x34201073  # csrw mcause, x0
+# The same group-width check applies at vl=0. Only VLEN 128 must trap.
+.4byte 0xc22022f3  # csrr t0, vlenb
+.4byte 0x0202b293  # sltiu t0, t0, 32
+.4byte 0x00129293  # slli t0, t0, 1: expected mcause
+.4byte 0xc1707657  # vsetivli x12, 0, e32, mf2, tu, mu
+.4byte 0xb6862877  # vsha2ms.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2ms.vv e32 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
+.4byte 0xbe862877  # vsha2cl.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2cl.vv e32 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
+.4byte 0xba862877  # vsha2ch.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2ch.vv e32 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
+.4byte 0xc1807657  # vsetivli x12, 0, e64, m1, tu, mu
+.4byte 0xb6862877  # vsha2ms.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2ms.vv e64 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
+.4byte 0xbe862877  # vsha2cl.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2cl.vv e64 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
+.4byte 0xba862877  # vsha2ch.vv v16, v8, v12
+.4byte 0x34202573  # csrr a0, mcause
+.4byte 0x00554533  # xor a0, a0, t0
+.assert rd_wdata == 0 "vsha2ch.vv e64 vl=0 checks group width"
+.4byte 0x34201073  # csrw mcause, x0
 .4byte 0xc1027657  # vsetivli x12, 4, e32, m1, tu, mu
 .4byte 0xb6862477  # vsha2ms.vv v8, v8, v12
 .assert trap == 1 "vsha2ms.vv e32 vd==vs2 traps"

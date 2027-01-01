@@ -150,7 +150,7 @@ def test_misaligned_cli_mutual_exclusion() -> None:
 
 
 def test_sail_executes_misaligned_trace_set(tmp_path: Path) -> None:
-    """Sail 0.16 runs all five misaligned traces with expected retire and trap counts."""
+    """Sail runs all five misaligned traces with expected retire and trap counts."""
     sail_bin = shutil.which("sail_riscv_sim")
     if sail_bin is None:
         pytest.skip("sail_riscv_sim is not installed (it is in the frost image)")

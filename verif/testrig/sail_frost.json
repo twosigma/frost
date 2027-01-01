@@ -17,9 +17,10 @@
     "mcounteren_writable_bits": {"len": 32, "value": "0x0000_07FF"},
     "scounteren_writable_bits": {"len": 32, "value": "0x0000_07FF"},
     "mcountinhibit": {"supported": true, "writable_bits": {"len": 32, "value": "0x0000_07FD"}},
-    // riscv_pkg::MedelegMask and FROST's delegable interrupts: SSI, STI, SEI
+    // MedelegMaskFull includes the five RVY causes in bits 36..32.
+    "medeleg": {"delegatable_bits": {"len": 64, "value": "0x0000_001F_0000_B3FF"}},
+    // FROST delegates the supervisor interrupts SSI, STI and SEI
     // and the Sscofpmf counter-overflow interrupt (13).
-    "medeleg": {"delegatable_bits": {"len": 64, "value": "0x0000_0000_0000_B3FF"}},
     "mideleg": {"delegatable_bits": {"len": "xlen", "value": "0x0000_0000_0000_2222"}},
     // Without the vector unit, mstatus.VS is read-only zero; FS takes all four
     // states. The sail_frost_vlen*.json overlays turn the vector unit on.
@@ -299,14 +300,20 @@
     // riscv,cboz-block-size the device trees advertise.
     "cache_block_size_exp": 6,
     // A 32-byte reservation set that any store to it from this hart cancels.
-    "reservation": {"reservation_set_size_exp": 5, "require_exact_reservation_addr": false, "invalidate_on_same_hart_store": true},
+    // FROST also cancels the reservation when either xRET retires.
+    "reservation": {
+      "reservation_set_size_exp": 5,
+      "require_exact_reservation_addr": false,
+      "invalidate_on_same_hart_store": true,
+      "invalidate_on_xret": true
+    },
     "clint": {"supported": true, "base": 47749633474560, "size": 49152},
     "simple_interrupt_generator": {"supported": false, "base": 0},
     // The TestRIG build never waits in WFI (it takes no interrupts).
     "wfi_is_nop": true
   },
   "extensions": {
-    // misa is read-only RV64 IMAFDC+B+S+U.
+    // misa is read-only RV64 IMAFDC+B+S+U+Y.
     "M": {"supported": true, "mutable_misa": false},
     "A": {"supported": true, "mutable_misa": false},
     // FROST sets mstatus.FS to Dirty when an FP instruction raises any flag,
@@ -374,7 +381,7 @@
     "Zama16b": {"supported": false},
     // FROST retires wrs.nto and wrs.sto at once and raises illegal-instruction
     // on wrs.nto in S and U when mstatus.TW is set; wrs.sto never traps.
-    // Sail 0.16's non-nop wrs.nto enters Step_Waiting in RVFI-DII mode even
+    // Sail's non-nop wrs.nto enters Step_Waiting in RVFI-DII mode even
     // without a reservation, reporting pc_wdata = 0 and consuming the next
     // packet, so nto.is_nop is true and zawrs_test covers the mstatus.TW trap.
     "Zawrs": {"supported": true, "nto": {"is_nop": true}, "sto": {"is_nop": true}},
@@ -418,6 +425,15 @@
     "Sdtrig": {"supported": false},
     "Sscofpmf": {"supported": true},
     "Sha": {"supported": false},
+    // Delegating local counter overflow interrupts to VS requires H.
+    "Shlcofideleg": {"supported": false},
+    // FROST implements the AIA subset of indirect CSRs. This model's
+    // Smcsrind and Sscsrind implement the general interface without AIA.
+    "Smcsrind": {"supported": false},
+    "Sscsrind": {"supported": false},
+    // FROST does not implement counter delegation or indirect counter configuration.
+    "Smcdeleg": {"supported": false},
+    "Ssccfg": {"supported": false},
     "Shcounterenw": {"supported": false},
     "Sscounterenw": {"supported": true},
     "Shvsatpa": {"supported": false},
@@ -445,17 +461,18 @@
     "Sv57": {"supported": false},
     "Ssqosid": {"supported": false},
     // Svpbmt: PBMTE, PBMT fault rules (traces/svpbmt_pbmte.S), and
-    // spec-ordered scalar NC/IO data accesses (traces/svpbmt_nc_io_order.S)
-    // compare equal. FROST's PMA overrides on NC and IO pages (AMO/LR/SC,
-    // cbo.zero, and fetch access faults) are outside what this configuration
-    // describes.
-    "Svpbmt": {"supported": true},
+    // ordered scalar NC/IO data accesses (traces/svpbmt_nc_io_order.S)
+    // compare equal. Each Sail override replaces PMAs for an entire PBMT
+    // class. FROST's alias aperture and region-specific permissions need
+    // the directed production tests.
+    "Svpbmt": {"supported": true, "nc_overrides": {"None": null}, "io_overrides": {"None": null}},
     "Stateen": {
       "Smstateen": {"supported": true},
       "Ssstateen": {"supported": true},
       "mstateen0": {
         "SE0": "CSRBit_Writable",
         "ENVCFG": "CSRBit_Writable",
+        "CSRIND": "CSRBit_ReadOnlyZero",
         "CONTEXT": "CSRBit_ReadOnlyZero",
         "P1P13": "CSRBit_ReadOnlyZero",
         "SRMCFG": "CSRBit_ReadOnlyZero",

@@ -163,8 +163,8 @@ def test_sail_vector_config_validates(tmp_path: Path, vlen: int) -> None:
         text=True,
         check=True,
     ).stdout
-    base = isa.split("_")[0]
-    assert base.startswith("rv64") and "v" in base[len("rv64") :], isa
+    base, *extensions = isa.strip().split("_")
+    assert base == "rv64imafdcbvy" and "zyhybrid" in extensions, isa
     assert json.loads(config.read_text())["extensions"]["V"]["vlen_exp"] == (
         vlen.bit_length() - 1
     )
@@ -270,7 +270,7 @@ def test_arguments() -> None:
 
 @pytest.mark.parametrize("vector_directed", (False, True))
 @pytest.mark.parametrize(
-    ("vlen", "instructions"), ((128, 3466), (256, 5002), (512, 8074))
+    ("vlen", "instructions"), ((128, 3467), (256, 5003), (512, 8075))
 )
 def test_vector_directed_replay(
     tmp_path: Path, vlen: int, instructions: int, vector_directed: bool
@@ -294,7 +294,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (47, instructions + 27864) if vector_directed else (15, instructions)
+    expected = (47, instructions + 27871) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -306,7 +306,7 @@ def test_vector_directed_replay(
         ("vector_state_results.S", 72, 59),
         ("vector_fractional_lmul.S", 54, 62),
         ("vector_fp_results_flags.S", 74, 51),
-        ("vector_fli_h.S", 120, 174),
+        ("vector_fli_h.S", 119, 174),
         ("vector_fma.S", 186, 146),
         ("vector_fp_compare.S", 206, 264),
         ("vector_fp_convert.S", 210, 209),
@@ -331,8 +331,8 @@ def test_vector_directed_replay(
         ("vector_fp_widen.S", 1519, 1149),
         ("vector_permutes.S", 1876, 714),
         ("vector_reductions.S", 1731, 796),
-        ("vector_carry_borrow.S", 1870, 759),
-        ("vector_mask_ops.S", 1421, 601),
+        ("vector_carry_borrow.S", 1875, 763),
+        ("vector_mask_ops.S", 1424, 603),
         ("vector_int_mul_add.S", 1707, 554),
         ("vector_int_vx_merge.S", 2956, 1303),
     ):
@@ -3688,6 +3688,10 @@ def test_vector_carry_borrow_trace_covers_forms() -> None:
                 trap_kinds.add("misaligned_vs2_m2")
             elif lmul == 1 and f6 == 0x12 and (vs1 & 1):
                 trap_kinds.add("misaligned_vs1_m2")
+            elif lmul == 1 and f6 == 0x11 and vd == vs2 + 1:
+                trap_kinds.add("vmadc_upper_vs2_m2")
+            elif lmul == 1 and f6 == 0x13 and f3 == opivv and vd == vs1 + 1:
+                trap_kinds.add("vmsbc_upper_vs1_m2")
             continue
 
         assert re.search(r"(?m)^\.assert trap == 0\b", block)
@@ -3754,7 +3758,7 @@ def test_vector_carry_borrow_trace_covers_forms() -> None:
         "m2_mask_low_vs1",
         "m2_mask_odd_vd",
     } <= legal_overlaps
-    assert traps_seen == 18
+    assert traps_seen == 20
     assert trap_kinds == {
         "reserved_vm1_10_0",
         "reserved_vm1_10_4",
@@ -3770,6 +3774,8 @@ def test_vector_carry_borrow_trace_covers_forms() -> None:
         "vs1_v0_12",
         "vs2_v0_11",
         "vs1_v0_13",
+        "vmadc_upper_vs2_m2",
+        "vmsbc_upper_vs1_m2",
         "misaligned_vd_m2",
         "misaligned_vs2_m2",
         "misaligned_vs1_m2",
@@ -3894,6 +3900,8 @@ def test_vector_mask_ops_trace_covers_forms() -> None:
                 trap_kinds.add(f"scan_masked_v0_{vs1}")
             elif group == "elem" and vs1 == 16 and vd == vs2:
                 trap_kinds.add("viota_vd_vs2")
+            elif group == "elem" and vs1 == 16 and lmul == 1 and vs2 == vd + 1:
+                trap_kinds.add("viota_upper_vd_m2")
             elif group == "elem" and not vm and vd == 0:
                 trap_kinds.add(f"elem_masked_v0_{vs1}")
             elif group == "elem" and vs1 == 17 and vs2 != 0:
@@ -3982,7 +3990,7 @@ def test_vector_mask_ops_trace_covers_forms() -> None:
         "elem_unmasked_vd_v0_17",
         "viota_masked_vs2_v0",
     } <= legal_overlaps
-    assert traps_seen == 15
+    assert traps_seen == 16
     assert trap_kinds == {
         "logic_vm0_19",
         "logic_vm0_1b",
@@ -3993,6 +4001,7 @@ def test_vector_mask_ops_trace_covers_forms() -> None:
         "scan_masked_v0_2",
         "scan_masked_v0_3",
         "viota_vd_vs2",
+        "viota_upper_vd_m2",
         "elem_masked_v0_16",
         "elem_masked_v0_17",
         "vid_vs2_nz",
@@ -4695,7 +4704,7 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
     assert plan.command == ["-d", str(ext_dir)]
     assert (plan.traces, plan.instructions) == (
         8,
-        738 + 1260 + 1370 + 1129 + 2138 + 698 + 1318 + 1212,
+        738 + 1260 + 1370 + 1158 + 2138 + 698 + 1318 + 1212,
     )
 
     zvfhmin_trace = ext_dir / "vector_zvfhmin.S"
@@ -5009,8 +5018,8 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
         == (VERIF_DIR / "testrig" / "vector_zvknhb.S").read_bytes()
     )
     s_lines = sha_trace.read_text().splitlines()
-    assert sum(line.startswith(".4byte ") for line in s_lines) == 1129
-    assert sum(line.startswith(".assert ") for line in s_lines) == 260
+    assert sum(line.startswith(".4byte ") for line in s_lines) == 1158
+    assert sum(line.startswith(".assert ") for line in s_lines) == 266
     s_blocks = TRACE_WORD.split(sha_trace.read_text())[1:]
     sha_retired: set[tuple[int, int]] = set()
     s_traps = 0

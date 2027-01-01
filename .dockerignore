@@ -3,3 +3,4 @@
 **
 !Dockerfile
 !docker_entrypoint.py
+!scripts/prepare_sail.py

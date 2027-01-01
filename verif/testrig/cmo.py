@@ -21,13 +21,13 @@ interleaved with cached DDR and low-BRAM stores, and Sstvala fault values
 across M, S, and U modes under both Bare and Sv39 translation.
 
 The reference model shapes the generated instruction sequences.
-1. Sail 0.16's RVFI-DII write recorder asserts a maximum write width of 16
+1. Sail's RVFI-DII write recorder asserts a maximum write width of 16
    bytes (core/rvfi_dii.sail:214), so a retiring 64-byte cbo.zero aborts the
    reference model. cbo.zero is therefore emitted on privilege-gated and
    translation/PMA fault paths, where both implementations trap and compare
    xtval, xepc, and xcause; retiring 64-byte zeroing is covered by the cocotb
    Zicboz benches.
-2. Sail 0.16's non-nop wait instructions enter Step_Waiting in RVFI-DII mode,
+2. Sail's non-nop wait instructions enter Step_Waiting in RVFI-DII mode,
    reporting pc_wdata = 0 and consuming the following instruction packet, so
    wfi_is_nop and nto.is_nop are both true. Sail's nop forms skip mstatus.TW
    in S-mode (while keeping WFI illegal in U-mode), whereas FROST raises
@@ -505,7 +505,7 @@ class Generator:
         )
 
         # Pick target VA; for cbo.zero, pick only targets where cbo.zero traps
-        # (either gated by CBZE=0 or faulting on permissions / PMA) so Sail 0.16
+        # (either gated by CBZE=0 or faulting on permissions / PMA) so Sail
         # never hits its 16-byte rvfi_write assertion.
         if op == "cbo.zero":
             gate_ok = m_cfg.cbze and (s_cfg.cbze if priv == "U" else True)

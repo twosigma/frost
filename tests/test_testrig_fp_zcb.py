@@ -293,7 +293,7 @@ def test_bitmanip_conditional_trace(tmp_path: Path) -> None:
 
 
 def test_sail_executes_fp_ext_and_zcb_batches(tmp_path: Path) -> None:
-    """Sail 0.16 executes scalar FP and Zcb batches with expected trap outcomes."""
+    """Sail executes scalar FP and Zcb batches with expected trap outcomes."""
     sail_bin = shutil.which("sail_riscv_sim")
     if sail_bin is None:
         pytest.skip("sail_riscv_sim is not installed (it is in the frost image)")

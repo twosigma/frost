@@ -365,7 +365,7 @@ def _finish_wfi(first: bytes, raw: bytes) -> bytes:
 
 
 class WfiTraceMonitor(TraceMonitor):
-    """Normalise Sail 0.16's version-2 WFI replies with max_time_to_wait=0.
+    """Normalise Sail's version-2 WFI replies with max_time_to_wait=0.
 
     Sail consumes one instruction packet to finish the wait. Forward that
     packet a second time so it executes after WFI. At most one WFI reply
