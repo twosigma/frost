@@ -2497,13 +2497,16 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
             h.events,
             h.writes,
         )
-        # RVY's capability check holds the memory operation two cycles longer,
-        # by which time an integer reduction at VLEN 128 may have finished:
-        # nothing is left to block it, and only the results are checked.
+        # RVY's capability check holds the memory operation two cycles longer.
+        # An integer reduction may finish its source register reads by then at
+        # VLEN 128, and at VLEN 256 when loads do not enter early: nothing is
+        # left to block a load, and only the results are checked. The store of
+        # vd still waits for the reduction.
         outrun = (
             RVY
-            and vlen == 128
+            and vlen <= (128 if h.early_load else 256)
             and kind in ("vredsum", "vwredsum")
+            and target != 24
             and not h.events.get("blocked")
         )
         assert (
