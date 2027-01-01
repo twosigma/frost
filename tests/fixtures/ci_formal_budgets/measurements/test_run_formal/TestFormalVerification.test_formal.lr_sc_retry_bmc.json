@@ -1,8 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lr_sc_retry_bmc]": {
-    "seconds": 1022.485,
-    "source": "local-lr-sc-retry",
-    "memory_peak_bytes": 696999936,
-    "memory_source": "local-lr-sc-retry"
+    "seconds": 838.386,
+    "source": "local-mem-broadcast",
+    "parallel_workers": 2,
+    "memory_peak_bytes": 833351680,
+    "memory_source": "local-mem-broadcast",
+    "observations": [
+      {
+        "seconds": 1022.485,
+        "source": "local-lr-sc-retry",
+        "memory_peak_bytes": 696999936,
+        "memory_source": "local-lr-sc-retry"
+      }
+    ]
   }
 }

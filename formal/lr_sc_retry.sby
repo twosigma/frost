@@ -44,7 +44,9 @@ techmap
 opt -fast -keepdc
 setundef -anyseq
 opt_clean
-select -assert-count 25 t:$check r:FLAVOR=assert %i
+select -assert-none t:*cdb_live_value_restore*
+select -assert-count 1 c:*p_mem_broadcast t:$check %i r:FLAVOR=assert %i
+select -assert-count 26 t:$check r:FLAVOR=assert %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 select -assert-none t:$check r:FLAVOR=assume %i
 

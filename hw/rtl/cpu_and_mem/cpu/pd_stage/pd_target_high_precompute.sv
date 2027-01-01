@@ -19,7 +19,8 @@
  * synthesis boundary keeps Vivado from merging these with the immediate
  * select, for timing. PD captures both results and the unmodified high bits.
  */
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module pd_target_high_precompute #(
     parameter int unsigned HIGH_WIDTH = riscv_pkg::XLEN - 13
 ) (

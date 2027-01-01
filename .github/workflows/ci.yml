@@ -2388,6 +2388,50 @@ jobs:
               or test_formal[vec_head_mmu_uncached_irq_bmc]
               or test_formal[zvkt_exec_int512_cover]
               or test_formal[vec_crypto_bypass_v128_aes_cover]
+          - shard: Coherence system 11
+            memory_index: 22
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_four_value_2_w1]
+              or test_formal[coherence_store_boundary_cover_amo]
+              or test_formal[coherent_cpu_coh_address_class_prove]
+              or test_formal[coherent_cpu_coh_candidate_select_prove]
+              or test_formal[coherent_cpu_coh_lq_busy_cover]
+              or test_formal[coherent_cpu_coh_lq_busy_probe_launch_cover]
+              or test_formal[coherent_cpu_coh_lq_cut_cover]
+              or test_formal[coherent_cpu_coh_lq_cut_probe_
+              or test_formal[coherent_cpu_coh_lq_forward_cover]
+              or test_formal[coherent_cpu_coh_lq_forward_normal_cover]
+              or test_formal[coherent_cpu_coh_lq_forward_normal_probe_launch_cover]
+              or test_formal[coherent_cpu_coh_lq_forward_probe_launch_cover]
+              or test_formal[coherent_cpu_coh_lq_forward_prove]
+              or test_formal[coherent_cpu_coh_lq_normal_fill_cover]
+              or test_formal[coherent_cpu_coh_lq_normal_fill_probe_launch_cover]
+              or test_formal[coherent_cpu_coh_lq_reg_sector_cover]
+              or test_formal[coherent_cpu_coh_lq_selector16_prove]
+              or test_formal[coherent_cpu_coh_lq_selector4_prove]
+              or test_formal[coherent_cpu_coh_lq_selector_prove]
+              or test_formal[coherent_cpu_coh_sc_
+              or test_formal[coherent_debug_
+              or test_formal[coherent_hart_cache_coh_hart_maint_four_bmc]
+              or test_formal[coherent_hart_cache_coh_hart_maint_four_cover]
+              or test_formal[coherent_hart_cache_coh_hart_maint_four_free_cover]
+              or test_formal[coherent_hart_cache_coh_hart_maint_owned_
+              or test_formal[coherent_hart_cache_coh_hart_maint_prove]
+              or test_formal[coherent_hart_cache_coh_hart_snapshot_
+              or test_formal[coherent_hart_cache_production_cover]
+              or test_formal[coherent_l0_
+              or test_formal[coherent_local_atomic_amo_bmc]
+              or test_formal[coherent_local_atomic_reservation_prove]
+              or test_formal[coherent_local_owners_
+              or test_formal[coherent_rs_
+              or test_formal[coherent_store_
+              or test_formal[dma_fault_dma_fault_bmc]
+              or test_formal[maintenance_
+              or test_formal[store_link_
+              or test_probe_launch_mutations
           - shard: Vector and floating-point 4
             memory_index: 32
             workers: 2
@@ -2594,50 +2638,6 @@ jobs:
               or test_formal[coherent_cpu_coh_lq_forward_probe_launch_prove]
               or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a2]
               or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
-          - shard: Coherence system 11
-            memory_index: 22
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_four_value_2_w1]
-              or test_formal[coherence_store_boundary_cover_amo]
-              or test_formal[coherent_cpu_coh_address_class_prove]
-              or test_formal[coherent_cpu_coh_candidate_select_prove]
-              or test_formal[coherent_cpu_coh_lq_busy_cover]
-              or test_formal[coherent_cpu_coh_lq_busy_probe_launch_cover]
-              or test_formal[coherent_cpu_coh_lq_cut_cover]
-              or test_formal[coherent_cpu_coh_lq_cut_probe_
-              or test_formal[coherent_cpu_coh_lq_forward_cover]
-              or test_formal[coherent_cpu_coh_lq_forward_normal_cover]
-              or test_formal[coherent_cpu_coh_lq_forward_normal_probe_launch_cover]
-              or test_formal[coherent_cpu_coh_lq_forward_probe_launch_cover]
-              or test_formal[coherent_cpu_coh_lq_forward_prove]
-              or test_formal[coherent_cpu_coh_lq_normal_fill_cover]
-              or test_formal[coherent_cpu_coh_lq_normal_fill_probe_launch_cover]
-              or test_formal[coherent_cpu_coh_lq_reg_sector_cover]
-              or test_formal[coherent_cpu_coh_lq_selector16_prove]
-              or test_formal[coherent_cpu_coh_lq_selector4_prove]
-              or test_formal[coherent_cpu_coh_lq_selector_prove]
-              or test_formal[coherent_cpu_coh_sc_
-              or test_formal[coherent_debug_
-              or test_formal[coherent_hart_cache_coh_hart_maint_four_bmc]
-              or test_formal[coherent_hart_cache_coh_hart_maint_four_cover]
-              or test_formal[coherent_hart_cache_coh_hart_maint_four_free_cover]
-              or test_formal[coherent_hart_cache_coh_hart_maint_owned_
-              or test_formal[coherent_hart_cache_coh_hart_maint_prove]
-              or test_formal[coherent_hart_cache_coh_hart_snapshot_
-              or test_formal[coherent_hart_cache_production_cover]
-              or test_formal[coherent_l0_
-              or test_formal[coherent_local_atomic_amo_bmc]
-              or test_formal[coherent_local_atomic_reservation_prove]
-              or test_formal[coherent_local_owners_
-              or test_formal[coherent_rs_
-              or test_formal[coherent_store_
-              or test_formal[dma_fault_dma_fault_bmc]
-              or test_formal[maintenance_
-              or test_formal[store_link_
-              or test_probe_launch_mutations
           - shard: Coherence system 8
             memory_index: 19
             workers: 2
@@ -3217,15 +3217,6 @@ jobs:
               or test_formal[tage_
               or test_predictor_mutations
               ) and not (rvy)
-          - shard: Load and store queues serial 2
-            memory_index: 77
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[lr_sc_retry_
-              or test_formal[tomasulo_wbuf_wbuf_bmc]
-              or test_formal[fp_forward_wake_slot2_reuse_cover]
           - shard: Coherence L1D serial 7
             memory_index: 40
             workers: 2
@@ -3321,6 +3312,15 @@ jobs:
               or test_formal[coherence_l1d_grant_line_hit_cover_32]
               or test_formal[coherence_l1d_tail_
               or test_formal[vec_pair_bf16_
+          - shard: Load and store queues serial 2
+            memory_index: 77
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[lr_sc_retry_
+              or test_formal[tomasulo_wbuf_wbuf_bmc]
+              or test_formal[fp_forward_wake_slot2_reuse_cover]
           - shard: Coherence L1D serial 2
             memory_index: 35
             workers: 1

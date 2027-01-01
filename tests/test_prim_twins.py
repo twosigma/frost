@@ -125,11 +125,18 @@ NOT_COVERED: dict[str, str] = {}
 # Guards that instantiate no primitive: module attributes, INIT localparams and
 # the selection of an XPM memory. They have no portable twin to compare.
 NON_LOGIC: dict[str, str] = {
+    'cpu_and_mem/cpu/cpu_ooo/branch_recovery/misprediction_flush_controller.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'cpu_and_mem/cpu/csr/csr_file.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'cpu_and_mem/cpu/ex_stage/alu/alu.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'cpu_and_mem/cpu/pd_stage/pd_target_high_precompute.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::nonlogic:(* keep_hierarchy = "yes" *)#2': "module attribute under the macro",
     'cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
+    'frost.sv::nonlogic:(* KEEP_HIERARCHY = "yes" *)': "DDR boundary attribute under the macro",
     'lib/cache/coherence_l1d.sv::nonlogic:(* extract_enable = "no", extract_reset = "yes",': "register attributes under the macro",
     'lib/cache/coherence_read_select.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     "lib/ram/sdp_packed_tag_uram.sv::nonlogic:`ifdef FROST_VIVADO_SYNTH": "selects an XPM RAM only in Vivado synthesis; no portable twin",

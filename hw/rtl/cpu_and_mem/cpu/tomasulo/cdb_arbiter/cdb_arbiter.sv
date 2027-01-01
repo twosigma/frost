@@ -33,7 +33,8 @@
 
 // Preserve this boundary to keep live ALU values outside the merge tree.
 // Three data bits and two selects fit in one LUT6 per output bit.
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module cdb_live_value_restore #(
     parameter int unsigned WIDTH = riscv_pkg::ValW
 ) (

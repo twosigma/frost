@@ -32,7 +32,8 @@
  * shallow groups first and preserve that grouping across the hierarchy.
  */
 
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module alu #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     // 1: shift by i_shift_amount_hint, which the caller computes with its
