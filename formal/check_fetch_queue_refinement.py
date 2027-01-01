@@ -188,10 +188,13 @@ def git_source(path, btb_bits=FAST_BTB_BITS[0]):
             ),
             ("  logic s2_uses_meta1_p2;", "  assign s2_fault_p2 ="),
             ("  assign s2_tage_valid_p2 =", "  logic [XLEN-1:0] s2_btb_target;"),
+            # The scalar drain has its own slot validity. Keep its backing
+            # hit independent of the implementation's arrival qualifiers.
             (
                 "  // Outputs to PD Stage & Predictor Metadata",
-                "  assign o_tage_lookup_hist =",
+                "  // Backing BTB outputs",
             ),
+            ("  // TAGE and ITTAGE outputs", "  assign o_tage_lookup_hist ="),
         ):
             assert source.count(begin) == source.count(end) == 1
             assert live.count(begin) == live.count(end) == 1

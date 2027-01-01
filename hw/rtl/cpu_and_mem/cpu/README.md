@@ -187,6 +187,11 @@ the raw halfword, including faulted arrivals, rather than its predecode sideband
 A 16-bit thermometer and four low-count one-hot flags describe parcel occupancy.
 Each bank has its own occupancy and write permission. IF computes the available
 instruction lengths in parallel with jump validation and target move detection.
+Jump validation tests JAL x0, C.J and C.JR ra alongside a full JALR x0, 0(ra)
+match. The latter needs a following halfword with every bit zero.
+For the second slot, IF checks available bytes, hold and flush for each
+arrival case before applying the two pairing permissions. The backing
+hit applies those permissions separately after its region check.
 The first instruction's length selects the possible second start. Pairing
 permission and the available lengths then determine separate one-hot drains
 for no arrival and an arriving window. The two registered F1 arrival shapes

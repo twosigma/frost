@@ -3516,8 +3516,10 @@ takes the registered window availability from `9173f2a99` and the scalar
 queue instance and drain from `0ada53f59`. Both sides receive arbitrary
 predecode bits. The script checks parcel and metadata port widths before
 matching state. The scalar reference decides pairing and history ownership
-directly from full parcel records. The implementation uses compact queue
-controls. This comparison does not independently check prediction logic.
+directly from full parcel records. Its backing hit uses the scalar slot
+validity and the address region check. The implementation uses compact
+queue controls and qualifies the backing hit for each arrival case.
+This comparison does not independently check prediction logic.
 The hart reference uses `9173f2a99` with one registered provider selector
 per word for all fields, including the full predecode sideband. Both sides
 include the hold, reload and bypass logic in `frost_fetch_owner`. The queue reference
