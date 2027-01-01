@@ -270,6 +270,25 @@ module vec_div_lane (
     endcase
   end
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  logic range_reset_seen_q;
+  initial range_reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (i_rst) range_reset_seen_q <= 1'b1;
+    else if (range_reset_seen_q && state_q == ST_RUN) begin
+      // The shifted partial remainder is bounded by the dividend prefix.
+      p_prefix : assert (shifted[65:64] == '0);
+      p_reduced_in : assert (remainder_q < d1_q);
+      p_reduced_out : assert (next_remainder < d1_q);
+      p_trial_fit :
+      assert ((q_digit != 3 || diff3[66:64] == '0) && (q_digit != 2 || diff2[66:64] == '0) &&
+              (q_digit != 1 || diff1[66:64] == '0));
+    end
+  end
+`endif
+`endif
+
   logic _unused;
   assign _unused = &{1'b0, busy_q, lz_diff[0], diff1[65:64], diff2[65:64], diff3[65:64]};
 

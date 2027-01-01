@@ -191,6 +191,12 @@ def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
         qnan,
         snan,
     ]
+    # The final binary trial subtracts 4*Q+1 from zero on these
+    # exact squares just below four. Also exercise both ends of the
+    # last double-precision radix-4 root trial.
+    sqrt_vals.append({16: 0x4382, 32: 0x407F_E001, 64: 0x400F_FFFF_F000_0002}[width])
+    if width == 64:
+        sqrt_vals.extend((0x400F_FFFF_EC67_71EF, 0x400F_FFFF_FFFF_FFFC))
     div_pairs = [
         (0, 0),
         (one, 0),

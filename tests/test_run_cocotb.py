@@ -5802,7 +5802,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_div_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_div_lane",
         hdl_toplevel_module="vec_div_lane",
-        description="Sized signed and unsigned quotients and remainders, exact latency and reset during division",
+        description="Sized signed and unsigned quotients and remainders, digit bounds, exact latency and reset during division",
         required_cases=("divide_and_cancel",),
         unit_shard="f",
     ),
@@ -6463,25 +6463,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fdivsqrt16": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fdivsqrt",
         hdl_toplevel_module="vec_fdivsqrt",
-        description="Vector FP16 divide and square root, bit for bit against Berkeley SoftFloat",
+        description="Vector FP16 divide and square root digit bounds and bitwise results against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
     ),
     "vec_fdivsqrt32": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fdivsqrt",
         hdl_toplevel_module="vec_fdivsqrt",
-        description="Vector FP32 divide and square root, bit for bit against Berkeley SoftFloat",
+        description="Vector FP32 divide and square root digit bounds and bitwise results against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=8", "-GFRAC=23"),
     ),
     "vec_fdivsqrt64": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fdivsqrt",
         hdl_toplevel_module="vec_fdivsqrt",
-        description="Vector FP64 divide and square root, bit for bit against Berkeley SoftFloat",
+        description="Vector FP64 divide and square root digit bounds and bitwise results against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
     "vec_fdivsqrt_multi": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fdivsqrt",
         hdl_toplevel_module="vec_fdivsqrt_multi",
-        description="Mixed FP16/FP32/FP64 division and square root with busy, reset and restart checks",
+        description="Mixed FP16/FP32/FP64 division and square root with digit, busy, reset and restart checks",
         verilator_extra_args=("--assert",),
         include_in_pytest=False,
     ),
@@ -6868,7 +6868,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_divider",
         hdl_toplevel_module="divider",
         description=(
-            "Radix-16 RV64 division results, latency, backpressure, and cancellation"
+            "Radix-16 RV64 division digit bounds, results, latency, backpressure, and cancellation"
         ),
         verilator_extra_args=("-GWIDTH=64",),
     ),
@@ -6929,7 +6929,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "fp_engine with H/S/D FDIV and FSQRT on the unified divider/sqrt unit matches "
-            "Berkeley SoftFloat, including exact boundary cases, kill, reset and replay"
+            "Berkeley SoftFloat, including digit bounds, exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
         extra_env=(("FROST_EXPECT_DIV_UNIT", "1"),),
