@@ -493,7 +493,7 @@ async def every_sfence_form_removes_superpages_by_region(dut: Any) -> None:
 
 @cocotb.test()
 async def thirty_two_superpages_stay_resident(dut: Any) -> None:
-    """32 superpages fill the side array and all hit; the 33rd evicts one."""
+    """Discard the 33rd fill, check all 32 residents, then retry and evict one."""
     b = Bench(dut, latency=2)
     await b.reset()
     b.set_asid(3)
@@ -505,11 +505,30 @@ async def thirty_two_superpages_stay_resident(dut: Any) -> None:
     for vpn in probes:
         _, _, walked = await b.request(vpn)
         assert walked
+
+    # A walk returns on the first edge of an unrelated page flush. With
+    # no free slot, even a stray tag write would corrupt a resident.
+    b.supers[(3, 1, 0x1FF)] = Entry(0x200000, level=1)
+    b.discard_on_resp = True
+    assert dut.o_req_ready.value
+    dut.i_req_valid.value = 1
+    dut.i_req_vpn.value = 0x1FF << 9
+    await b.tick()
+    dut.i_req_valid.value = 0
+    for _ in range(b.latency + 8):
+        await b.tick()
+        if dut.i_ptw_resp_valid.value:
+            break
+    assert dut.i_ptw_resp_valid.value and dut.i_discard.value
+    assert not dut.o_resp_valid.value
+    await b.flush(flush_cmd(vpn=0x40 << 9))
+    b.discard_on_resp = False
+
     for i, vpn in enumerate(probes):
         entry, _, walked = await b.request(vpn + 1)
         assert not walked and entry.ppn == 0x100000 + i, hex(vpn)
-    b.supers[(3, 1, 0x1FF)] = Entry(0x200000, level=1)
-    await b.request(0x1FF << 9)
+    _, _, walked = await b.request(0x1FF << 9)
+    assert walked
     assert await b.hits((0x1FF << 9) | 0x1)
     assert not all([await b.hits(vpn) for vpn in probes])
 

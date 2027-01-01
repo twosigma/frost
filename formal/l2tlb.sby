@@ -43,7 +43,7 @@ production: hierarchy -top l2tlb
 ~walk_select: script free_undefined.ys
 flow: prep -top l2tlb_flow
 production: prep -top l2tlb -flatten
-production: select -assert-count 2 t:$check r:FLAVOR=assert %i
+production: select -assert-count 3 t:$check r:FLAVOR=assert %i
 production: select -assert-count 2 t:$check r:FLAVOR=assume %i
 production: select -assert-count 1 t:$check r:FLAVOR=cover %i
 # The shared walk port's registered VPN select in front of the L2 TLB.
@@ -51,9 +51,9 @@ walk_select: read -formal -sv walk_request_select.sv
 walk_select: hierarchy -top walk_request_select
 walk_select: script free_undefined.ys
 walk_select: prep -top walk_request_select
-rvy: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_flow_rvy_* c:*p_rvy_resp %u %d
-rvy: select -assert-count 3 t:$check r:FLAVOR=assert %i
-small: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rvy: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_flow_rvy_* c:*p_rvy_resp %u c:*p_hit_select_copies %u %d
+rvy: select -assert-count 4 t:$check r:FLAVOR=assert %i
+small: select -assert-count 16 t:$check r:FLAVOR=assert %i
 # Require the watched fill, hit, matching flush and first retry in
 # c_retry_walk. Keep the longer global retries and the simultaneous
 # response/discard stress case in l2tlb_reach.

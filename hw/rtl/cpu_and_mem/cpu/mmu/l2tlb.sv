@@ -257,7 +257,22 @@ module l2tlb #(
   end
 
   riscv_pkg::ptw_resp_t hit_resp_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
   logic hit_resp_valid_q;
+  // Keep the response pulse near its consumers. Separate copies select
+  // the page numbers and attributes, including the capability field.
+  // Every assignment updates all copies on the same edge.
+  typedef struct packed {
+    logic vpn;
+    logic ppn;
+    logic attrs;
+  } hit_select_t;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  hit_select_t hit_select_q;
 
   // ---------------------------------------------------------------------------
   // Superpage side array
@@ -270,7 +285,11 @@ module l2tlb #(
   (* ram_style = "distributed" *) logic [SpDataBits-1:0] sp_data[SP_ENTRIES];
   logic [SpIdxBits-1:0] sp_rr_q;
   logic [SpIdxBits-1:0] sp_victim, sp_victim_q;
-  logic sp_fill_en;
+  logic sp_fill_en, sp_fill_candidate;
+  // A flush prevents an install throughout its window, including its
+  // first cycle. Treat a discard or flush as a final veto on both a new
+  // lookup and the walker's returning entry.
+  wire allow_lookup = !i_discard && !i_flush.en;
 
   // Level-masked region compare of VPN[2:1]: VPN[2] always, VPN[1] for a
   // 2 MiB entry.
@@ -307,10 +326,24 @@ module l2tlb #(
       sp_data[sp_victim_q] <= {
         i_ptw_resp.level == 2'd2, i_ptw_resp.ppn, `L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)
       };
-      sp_tag_q[sp_victim_q] <= i_ptw_resp.vpn[VpnBits-1:FieldBits];
-      sp_asid_q[sp_victim_q] <= asid_q;
-      sp_g_q[sp_victim_q] <= i_ptw_resp.perm_g;
-      sp_giga_q[sp_victim_q] <= (i_ptw_resp.level == 2'd2);
+    end
+  end
+  // Decode the destination alongside the veto. The tag and ASID have
+  // one write enable per superpage entry. The data RAM keeps a single
+  // indexed write port.
+  for (genvar e = 0; e < SP_ENTRIES; e++) begin : gen_sp_tag_write
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    logic select_entry;
+    assign select_entry = sp_fill_candidate && (sp_victim_q == SpIdxBits'(e));
+    always_ff @(posedge i_clk) begin
+      if (select_entry && allow_lookup) begin
+        sp_tag_q[e] <= i_ptw_resp.vpn[VpnBits-1:FieldBits];
+        sp_asid_q[e] <= asid_q;
+        sp_g_q[e] <= i_ptw_resp.perm_g;
+        sp_giga_q[e] <= (i_ptw_resp.level == 2'd2);
+      end
     end
   end
   logic [SpDataBits-1:0] sp_rd;
@@ -343,12 +376,12 @@ module l2tlb #(
   // Fill (state S_WAIT, clean response, no discard or flush this cycle): a
   // 4 KiB leaf to the set-associative array, a superpage to the side array.
   // ---------------------------------------------------------------------------
-  logic fill_ok;
-  assign fill_ok = (state_q == S_WAIT) && i_ptw_resp_valid &&
-                   (i_ptw_resp.fault_kind == riscv_pkg::DFAULT_NONE) &&
-                   !i_discard && !flush_start && !i_flush.en;
-  assign fill_en = fill_ok && (i_ptw_resp.level == 2'd0);
-  assign sp_fill_en = fill_ok && (i_ptw_resp.level == 2'd1 || i_ptw_resp.level == 2'd2);
+  logic clean_reply;
+  assign clean_reply = (state_q == S_WAIT) && i_ptw_resp_valid &&
+      (i_ptw_resp.fault_kind == riscv_pkg::DFAULT_NONE);
+  assign sp_fill_candidate = clean_reply && (i_ptw_resp.level == 2'd1 || i_ptw_resp.level == 2'd2);
+  assign fill_en = clean_reply && (i_ptw_resp.level == 2'd0) && allow_lookup;
+  assign sp_fill_en = sp_fill_candidate && allow_lookup;
   // The entry takes the ASID the walk was requested under.
 `ifdef FROST_RVY
   assign fill_entry = pack_entry(i_ptw_resp, i_ptw_resp_rvy.rvy, asid_q);
@@ -364,9 +397,9 @@ module l2tlb #(
 
   // ---------------------------------------------------------------------------
   // Response register: it loads on every edge from the matching side-array
-  // entry when one hits, else from the lowest hitting 4 KiB way. Only
-  // hit_resp_valid_q qualifies the output, so the compare does not reach the
-  // data registers' enable.
+  // entry when one hits, else from the lowest hitting 4 KiB way. The
+  // response pulse and its copies select the result. The compare
+  // does not reach the data registers' enable.
   // ---------------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
     hit_resp_q.fault_kind <= riscv_pkg::DFAULT_NONE;
@@ -412,11 +445,11 @@ module l2tlb #(
       sp_valid_q <= '0;
       sp_rr_q <= '0;
       sp_victim_q <= '0;
-      hit_resp_valid_q <= 1'b0;
+      {hit_select_q, hit_resp_valid_q} <= '0;
       spec_valid_q <= 1'b0;
       fl_scan_q <= 1'b0;
     end else begin
-      hit_resp_valid_q <= 1'b0;
+      {hit_select_q, hit_resp_valid_q} <= '0;
       spec_valid_q <= 1'b0;
 
       if (fill_en) begin
@@ -442,7 +475,7 @@ module l2tlb #(
           if (i_req_valid && o_req_ready) begin
             if (spec_match) begin
               if (any_hit_all) begin
-                hit_resp_valid_q <= 1'b1;
+                {hit_select_q, hit_resp_valid_q} <= '1;
                 state_q <= S_IDLE;
               end else begin
                 state_q <= i_ptw_req_ready ? S_WAIT : S_FWD;
@@ -460,7 +493,7 @@ module l2tlb #(
           victim_q <= victim;
           sp_victim_q <= sp_victim;
           if (any_hit_all) begin
-            hit_resp_valid_q <= 1'b1;
+            {hit_select_q, hit_resp_valid_q} <= '1;
             state_q <= S_IDLE;
           end else begin
             state_q <= i_ptw_req_ready ? S_WAIT : S_FWD;
@@ -488,7 +521,7 @@ module l2tlb #(
       // walk already running ends silently.
       if (i_discard && !flush_busy) begin
         state_q <= S_IDLE;
-        hit_resp_valid_q <= 1'b0;
+        {hit_select_q, hit_resp_valid_q} <= '0;
         spec_valid_q <= 1'b0;
       end
 
@@ -497,20 +530,20 @@ module l2tlb #(
         valid_q <= '0;
         sp_valid_q <= '0;
         state_q <= S_IDLE;
-        hit_resp_valid_q <= 1'b0;
+        {hit_select_q, hit_resp_valid_q} <= '0;
         spec_valid_q <= 1'b0;
       end else if (flush_start) begin
         fl_q <= i_flush;
         fl_scan_q <= !i_flush.use_va;
         set_q <= i_flush.use_va ? i_flush.vpn[SetBits-1:0] : '0;
         state_q <= S_FL_RD;
-        hit_resp_valid_q <= 1'b0;
+        {hit_select_q, hit_resp_valid_q} <= '0;
         spec_valid_q <= 1'b0;
       end
     end
   end
 
-  assign o_req_ready = (state_q == S_IDLE) && !i_discard && !i_flush.en && !flush_busy;
+  assign o_req_ready = (state_q == S_IDLE) && allow_lookup;
 
   // The MMU's request and the VPN match settle last. Resolve the state and
   // the arrays first, so both enter the walker's request in its last gate.
@@ -524,7 +557,11 @@ module l2tlb #(
   // A discard in the response's own cycle suppresses it, as at the walker.
   assign o_resp_valid = (hit_resp_valid_q || ((state_q == S_WAIT) && i_ptw_resp_valid)) &&
                         !i_discard;
-  assign o_resp = hit_resp_valid_q ? hit_resp_q : i_ptw_resp;
+  always_comb begin
+    o_resp = hit_select_q.attrs ? hit_resp_q : i_ptw_resp;
+    o_resp.vpn = hit_select_q.vpn ? hit_resp_q.vpn : i_ptw_resp.vpn;
+    o_resp.ppn = hit_select_q.ppn ? hit_resp_q.ppn : i_ptw_resp.ppn;
+  end
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -532,6 +569,7 @@ module l2tlb #(
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst) begin
+      p_hit_select_copies : assert (hit_select_q == {3{hit_resp_valid_q}});
       p_spec_req_disjoint : assert (!(i_req_valid && i_spec_valid));
     end
   end
@@ -546,7 +584,7 @@ module l2tlb #(
       hit_rvy_q <= sp_any_hit ? sp_rd[7+:riscv_pkg::PteRvyBits] :
           hit_entry[7+:riscv_pkg::PteRvyBits];
     end
-    assign o_resp_rvy = hit_resp_valid_q ? {1'b0, hit_rvy_q} : i_ptw_resp_rvy;
+    assign o_resp_rvy = hit_select_q.attrs ? {1'b0, hit_rvy_q} : i_ptw_resp_rvy;
   end else begin : gen_no_rvy_resp
     assign hit_rvy_q  = '0;
     assign o_resp_rvy = '0;
@@ -695,6 +733,8 @@ module l2tlb #(
 
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
+      p_hit_select_copies : assert (hit_select_q == {3{hit_resp_valid_q}});
+      p_resp_mux : assert (o_resp == (hit_resp_valid_q ? hit_resp_q : i_ptw_resp));
       // A hit response, from either array, returns one of the entries the
       // shadows hold, bit for bit and at its level.
       p_resp_data :
