@@ -214,7 +214,7 @@ of the fence, branch and recovery checks.
 ## Standalone safety and reachability
 
 Run the safety files from `formal/` in the image, for example
-`sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc`.
+`YOSYS_MAX_THREADS=1 sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc`.
 For the witness column use `./scripts/frost.py formal --target <target>
 --task <task>` from the repository root. The `nic_dma_equal_free` target
 requires explicit selection. Timeouts leave the corresponding question open.

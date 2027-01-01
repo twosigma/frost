@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise proof cancellation with the process layout used by SymbiYosys."""
+"""Exercise proof tool settings and cancellation under SymbiYosys."""
 
 from collections.abc import Iterator
 from contextlib import suppress
@@ -28,6 +28,35 @@ import pytest
 
 import coherence_home_cmo_replay as cmo
 import test_run_formal as formal
+
+
+@pytest.mark.parametrize("inherited", [None, "4"])
+def test_yosys_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inherited: str | None
+) -> None:
+    """Observe the environment in SBY's model builder and a direct tool."""
+    key = "YOSYS_MAX_THREADS"
+    if inherited is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, inherited)
+    record = tmp_path / "threads"
+    tool = tmp_path / "yosys"
+    tool.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        f"with open({str(record)!r}, 'a') as log:\n"
+        f"    print(os.getenv({key!r}), file=log)\n"
+        "raise SystemExit(37)\n"
+    )
+    tool.chmod(0o755)
+    monkeypatch.setattr(formal, "write_yosys_header_wrapper", lambda *a, **kw: tool)
+    target = next(t for t in formal.FORMAL_TARGETS if t.name == "fp_pipe_lzc")
+    result = formal.FormalRunner().run_formal(target, "prove")
+    assert result.returncode == 16  # Stop at the base model, before the solver.
+    assert formal.formal_process.run([str(tool)], timeout=5).returncode == 37
+    assert record.read_text().splitlines() == ["1", "1"]
+    assert os.environ.get(key) == inherited
 
 
 @pytest.fixture

@@ -4,7 +4,7 @@ Run these tasks from `formal/` in the FROST image. Give each search a
 separate work directory. This command starts the full write-buffer check.
 
 ```sh
-sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc
+YOSYS_MAX_THREADS=1 sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc
 ```
 
 The [task list](../README.md#standalone-harnesses) identifies the searches

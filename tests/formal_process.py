@@ -162,6 +162,10 @@ def run(
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
+                # Threaded opt_clean in Yosys 0.70 can drop live memory
+                # write ports (Yosys #6418). Include SBY's later model
+                # steps and witness replays, even with a caller override.
+                env={**os.environ, "YOSYS_MAX_THREADS": "1"},
                 start_new_session=True,
                 stdout=subprocess.PIPE if capture_output else stdout,
                 stderr=subprocess.PIPE if capture_output else stderr,
