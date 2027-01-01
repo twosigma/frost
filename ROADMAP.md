@@ -17,7 +17,8 @@ the scalar and vector configurations and their default switches.
 The [matrix guide](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
 describes the default Zvvm support at VLEN 128, 256 and 512.
 
-The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
+The SoC has a coherent 10GbE NIC. Ubuntu 26.04 LTS, the main Linux, and
+Debian 13 boot from NFS roots. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
 and has a demo container. A
 [two-hart coherence protocol model](verif/smp/model/README.md) checks the

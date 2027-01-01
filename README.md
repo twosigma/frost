@@ -19,8 +19,8 @@ By default, the core has two modes:
 
 Both modes include vector crypto and parts of the Integrated Matrix Extension
 (IME). The RVY and IME specifications are drafts. On the AMD Alveo X3522PV
-(X3), Debian 13 boots with the unmodified 7.3 kernel from Debian's backports,
-loads FROST's network driver and mounts the NFS root over 10 Gigabit Ethernet.
+(X3), Ubuntu and Debian boot with their unmodified distribution kernels, load
+FROST's network driver and mount their NFS roots over 10 Gigabit Ethernet.
 
 [![FROST X3 with a two-wide out-of-order RISC-V core, vector unit, RVY program counter capability (PCC) and default data capability (ddc), Sv39, caches, tag controller and peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -107,13 +107,15 @@ the terminal.
 
 ### On an FPGA
 
-FROST supports two FPGA boards, the X3 and AMD's VCU118 evaluation kit:
+FROST supports two FPGA boards, the X3 and AMD's VCU118 evaluation kit. The main
+Linux on the X3 is Ubuntu 26.04 LTS, with Debian 13 as the second option.
+Our X3 board tests boot both.
 
 | | X3 | VCU118 |
 | --- | --- | --- |
 | CPU clock target | 322 MHz (timing closure underway) | 125 MHz (build default; current timing not verified) |
 | L1I, L1D, L2 and DDR4 | 64 KiB, 128 KiB, 2 MiB and 1 GiB | 32 KiB, 128 KiB, 4 MiB and 2 GiB |
-| What has run with RVY | Test programs in both modes and Debian 13, at half the target clock | Test programs in both modes, Debian 13 and CheriBSD |
+| What has run with RVY | Test programs in both modes, Ubuntu 26.04 LTS and Debian 13, at half the target clock | Test programs in both modes, Debian 13 and CheriBSD |
 
 The builds need Vivado 2025.2 and the
 [RISC-V toolchain](docs/tooling.md#shared-risc-v-toolchain) on the host.
@@ -202,7 +204,7 @@ compiler.
 | [Hardware overview](hw/rtl/README.md) | Structure, extensions, memory map and debug |
 | [CPU](hw/rtl/cpu_and_mem/cpu/README.md) and [back end](hw/rtl/cpu_and_mem/cpu/tomasulo/README.md) | Fetch, branch prediction, translation, scheduling and commit |
 | [FPGA](fpga/README.md) and [boards](boards/README.md) | Building, loading and debugging on the X3 and the VCU118 |
-| [Linux](linux/README.md) and [Debian](docs/debian_nfsroot.md) | Firmware, drivers and the NFS root |
+| [Linux](linux/README.md), [Ubuntu](docs/ubuntu_nfsroot.md) and [Debian](docs/debian_nfsroot.md) | Firmware, drivers and NFS roots |
 | [Software](sw/README.md) | Bare-metal libraries, test programs, FreeRTOS and CoreMark-PRO |
 | [Tests](tests/README.md) and [formal proofs](formal/README.md) | Test runners, CI jobs and what each proof covers |
 | [ASIC](asic/README.md) | Chip area and timing estimates with OpenROAD on FreePDK45. The simplified netlist cannot verify the CPU |
