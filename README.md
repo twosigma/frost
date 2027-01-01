@@ -69,8 +69,10 @@ Evaluation Corporation (SPEC).
 
 ## Quick start
 
-You don't need an FPGA to try FROST. On an x86-64 Linux host with Git, Docker,
-and Python 3.12 or newer:
+You don't need an FPGA to try FROST. On x86-64 Linux you need Git, Docker with
+BuildKit and Python 3.12 or later as `python3`. Check Docker access with
+`docker info`. Allow about 3 GB for the recursive clone, 6 GB for the image and
+extra space for build layers.
 
 ```bash
 git clone --recurse-submodules https://github.com/twosigma/frost.git
@@ -82,17 +84,23 @@ docker build -t frost .                   # build the toolchain image
 
 We estimate three hours for the first image build on a four-core GitHub-hosted
 runner. Docker builds GCC, Verilator, Yosys, the RVY compiler and the Sail model
-from source. `frost.py` runs the tools in the image.
-The last command prints `Frost: Hello, world!` from the simulated UART.
+from source. `frost.py` runs the tools in the image. The last command takes a few
+minutes to build the SoC model with Verilator. Look for `Frost: Hello, world!`
+twice on the simulated UART, once per boot.
 
-`./scripts/frost.py cocotb --list-tests` lists the other programs and the tests
-of single modules. The [native simulator](hw/sim/native/README.md) runs the same
-design without Python, and its demo container draws a ray-traced picture in the
-terminal.
+List tests with `./scripts/frost.py cocotb --list-tests` or try
+`./scripts/frost.py cocotb trap_unit` for one module. The
+[native simulator](hw/sim/native/README.md#running-applications) runs the SoC
+model as a standalone C++ program. Its
+[demo](hw/sim/native/README.md#standalone-demo-image) draws a ray-traced image in
+the terminal.
+
+### On an FPGA
 
 FROST supports two FPGA boards, the X3 and AMD's VCU118 evaluation kit. Their
 builds need Vivado 2025.2 and the
-[RISC-V toolchain](docs/tooling.md#shared-risc-v-toolchain) on the host:
+[RISC-V toolchain](docs/tooling.md#shared-risc-v-toolchain) on the host.
+Programming and loading software use JTAG. Run the commands on the host.
 
 ```bash
 # 1. Build the bitstream (takes hours)

@@ -218,6 +218,9 @@ FROST_PURECAP=1 ./scripts/frost.py native hello_world
 FROST_RVY=0 ./scripts/frost.py native hello_world
 ```
 
+The first run compiles the SoC model. A repeat run can reuse the model for
+the same configuration.
+
 To run another bare-metal application, pass its name from
 [`sw/apps/`](../../../sw/apps/). Select a model that provides the hardware
 the application expects. The native shortcut builds and stages the program
@@ -416,14 +419,18 @@ but reaching a shell prompt takes tens of millions of simulated cycles and each
 shell command then takes minutes, so an interactive Linux session is not
 offered as part of the demo.
 
-Building `frost-demo:local` requires the local `frost` development image
-(`docker build -t frost .`) and an initialized CoreMark submodule:
+Build `frost-demo:local` from the repository root on x86-64 Linux. It needs the
+local `frost` development image (`docker build -t frost .`) and the CoreMark
+submodule. The build compiles three simulator binaries before the demo can run.
 
 ```bash
 git submodule update --init --recursive sw/apps/coremark/coremark
 docker build -f demo/Dockerfile -t frost-demo:local .
 docker run --rm -it -e COLORTERM frost-demo:local
 ```
+
+Use `--quick` for a smaller picture on the first run. For a non-interactive
+run, omit `-it` to get plain-text output.
 
 [`demo/run_demo.sh`](../../../demo/run_demo.sh) selects 4 simulator threads
 when at least 4 effective CPUs are available after CPU affinity and cgroup
