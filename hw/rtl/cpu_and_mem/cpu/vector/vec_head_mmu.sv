@@ -825,7 +825,6 @@ module vec_head_mmu #(
   // is decoded, from the registered base: the sum does not follow the read of
   // the integer registers.
   logic [XLEN-1:0] operand_base, operand_last_end, operand_byte_mask;
-  logic [12:0] operand_page_bytes;
   assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
   assign operand_byte_mask = {
     61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
@@ -849,7 +848,23 @@ module vec_head_mmu #(
 `else
   assign operand_last_end = operand_base + 64'(span_offset);
 `endif
-  assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
+  // Negate 4096 plus the offset in 13 bits, then shift right by the log2 of
+  // the element size in bytes. A nonzero low part borrows one from the field
+  // above it.
+  (* keep = "true" *) logic [12:0] page_elems_low_clear, page_elems_low_set;
+  (* keep = "true" *)logic [12:0] page_offset_low;
+  logic [12:0] operand_page_elems;
+  for (genvar b = 0; b < 13; b++) begin : gen_page_elems
+    // The offset bits that a width can shift here; bit 12 stands for 4096.
+    localparam logic [3:0] InPage = 4'(16'h1fff >> b);
+    logic [3:0] field;
+    assign field = 4'({4'b0001, operand_base[11:0]} >> b);
+    assign page_elems_low_clear[b] = 1'(((-field) & InPage) >> span_eew_q);
+    assign page_elems_low_set[b] = 1'(((~field) & InPage) >> span_eew_q);
+    assign page_offset_low[b] = |(operand_base[11:0] & 12'((13'd1 << b) - 13'd1));
+    assign operand_page_elems[b] =
+        page_offset_low[b] ? page_elems_low_set[b] : page_elems_low_clear[b];
+  end
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
   // untransformed first address: pointer masking changes no bit below 12.
@@ -1689,7 +1704,7 @@ module vec_head_mmu #(
               // Only an ordinary captured span consumes this value. A
               // strided span stays in one page, and HM_SPAN1_ADD supplies
               // its own index on every path that needs the general split.
-              if (ZvvmEnabled[0]) cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
+              if (ZvvmEnabled[0]) cand_p1_q <= 16'(operand_page_elems);
               if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
@@ -1705,7 +1720,7 @@ module vec_head_mmu #(
 `endif
                     run_addr_q <= operand_base;
                   end
-                  if (!ZvvmEnabled[0]) cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
+                  if (!ZvvmEnabled[0]) cand_p1_q <= 16'(operand_page_elems);
 `ifdef FROST_RVY
                   state_q <= HM_RVY_SPAN;
 `else
