@@ -162,7 +162,8 @@ module ptw #(
     PTW_RESP,    // fire the response pulse (one cycle)
     PTW_PWC      // look up the walk cache and choose the starting level
   } ptw_state_e;
-  ptw_state_e state_q;
+  // Loaded on every edge: a clock enable would have to wait for the request.
+  (* fsm_encoding = "none", extract_enable = "no" *) ptw_state_e state_q;
   logic [riscv_pkg::Sv39VpnBits-1:0] vpn_q;
   logic [1:0] level_q;  // 2 -> 1 -> 0
   logic [riscv_pkg::PtePpnBits-1:0] ptr_ppn_q;  // current table's PPN
@@ -432,12 +433,47 @@ module ptw #(
     end
   end
 
+  // A miss can reach the walker in the lookup cycle. Prepare other transitions
+  // first so the request only decides whether an idle walker starts.
+  localparam ptw_state_e WalkStart = PwcEnabled ? PTW_PWC : PTW_ISSUE;
+  (* keep = "true" *) logic can_start;
+  assign can_start = (state_q == PTW_IDLE) && !i_discard;
+  (* keep = "true" *) ptw_state_e state_settled;
+  always_comb begin
+    unique case (state_q)
+      // A discard ends the walk before any read.
+      PTW_PWC: state_settled = (discard_q || i_discard) ? PTW_IDLE : PTW_ISSUE;
+      PTW_ISSUE: begin
+        // A walk poisoned on an earlier cycle has nothing in flight and
+        // ends here. A discard arriving this cycle cannot stop a read that
+        // fires now, because the presented valid is registered: the walk
+        // continues into PTW_WAIT poisoned, consumes its response, and
+        // answers nothing.
+        if (discard_q) state_settled = PTW_IDLE;
+        else if (!ptr_addr_ok_q) state_settled = PTW_RESP;
+        else state_settled = i_line_req_ready ? PTW_WAIT : PTW_ISSUE;
+      end
+      PTW_WAIT: begin
+        if (!i_line_resp_valid) state_settled = PTW_WAIT;
+        else if (ENABLE_RESPONSE_ERRORS && i_line_resp_error) state_settled = PTW_RESP;
+        else state_settled = PTW_DECODE;
+      end
+      // Only a valid pointer above the last level descends.
+      PTW_DECODE:
+      state_settled = (pte_reserved_bad || pte_invalid || pte_is_leaf || (level_q == 2'd0)) ?
+          PTW_RESP : PTW_ISSUE;
+      // An idle walker waits for a request; the response lasts one cycle.
+      default: state_settled = PTW_IDLE;
+    endcase
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state_q <= PTW_IDLE;
       discard_q <= 1'b0;
       line_req_valid_q <= 1'b0;
     end else begin
+      state_q <= (can_start && i_req_valid) ? WalkStart : state_settled;
       if (i_discard) discard_q <= 1'b1;
       // Only entry into ISSUE or a held ISSUE can present a read next cycle.
       line_req_valid_q <= 1'b0;
@@ -452,24 +488,14 @@ module ptw #(
           pbmte_q       <= i_pbmte;
           ptr_ppn_q     <= i_root_ppn;
           ptr_addr_ok_q <= ppn_addr_ok(i_root_ppn);
-          if (i_req_valid && !i_discard) begin
-            if (PwcEnabled) begin
-              state_q <= PTW_PWC;
-            end else begin
-              state_q <= PTW_ISSUE;
-              line_req_valid_q <= ppn_addr_ok(i_root_ppn);
-            end
-          end
+          if (!PwcEnabled && i_req_valid && !i_discard)
+            line_req_valid_q <= ppn_addr_ok(i_root_ppn);
         end
 
         PTW_PWC: begin
           // vpn_q, the root and its address check were captured on accept.
-          // A discard ends the walk before any read; the arrays clear on the
-          // same edge.
-          if (discard_q || i_discard) begin
-            state_q <= PTW_IDLE;
-          end else begin
-            state_q <= PTW_ISSUE;
+          // The arrays clear on a discard's edge.
+          if (!(discard_q || i_discard)) begin
             if (pwc_l1_hit) begin
               ptr_ppn_q        <= riscv_pkg::PtePpnBits'(pwc_l1_ppn);
               ptr_addr_ok_q    <= 1'b1;
@@ -489,22 +515,15 @@ module ptw #(
         end
         PTW_ISSUE: begin
           line_req_valid_q <= ptr_addr_ok_q && !discard_q && !i_discard && !i_line_req_ready;
-          // A walk poisoned on an earlier cycle has nothing in flight and
-          // ends here. A discard arriving this cycle cannot stop a read that
-          // fires now, because the presented valid is registered: the walk
-          // continues into PTW_WAIT poisoned, consumes its response, and
-          // answers nothing.
-          if (discard_q) begin
-            state_q <= PTW_IDLE;
-          end else if (!ptr_addr_ok_q) begin
-            // A bad PTE address never issues a read: answer DFAULT_ACCESS here.
-            resp_q            <= '0;
-            resp_q.fault_kind <= riscv_pkg::DFAULT_ACCESS;
-            resp_q.vpn        <= vpn_q;
-            state_q           <= PTW_RESP;
-          end else if (i_line_req_ready) begin
-            pte_dword_sel_q <= pte_pa[LineAddrLow-1:3];
-            state_q         <= PTW_WAIT;
+          if (!discard_q) begin
+            if (!ptr_addr_ok_q) begin
+              // A bad PTE address never issues a read: answer DFAULT_ACCESS here.
+              resp_q            <= '0;
+              resp_q.fault_kind <= riscv_pkg::DFAULT_ACCESS;
+              resp_q.vpn        <= vpn_q;
+            end else if (i_line_req_ready) begin
+              pte_dword_sel_q <= pte_pa[LineAddrLow-1:3];
+            end
           end
         end
         PTW_WAIT: begin
@@ -516,9 +535,6 @@ module ptw #(
               resp_q <= '0;
               resp_q.fault_kind <= riscv_pkg::DFAULT_ACCESS;
               resp_q.vpn <= vpn_q;
-              state_q <= PTW_RESP;
-            end else begin
-              state_q <= PTW_DECODE;
             end
           end
         end
@@ -528,7 +544,6 @@ module ptw #(
             resp_q.vpn <= vpn_q;
             if (pte_reserved_bad || pte_invalid) begin
               resp_q.fault_kind <= riscv_pkg::DFAULT_PAGE;
-              state_q           <= PTW_RESP;
             end else if (pte_is_leaf) begin
               if (superpage_misaligned || !pte_a) begin
                 resp_q.fault_kind <= riscv_pkg::DFAULT_PAGE;
@@ -564,26 +579,20 @@ module ptw #(
                 resp_q.perm_d <= pte_d;
                 resp_q.perm_g <= g_acc_q || pte[riscv_pkg::PteFlagG];
               end
-              state_q <= PTW_RESP;
             end else if (level_q == 2'd0) begin
               // Non-leaf at the last level: no level below it.
               resp_q.fault_kind <= riscv_pkg::DFAULT_PAGE;
-              state_q           <= PTW_RESP;
             end else begin
               ptr_ppn_q <= pte_ppn;
               ptr_addr_ok_q <= ppn_addr_ok(pte_ppn);
               g_acc_q <= g_acc_q || pte[riscv_pkg::PteFlagG];
               level_q <= level_q - 2'd1;
-              state_q <= PTW_ISSUE;
               line_req_valid_q <= ppn_addr_ok(pte_ppn) && !discard_q && !i_discard;
             end
           end
         end
-        PTW_RESP: begin
-          // One-cycle pulse, suppressed when poisoned.
-          state_q <= PTW_IDLE;
-        end
-        default: state_q <= PTW_IDLE;
+        // PTW_RESP is a one-cycle pulse, suppressed when poisoned.
+        default: ;
       endcase
     end
   end
