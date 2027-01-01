@@ -330,8 +330,9 @@ jobs:
       - name: Select extended Cocotb shards
         id: extended-cocotb
         if: >-
-          ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
-          needs.gate.outputs.full == 'true' }}
+          ${{ (github.event_name == 'schedule' && inputs.campaign == 'complete') ||
+          (github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+          needs.gate.outputs.full == 'true') }}
         run: |
           matrix=$(python3 tests/ci_verilator.py --extended)
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
@@ -4022,8 +4023,10 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
-      needs.gate.outputs.full == 'true' }}
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      ((github.event_name == 'schedule' && inputs.campaign == 'complete') ||
+      (github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+      needs.gate.outputs.full == 'true')) }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false

@@ -1177,6 +1177,30 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
     return {"include": rows}
 
 
+def weekly_job_matrix() -> dict[str, list[dict[str, Any]]]:
+    """Build each weekly case separately with its own memory configuration."""
+    cases = (
+        ("vec-order-v128", "vec_order_test_v128", "bram"),
+        ("vec-order-v512", "vec_order_test_v512", "bram"),
+        ("matrix-engine-v512", "vec_matrix_dual_engine_v512", "bram"),
+        ("x3-svnapot-ddr", "rv64ssvnapot_ddr", "ddr"),
+    )
+    return {
+        "include": [
+            {
+                "shard": label,
+                "mem_config": tier,
+                "cases": key,
+                "timeout_minutes": 90 + IMAGE_LOAD_RESERVE_MINUTES,
+                "submodules": "sw/apps/riscv_tests/riscv-tests"
+                if tier == "ddr"
+                else "",
+            }
+            for label, key, tier in cases
+        ]
+    }
+
+
 def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
     """Return the disjoint shards for a manual extended Cocotb run."""
     return {
@@ -1352,7 +1376,11 @@ def tier3_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--extended", action="store_true", help="select opt-in shards")
+    mode.add_argument(
+        "--extended",
+        action="store_true",
+        help="select weekly or manual extended shards",
+    )
     mode.add_argument(
         "--tier1", action="store_true", help="select Tier-1 DDR shards for the profile"
     )
@@ -1375,7 +1403,11 @@ if __name__ == "__main__":
             else tier3_matrix(selected_profile)
         )
     elif args.extended:
-        matrix = extended_job_matrix()
+        matrix = (
+            weekly_job_matrix()
+            if os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+            else extended_job_matrix()
+        )
     else:
         matrix = job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
     print(json.dumps(matrix, separators=(",", ":")))

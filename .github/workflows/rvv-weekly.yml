@@ -14,7 +14,7 @@
 
 name: Complete generated vector campaign
 
-# Call the same jobs as a manual complete run. A separate workflow keeps
+# Call the complete campaign on a schedule. A separate workflow keeps
 # this schedule out of the downstream flows triggered by CI completion.
 on:
   schedule:

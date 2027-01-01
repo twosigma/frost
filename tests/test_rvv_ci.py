@@ -740,7 +740,12 @@ def ci_job_scopes() -> list[
             TOGGLE_JOBS,
         ),
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
-        ("schedule", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
+        (
+            "schedule",
+            {"campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS | {"test-cocotb-extended"},
+        ),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
         ("workflow_dispatch", {"pa_width_sweep": True}, (), REGULAR_CI),
@@ -925,7 +930,8 @@ def test_ci_job_scope(
     assert aperture_suffix == " '-pa-sweep' || '' }}"
     assert job_condition(toggle_guard, context) == (expected == TOGGLE_JOBS)
     assert job_condition(vector_guard, context) == (
-        expected in (VECTOR_JOBS, CAMPAIGN_JOBS)
+        expected
+        in (VECTOR_JOBS, CAMPAIGN_JOBS, CAMPAIGN_JOBS | {"test-cocotb-extended"})
     )
     aperture_sweep = event == "workflow_dispatch" and (
         "test-pa-width" in expected and inputs.get("pa_width_sweep") is True
