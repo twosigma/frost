@@ -193,7 +193,9 @@ for busy, stall or ready logic.
 
 For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
-inputs in the final write-select LUTs. Deferred CDB delivery still takes
+inputs in the final write-select LUTs. For each of the first two INT_RS
+operands, three banks decode both repair channels in parallel from the
+same priority terms. Deferred CDB delivery takes
 priority, followed by resident CDB, resident repair and dispatch writes.
 In a capability build with free-entry broadcast, the two dispatch masks
 already exclude occupied entries. Both possible slot 2 targets are
