@@ -37,6 +37,11 @@ from cocotb_tests.test_real_program import (
     wait_for_power_on_reset,
 )
 
+# System cycles allowed from reset release to the second retirement. An RVY
+# build first clears the tags of its 256 KiB on-chip memory, 256 rows at one
+# per cycle, and the core fetches only after that.
+STARTUP_CYCLES = 600
+
 
 def _write_bank_entry0(bank: Any, value: int) -> None:
     """Write word 0 into a RAM bank, SRAM wrapper, or macro array."""
@@ -94,7 +99,7 @@ def load_startup_loop(dut: Any) -> None:
 
 @cocotb.test()
 async def startup_smoke(dut: Any) -> None:
-    """Require reset exit and repeated retirement within 300 system cycles."""
+    """Require reset exit and repeated retirement within STARTUP_CYCLES."""
     control = os.environ.get("FROST_STARTUP_ASSERTION_CONTROL")
     withheld = os.environ.get("FROST_STARTUP_WITHHOLD_ASSERTIONS") == "1"
     if control:
@@ -166,7 +171,7 @@ async def startup_smoke(dut: Any) -> None:
                 pcs.append(int(cpu.dbg_rob_commit_2_reg_pc.value))
 
     progress = cocotb.start_soon(observe_retirement()) if not control else None
-    await ClockCycles(dut.i_clk, 300)
+    await ClockCycles(dut.i_clk, STARTUP_CYCLES)
     await ReadOnly()
     if progress is not None:
         progress.cancel()

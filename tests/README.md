@@ -3847,12 +3847,13 @@ After building with `FROST_RANDOM_START_SEED` set, run the same check directly:
 Use the registry entry and environment that produced the model. `--seed N`
 selects one explicit Verilator seed. The check writes self-loop images with consistent instruction metadata.
 Each process drives idle external inputs, starts the CPU and NIC clocks,
-applies reset, installs the loop entry, and runs 300 system cycles across the
+applies reset, installs the loop entry, and runs 600 system cycles across the
 SoC (`platform_top`), `FROST_RVFI_DII` (`u_rvfi_dii` with an empty injected
 stream), and `FROST_RVFI_MEMORY` (`instruction_memory` with fetch metadata)
 models. Ordinary seeds must leave core reset and retire the entry jump at PC 0
-twice within that interval. The empty DII stream must advance through compressed
-NOPs at PCs 0 and 2. Seeds are runtime arguments. A pass also
+twice within that interval. In an RVY build 256 of these cycles clear the tags
+of the on-chip memory before the first fetch. The empty DII stream must advance
+through compressed NOPs at PCs 0 and 2. Seeds are runtime arguments. A pass also
 requires assertion arming, a completion marker, and a fresh passing cocotb
 report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
@@ -3879,11 +3880,11 @@ the Python unit tests also use mocked outcomes to check failure classification.
 Native startup smoke drives aligned TX and RX MAC clocks with both
 clock-OK inputs high. For each cached-tier native configuration, it
 clears the NIC DMA front's reset history after initial settling and
-requires `reset_seen_q` before reset release. A trap during any of the 300
+requires `reset_seen_q` before reset release. A trap during any of the 600
 post-reset cycles fails the check, even if execution returns to PC zero.
 The sweep runs the same two probes and the withheld bridge control with
 the first seed. It checks the original RTL error after each armed
-injection. The withheld run must finish all 300 cycles with assertions
+injection. The withheld run must finish all 600 cycles with assertions
 disabled and retire the entry jump twice. Native summaries and control
 transcripts go to `tests/startup_sweep/`.
 Calibrated vector runs use `RANDOM_START=0` and skip startup sweeps.
