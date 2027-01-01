@@ -714,25 +714,28 @@ module immu #(
   // outputs and both physical address decoders off the live PC select.
   // A resolved crossing uses the successor of the first leaf or a known
   // neighbour. Unresolved captures cannot issue a fetch.
-  logic split_tier_d, split_tier_q;
+  logic split_tier_q;
   logic cached0_d;
   assign cached0_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res0.ppn, 12'b0}));
-  // The primary's tier, registered with its page (pma_cached_ok of pa0_q's
-  // page), so the second window's eligibility needs no PMA comparison after
-  // the bank match.
-  logic pa0_cached_d, pa0_cached_q;
-  assign pa0_cached_d = res0.fault ?
-      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({bare_pc[riscv_pkg::PhysAddrBits-1:12], 12'b0})) :
-      (res0.resolved ? cached0_d : pa0_cached_q);
-  // Compare both possible neighbors in parallel. The final choice takes
-  // the successor and fault verdicts together with the two port changes.
-  (* keep = "true" *) logic split_super, split_neighbor;
-  assign split_super = pc_page_cross &&
-      (cached0_d != riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0})));
-  assign split_neighbor = pc_page_cross &&
-      (cached0_d != riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0})));
-  assign split_tier_d = !res0.fault && (super_next_ok ?
-      (split_super && !super_next_pma_bad) : (split_neighbor && !res1.fault));
+  // The primary retains its previous tier on a miss. A fault
+  // presents a VA placeholder instead. Resolve those alternatives
+  // independently of the physical page decoder.
+  logic pa0_cached_q, use_tier_q, fallback_cached_q;
+  logic placeholder_cached;
+  assign placeholder_cached = riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'({bare_pc[riscv_pkg::PhysAddrBits-1:12], 12'b0})
+  );
+  // Capture each page tier beside the conditions for using it. Even
+  // a missing first page uses the resolver's tier here, while pa0_cached_q
+  // holds its old value. Only a fault-free crossing can change providers.
+  logic split_first_q, super_cached_q, neighbor_cached_q;
+  logic super_cached_d, neighbor_cached_d;
+  logic check_super_q, check_neighbor_q;
+  assign super_cached_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0}));
+  assign neighbor_cached_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0}));
+  assign pa0_cached_q = use_tier_q ? split_first_q : fallback_cached_q;
+  assign split_tier_q = (check_super_q && (split_first_q != super_cached_q)) ||
+      (check_neighbor_q && (split_first_q != neighbor_cached_q));
 
   logic [PpnBits-1:0] pa1_own_q;
   logic pa1_giga_q, pa1_mega_q;
@@ -956,8 +959,13 @@ module immu #(
       resolved_q <= 1'b0;
       miss0_q <= 1'b0;
       pa0_q <= '0;
-      pa0_cached_q <= riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(0));
-      split_tier_q <= 1'b0;
+      use_tier_q <= 1'b0;
+      fallback_cached_q <= riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(0));
+      split_first_q <= 1'b0;
+      super_cached_q <= 1'b0;
+      neighbor_cached_q <= 1'b0;
+      check_super_q <= 1'b0;
+      check_neighbor_q <= 1'b0;
       pa1_own_q <= '0;
       pa1_giga_q <= 1'b0;
       pa1_mega_q <= 1'b0;
@@ -980,8 +988,13 @@ module immu #(
       resolved_q <= resolved_d;
       miss0_q <= miss0_d;
       pa0_q <= pa0_d;
-      pa0_cached_q <= pa0_cached_d;
-      split_tier_q <= split_tier_d;
+      use_tier_q <= res0.resolved && !res0.fault;
+      fallback_cached_q <= res0.fault ? placeholder_cached : pa0_cached_q;
+      split_first_q <= cached0_d;
+      super_cached_q <= super_cached_d;
+      neighbor_cached_q <= neighbor_cached_d;
+      check_super_q <= pc_page_cross && !res0.fault && super_next_ok && !super_next_pma_bad;
+      check_neighbor_q <= pc_page_cross && !res0.fault && !super_next_ok && !res1.fault;
       pa1_own_q <= pa1_own_d;
       pa1_giga_q <= pa1_giga_d;
       pa1_mega_q <= pa1_mega_d;
