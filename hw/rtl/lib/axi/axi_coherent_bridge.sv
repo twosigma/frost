@@ -279,17 +279,17 @@ module axi_coherent_bridge #(
   logic [ LineBits-1:0] wreq_data_q;
   logic [LineBytes-1:0] wreq_strb_q;
   logic [SubIdBits-1:0] wreq_sub_q, rreq_sub_q;
-  // The side presented (1 = read), chosen one cycle ahead; held while the
-  // presented request waits for ready.
+  // Choose read (1) or write (0) one cycle ahead. Hold all copies until ready.
   logic sel_read_q;
+  (* dont_touch = "true" *) logic sel_read_valid_q, sel_read_id_q;
   logic [StarveBits-1:0] starve_q;
 
-  assign o_line_req_valid = sel_read_q ? rreq_valid_q : wreq_valid_q;
+  assign o_line_req_valid = sel_read_valid_q ? rreq_valid_q : wreq_valid_q;
   assign o_line_req_write = !sel_read_q;
   assign o_line_req_addr = {sel_read_q ? rreq_line_q : wreq_line_q, {OffsetBits{1'b0}}};
   assign o_line_req_wdata = wreq_data_q;
   assign o_line_req_wstrb = wreq_strb_q;
-  assign o_line_req_id = {sel_read_q, sel_read_q ? rreq_sub_q : wreq_sub_q};
+  assign o_line_req_id = {sel_read_id_q, sel_read_id_q ? rreq_sub_q : wreq_sub_q};
   assign o_line_req_non_alloc = sel_read_q ? rreq_non_alloc_q : wreq_non_alloc_q;
 
   logic line_fire, wreq_fire, rreq_fire;
@@ -902,10 +902,10 @@ module axi_coherent_bridge #(
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      sel_read_q <= 1'b0;
+      {sel_read_id_q, sel_read_valid_q, sel_read_q} <= '0;
       starve_q   <= '0;
     end else begin
-      sel_read_q <= sel_read_n;
+      {sel_read_id_q, sel_read_valid_q, sel_read_q} <= {3{sel_read_n}};
       starve_q   <= starve_n;
     end
   end
@@ -928,9 +928,9 @@ module axi_coherent_bridge #(
 `ifndef FORMAL
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
-  // Simulation-only checks of the masters and the ingress.
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
+      p_line_select_matches : assert ({sel_read_id_q, sel_read_valid_q} == {2{sel_read_q}});
       if (w_fire && (i_axi_wlast != w_last_q))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
