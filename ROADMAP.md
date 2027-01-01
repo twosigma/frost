@@ -107,6 +107,10 @@ following wait for it.
   proceed, and in what form, is [decided at that checkpoint](#second-hart).
 - Hardware changes for a second memory channel ([modeled first](#memory-system)).
 - Major restructuring of the caches, MMU or load-store path.
+- A firmware memory guard, a check in the SoC that keeps all software except the
+  firmware out of the firmware's memory. FROST has no physical memory protection
+  (PMP), so [supervisor code can access that memory](linux/README.md#memory-map)
+  today.
 
 ## RVA23 profile and the vector extension
 
