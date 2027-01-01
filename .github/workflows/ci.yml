@@ -1025,8 +1025,8 @@ jobs:
             python3 tests/ci_parallel.py cocotb-names --workers 1 -- "${tests[@]}"
 
   # The hybrid job lints the RVY hybrid build, runs its unit benches, and runs
-  # the jump program with the stock compiler. Directed programs that require
-  # RVY LLVM run locally.
+  # the jump and memory error programs with the stock compiler. Directed
+  # programs that require RVY LLVM run locally.
   test-rvy-hybrid:
     name: RVY hybrid build (${{ matrix.shard.name }})
     permissions:
@@ -1042,7 +1042,7 @@ jobs:
         shard:
           - name: Lint and unit benches
             lint: true
-            timeout_minutes: 80
+            timeout_minutes: 90
             tests: >-
               soc_bram_tags soc_bram_tags_split_clock
               cpu_axi_master_tag_clear axi_behavioral_memory_dense
@@ -1065,7 +1065,7 @@ jobs:
               line_port_axi_bridge line_port_axi_bridge_wide
               frost_cluster_memory coherent_cut ma_engine
               fetch_provider_direct data_mem_response_mux directed_traps
-              rvy_inva_jump rvy_tagged_reuse
+              rvy_inva_jump rvy_tagged_reuse memerr_test
           - name: Vector unit benches
             lint: false
             timeout_minutes: 55
