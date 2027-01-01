@@ -32,9 +32,59 @@ always_ff @(posedge i_clk)
   if (!i_rst && active && operation_q == LookaheadOp &&
       (phase_q == Lookup || phase_q == LookupWait))
     p_acquire_lookahead : assert (!atomic_q);
+`ifdef L1D_PHASE_PROOF
+// A clean maintenance visit can skip the write pipe. Otherwise the
+// retiring actions still describe the selected operation. Endpoint zero
+// cannot install before receiving a grant, and prefetch is disabled.
+always_ff @(posedge i_clk)
+  if (!i_rst) begin
+    if (active && phase_q == UpdateWait && (operation_q != MaintOp || update_done))
+      p_phase_actions : assert (retiring == write_actions);
+    if (active && operation_q == AtomicWriteOp &&
+        (phase_q == Lookup || phase_q == LookupWait || phase_q == Update || phase_q == UpdateWait))
+      p_phase_write : assert (atomic_write_q);
+    if (|f_ep_phase[0][3:1]) p_phase_install_zero : assert (!installed_q[0]);
+    p_phase_no_prefetch : assert (ld_prefetch_q == '0);
+    if (atomic_write_q && atomic_sc_q) p_phase_committed : assert (sc_committed_q);
+    if (local_turn_q) p_phase_turn : assert (phase_q == Idle && !probe_valid_q && !o_r_valid);
+  end
+`define L1D_CHECK_CONTROL
+`endif
 `elsif STREAM_UNBOUNDED_PROOF
-// The stream control partition checks these invariants together with all
-// 138 control assertions. No helper constrains the environment.
+`define L1D_CHECK_CONTROL
+`else
+// Exercise the triggers in the original CPU contract, including the two
+// arms of p_atomic_store_exclusive separately. The last goal deliberately
+// tests whether a producer violation can ever reach that assertion.
+logic [7:0] f_retired_ids_q;
+logic f_local_grant_wait_q;
+always_ff @(posedge i_clk) begin
+  if (i_rst) begin
+    f_retired_ids_q <= 0;
+    f_local_grant_wait_q <= 0;
+  end else if (f_past_valid && active) begin
+    if (o_read_valid && i_read_ready) f_retired_ids_q[o_read_id] <= 1;
+    if (i_read_valid) f_retired_ids_q[i_read_id] <= 0;
+    f_local_grant_wait_q <= atomic_q && atomic_local_q && atomic_sc_q &&
+        atomic_granted_q && !atomic_written_q && !(|i_write_mask);
+    c_boundary_id_reused : cover (i_read_valid && f_retired_ids_q[i_read_id]);
+    c_boundary_sc_accept : cover (i_sc_valid && o_sc_ready);
+    c_boundary_local_check : cover (phase_q == LocalCheck);
+    c_boundary_delayed_sc :
+    cover (f_local_grant_wait_q && |i_write_mask && i_write_atomic && i_write_sc && atomic_local_q);
+    c_boundary_probe_checked :
+    cover (i_p_valid && o_p_ready &&
+        probe_in.opcode == coherence_pkg::ProbeRead && atomic_q && !atomic_local_q &&
+        atomic_sc_q && sc_checked_q && probe_in.addr == acquisition_q.addr);
+    c_boundary_sc_store_pressure : cover (i_sc_valid && o_sc_ready && store_push);
+  end
+end
+`endif
+
+`ifdef L1D_CHECK_CONTROL
+`undef L1D_CHECK_CONTROL
+// Both the stream control and three-endpoint phase tasks prove these
+// seventeen invariants together with their goals.
 wire f_probe_service = phase_q == Lookup || phase_q == LookupWait ||
     phase_q == Update || phase_q == ProbeAbsorb || phase_q == ProbeReply;
 
@@ -83,33 +133,6 @@ always_comb begin
       p_stream_ctrl_acquire : assert (atomic_q && atomic_sc_q && !request_live);
     if (phase_q == LocalRelease && atomic_granted_q)
       p_stream_ctrl_release : assert (atomic_written_q);
-  end
-end
-`else
-// Exercise the triggers in the original CPU contract, including the two
-// arms of p_atomic_store_exclusive separately. The last goal deliberately
-// tests whether a producer violation can ever reach that assertion.
-logic [7:0] f_retired_ids_q;
-logic f_local_grant_wait_q;
-always_ff @(posedge i_clk) begin
-  if (i_rst) begin
-    f_retired_ids_q <= 0;
-    f_local_grant_wait_q <= 0;
-  end else if (f_past_valid && active) begin
-    if (o_read_valid && i_read_ready) f_retired_ids_q[o_read_id] <= 1;
-    if (i_read_valid) f_retired_ids_q[i_read_id] <= 0;
-    f_local_grant_wait_q <= atomic_q && atomic_local_q && atomic_sc_q &&
-        atomic_granted_q && !atomic_written_q && !(|i_write_mask);
-    c_boundary_id_reused : cover (i_read_valid && f_retired_ids_q[i_read_id]);
-    c_boundary_sc_accept : cover (i_sc_valid && o_sc_ready);
-    c_boundary_local_check : cover (phase_q == LocalCheck);
-    c_boundary_delayed_sc :
-    cover (f_local_grant_wait_q && |i_write_mask && i_write_atomic && i_write_sc && atomic_local_q);
-    c_boundary_probe_checked :
-    cover (i_p_valid && o_p_ready &&
-        probe_in.opcode == coherence_pkg::ProbeRead && atomic_q && !atomic_local_q &&
-        atomic_sc_q && sc_checked_q && probe_in.addr == acquisition_q.addr);
-    c_boundary_sc_store_pressure : cover (i_sc_valid && o_sc_ready && store_push);
   end
 end
 `endif

@@ -1,0 +1,7 @@
+{
+  "ci-52701977155": {
+    "measurement": "Passing pytest durations in seconds from the formal job summaries.",
+    "url": "https://github.com/twosigma/frost/actions/runs/52701977155",
+    "description": "Coherent L1D checks at 611b591395. The worker counts reflect overlapping tasks. Memory peaks come from independent measurements."
+  }
+}

@@ -16,7 +16,7 @@ coh_l1d_control_paths_bmc single narrow control control_single singleparts singl
 coh_l1d_multi_bmc multi narrow control control_multi multiparts multiother padded
 coh_l1d_multi_hold_bmc multi narrow control control_multi multiparts multihold padded
 coh_l1d_multi_atomic_bmc multi narrow control control_multi multiparts multiatomic_owner padded
-coh_l1d_multi_atomic_phase_bmc multi narrow control control_multi multiparts multiatomic_phase padded
+coh_l1d_multi_atomic_phase_prove multi narrow padded epphase multiatomic_phase keepdc word_smt
 coh_l1d_multi_store_bmc multi narrow control control_multi multiparts multistore_head padded
 coh_l1d_multi_store_acq_bmc multi narrow control control_multi multiparts multistore_acq padded
 coh_l1d_multi_grant_bmc multi narrow control control_multi multiparts multigrant grantcontrol padded
@@ -48,16 +48,16 @@ coh_l1d_stream_free_ep_bmc stream multi control cadical padded bulk streambounde
 coh_l1d_stream_free_store_bmc stream multi control cadical padded bulk streambounded streamfree_store_head
 coh_l1d_stream_free_store_acq_bmc stream multi control cadical padded bulk streambounded streamfree_store_acq
 coh_l1d_stream_free_grant_bmc stream multi control cadical padded bulk streambounded streamfree_grant
-coh_l1d_stream_free_data_bmc stream multi control cadical padded bulk streambounded streamfree_data
+coh_l1d_stream_free_data_prove stream multi padded streammem epphase rdlemmas streamfree_data bufdefines keepdc word_smt
 coh_l1d_stream_outlier_prove stream multi control padded pdr outlier
-coh_l1d_stream_owned_prove stream multi padded streamread epphase streamowned bufdefines streamrtl
-coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap bufdefines streamrtl
-coh_l1d_stream_path_slots_prove stream multi padded streamread epphase streampath streampathrtl bufdefines keepdc word_smt
-coh_l1d_stream_read_status_prove stream multi padded streamread epphase streamrdstatus streampathrtl bufdefines keepdc word_smt
+coh_l1d_stream_owned_prove stream multi padded streamread streammem epphase streamowned bufdefines streamrtl
+coh_l1d_stream_snapshot_prove stream multi padded streamread streammem epphase streamsnap bufdefines streamrtl
+coh_l1d_stream_path_slots_prove stream multi padded streamread streammem epphase streampath streampathrtl bufdefines keepdc word_smt
+coh_l1d_stream_read_status_prove stream multi padded streamread streammem epphase rdlemmas streamrdstatus streampathrtl bufdefines keepdc word_smt
 coh_l1d_stream_snapshot_hold_prove stream multi padded pdr streamsnaphold keepdc
-coh_l1d_stream_prove stream multi padded word_smt unbounded streamread epphase bufdefines streamprove_ctrl
-coh_l1d_stream_store_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_store
-coh_l1d_stream_data_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines streamprove_data
+coh_l1d_stream_prove stream multi padded word_smt unbounded streamread streammem epphase bufdefines streamprove_ctrl
+coh_l1d_stream_store_prove stream multi padded pdr unbounded streamread streammem streamrtl epphase bufdefines streamprove_store
+coh_l1d_stream_data_prove stream multi padded pdr unbounded streamread streammem streamrtl epphase bufdefines streamprove_data
 coh_l1d_stream_cover stream multi streamcovers covermode padded
 coh_l1d_wide_cover stream multi zero widecover keepdc covermode padded word_smt
 coh_l1d_snapshot_cover single narrow snapcover covermode word_smt
@@ -80,10 +80,10 @@ coh_l1d_multi_data2_bmc multi narrow data arraydata word2 multidata
 coh_l1d_multi_data3_bmc multi narrow cadical arraydata word3 multidata
 coh_l1d_ways_data_bmc ways narrow data arraydata word0 multidata
 coh_l1d_answer_bmc multi narrow answer padded
-coh_l1d_stream_owned_cover stream multi padded streamread streamrtl epphase ownedcovers bufdefines covermode
-coh_l1d_stream_prefetch_cover stream multi padded streamread epphase ownedprefetch bufdefines covermode word_smt
+coh_l1d_stream_owned_cover stream multi padded streamread streammem streamrtl epphase ownedcovers bufdefines covermode
+coh_l1d_stream_prefetch_cover stream multi padded streamread streammem epphase ownedprefetch bufdefines covermode word_smt
 coh_l1d_hint_cover multi narrow hintcovers covermode padded word_smt
-coh_l1d_stream_store_limit_prove stream multi padded streamread epphase streamstorelimit bufdefines
+coh_l1d_stream_store_limit_prove stream multi padded streamread streammem epphase streamstorelimit bufdefines
 coh_l1d_stream_borrow_cover stream multi control borrowcovers covermode padded word_smt
 coh_l1d_conf1_cover single narrow conf1 conf1covers covermode
 coh_l1d_stream_answer_bmc stream multi answer padded streamanswer
@@ -198,6 +198,8 @@ sector: depth 8
 owned: mode prove
 acqproof: mode prove
 acqproof: depth 8
+multiatomic_phase: mode prove
+multiatomic_phase: depth 4
 owned: depth 8
 pathslots: mode prove
 pathslots: depth 4
@@ -209,6 +211,8 @@ streampath: mode prove
 streampath: depth 4
 streamrdstatus: mode prove
 streamrdstatus: depth 3
+streamfree_data: mode prove
+streamfree_data: depth 4
 streamstorelimit: mode prove
 streamstorelimit: depth 3
 localschedule: depth 80
@@ -311,17 +315,16 @@ bulk: depth 32
 pdr: mode prove
 streamprove_ctrl: mode prove
 streamprove_ctrl: depth 3
-# Before the main merge, control/store/data measured 2631/4666/3923 s.
-# On the merged eight-record branch, endpoints measured 470.93 s (485 s
-# process) with a 1.02 GiB peak; the 1200 s allowance gives a 2.47x margin.
-# A four-record run of the unsplit free stream BMC took 7,626 seconds; the
-# control partition keeps the 18,000-second allowance set from it.
+# The endpoint allowance covers 2.2 times the two-worker hosted peak
+# of 1,081.92 seconds, rounded up to a whole minute.
+coh_l1d_stream_free_ep_bmc: timeout 2400
+# The control partition retains the allowance based on 7,626 seconds
+# for the original four-record free stream BMC.
 coh_l1d_stream_free_bmc: timeout 18000
-coh_l1d_stream_free_ep_bmc: timeout 1440
 coh_l1d_stream_free_store_bmc: timeout 7200
 coh_l1d_stream_free_store_acq_bmc: timeout 15060
 coh_l1d_stream_free_grant_bmc: timeout 3660
-coh_l1d_stream_free_data_bmc: timeout 15960
+streamfree_data: timeout 1800
 # Before the main merge, control/data measured 378/1028 s. On a4323572d,
 # stores measured 169.11 s (183 s process); 420 s gives at least 2.2 times both.
 coh_l1d_stream_store_prove: timeout 720
@@ -357,14 +360,13 @@ sblemmaprove: mode prove
 sblemmaprove: depth 2
 sblemmaprove: timeout 600
 control_multi: timeout 18000
-# The seven assertion groups have no cross-partition assumptions. The grant
-# group is subdivided below without restricting histories. Other measured
-# times: hold 1,935 s, atomic 4,367 s, store 4,403 s, acquire 3,314 s,
-# path 6,106 s, complement 3,000 s; allowances include execution margin.
+# The bounded groups do not depend on one another. The separate atomic
+# phase induction uses one 40-frame store premise. The grant subdivision
+# below covers every endpoint and store-pending case.
 coh_l1d_multi_bmc: timeout 14810
 coh_l1d_multi_hold_bmc: timeout 4680
 coh_l1d_multi_atomic_bmc: timeout 13500
-coh_l1d_multi_atomic_phase_bmc: timeout 14940
+multiatomic_phase: timeout 240
 coh_l1d_multi_store_bmc: timeout 12000
 coh_l1d_multi_store_acq_bmc: timeout 20400
 coh_l1d_multi_grant_bmc: timeout 16620
@@ -540,11 +542,13 @@ turncovers: smtbmc boolector
 owner: abc pdr
 owned: smtbmc boolector
 acqproof: smtbmc boolector
+multiatomic_phase: smtbmc boolector
 pathslots: smtbmc boolector
 streamowned: smtbmc boolector
 streamsnap: smtbmc boolector
 streampath: smtbmc boolector
 streamrdstatus: smtbmc boolector
+streamfree_data: smtbmc boolector
 streamstorelimit: smtbmc boolector
 snapcover: smtbmc boolector
 sector: smtbmc boolector
@@ -585,6 +589,7 @@ grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence
 streamprove_ctrl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D L1D_BOUNDARY_WITNESS coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 streampathrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+streamfree_data: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PATH_SLOTS_PROOF -D GRANT_OWNER_PROOF -D SHADOW_LOOKUP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 streamstorelimit: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D STREAM_STORE_LIMIT_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 ownedprefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
@@ -631,6 +636,7 @@ local: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherenc
 coh_l1d_local_owned_prove: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 overlapowned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 acqproof: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS -D L1D_ACQUIRE_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+multiatomic_phase: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS -D L1D_ACQUIRE_PROOF -D L1D_PHASE_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 pathslots: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 localscheduled: read -formal -sv -D LOCAL_ATOMIC_PROOF -D LOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 ycapwtag: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
@@ -640,12 +646,14 @@ answercover: read -formal -sv -D READ_ANSWER_PROOF -D READ_ANSWER_COVER coherenc
 # FORMAL assumptions.
 ~bufdefines: read -sv coherence_store_buffer.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv
+streamfree_data: read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv
 contract: read -sv -D BUFFER_CONTRACT coherence_store_buffer.sv
 sbread: read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv
 sblemmaprove: read -sv -D STORE_BUFFER_LEMMAS -D STORE_BUFFER_LEMMA_PROVE coherence_store_buffer.sv
 bufstate: read -sv -D STORE_BUFFER_LEMMAS -D STORE_BUFFER_STATE_LEMMAS coherence_store_buffer.sv
-~streamread: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+~streammem: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+streamfree_data: read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
 withdraw: chparam -set WITHDRAW_ABSORBED_W 1 coherence_l1d
 multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
@@ -684,8 +692,8 @@ grantmodified: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:F
 grantmodified: chformal -assert2assume c:p_bounded_rd_store_match
 control: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_bounded_rd_store_match
-# Partition the three-endpoint checks into disjoint groups with no assumptions
-# between them: 12 hold/local-atomic/endpoint-distinctness + 59 early unnamed
+# Partition the three-endpoint checks into disjoint groups. The four phase
+# goals use the separate store-acquisition group below. Counts: 12 hold/local-atomic/endpoint-distinctness + 59 early unnamed
 # (71), 9 atomic, 19 store, 14 grant, 5 acquire/request plus 3 proved by induction,
 # 37 path/read/shadow +
 # 16 unnamed path checks (53), and the remaining 38 unnamed assertions in
@@ -698,8 +706,19 @@ multiatomic_owner: select -assert-count 5 t:$check r:FLAVOR=assert %i c:p_atomic
 multiatomic_owner: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_atomic_context_identity c:p_atomic_no_load_endpoint c:p_atomic_read_identity c:p_atomic_read_onehot c:p_atomic_single_owner %u %u %u %u %i %d
 multiatomic_owner: select -assert-count 5 t:$check r:FLAVOR=assert %i
 multiatomic_phase: select -assert-count 4 t:$check r:FLAVOR=assert %i c:p_atomic_store_exclusive c:p_bounded_atomic_write_phase c:p_bounded_pending_atomic c:p_bounded_sc_write_done %u %u %u %i
-multiatomic_phase: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_atomic_store_exclusive c:p_bounded_atomic_write_phase c:p_bounded_pending_atomic c:p_bounded_sc_write_done %u %u %u %i %d
-multiatomic_phase: select -assert-count 4 t:$check r:FLAVOR=assert %i
+# Same reset and input contract as acquire_prove. Its 37 invariants
+# are unconditional. The pop premise comes from multi_store_acq_bmc,
+# so the composed result covers 40 frames, as before.
+multiatomic_phase: select -assert-count 3 c:*gen_request* t:$check r:FLAVOR=assume %i %i
+multiatomic_phase: chformal -assume -remove c:*gen_request* t:$check r:FLAVOR=assume %i %i
+multiatomic_phase: select -assert-count 34 t:$check r:FLAVOR=assume %i
+multiatomic_phase: select -assert-count 1 c:p_formal_reset t:$check r:FLAVOR=assume %i %i
+multiatomic_phase: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_tail_token c:p_acquire_read_payload c:p_acquire_read_role c:p_request_payload c:p_acquire_kinds_legal c:p_acquire_lookahead
+multiatomic_phase: select -assert-count 71 t:$check r:FLAVOR=assume %i
+multiatomic_phase: chformal -assert2assume c:p_bounded_store_pop_pending
+multiatomic_phase: select -assert-count 72 t:$check r:FLAVOR=assume %i
+multiatomic_phase: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_atomic_store_exclusive c:p_bounded_atomic_write_phase c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_phase_* c:p_stream_ctrl_* %u %u %u %u %u %d
+multiatomic_phase: select -assert-count 27 t:$check r:FLAVOR=assert %i
 multistore_head: select -assert-count 10 t:$check r:FLAVOR=assert %i c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_block_zero_exact %u %u %u %u %u %u %u %u %u %i
 multistore_head: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_block_zero_exact %u %u %u %u %u %u %u %u %u %i %d
 multistore_head: select -assert-count 10 t:$check r:FLAVOR=assert %i
@@ -793,8 +812,8 @@ payloadhold: select -assert-count 247 t:$check r:FLAVOR=assert %i
 outlier: select -assert-count 247 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 streambounded: select -assert-count 242 t:$check r:FLAVOR=assert %i
-# Partition the 242 non-outlier free-stream assertions into six disjoint
-# depth-32 tasks without cross-partition assumptions. Each task assumes the
+# Of 242 non-outlier free-stream checks, five depth-32 tasks cover
+# 226. The other 16 are proved below. Each bounded task assumes the
 # independently proved p_prefetch_conflict_split and p_bounded_rd_store_match
 # lemmas via control. The partitions cover pairwise endpoint distinctness (1),
 # store head/exclusion (10), store acquisition/bounded (10), grant/probe/
@@ -812,9 +831,6 @@ streamfree_store_acq: select -assert-count 10 t:$check r:FLAVOR=assert %i
 streamfree_grant: select -assert-count 13 c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_probe_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner
 streamfree_grant: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_probe_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner %u %u %u %u %u %u %u %u %u %u %u %u %d
 streamfree_grant: select -assert-count 13 t:$check r:FLAVOR=assert %i
-streamfree_data: select -assert-count 16 c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available
-streamfree_data: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
-streamfree_data: select -assert-count 16 t:$check r:FLAVOR=assert %i
 streamfree_ctrl: chformal -assert -remove c:p_bounded_ep_distinct c:p_bounded_store_ep c:p_bounded_store_acquire_ep c:p_bounded_store_acquire_older c:p_bounded_store_block_addr c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_borrowed_store_limit c:p_bounded_store_launch c:p_bounded_store_pop_pending c:p_atomic_store_exclusive c:p_prefetch_not_record c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_probe_data c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available
 streamfree_ctrl: select -assert-count 192 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
@@ -864,22 +880,35 @@ streampath: chformal -cover -remove
 # proved by coh_l1d_conflict_stream_prove, coh_l1d_stream_owned_prove,
 # coh_l1d_stream_snapshot_prove (excluding p_snapshot_put_owner, which stays an
 # assertion here) and coh_l1d_stream_path_slots_prove.
-streamrdstatus: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
-streamrdstatus: chformal -assert2assume c:p_prefetch_conflict_split
-streamrdstatus: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
-streamrdstatus: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
-streamrdstatus: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
-streamrdstatus: select -assert-count 16 c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
-streamrdstatus: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
-streamrdstatus: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
-streamrdstatus: chformal -assert2assume c:p_read_array_*
-streamrdstatus: select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i
-streamrdstatus: chformal -assert2assume c:p_read_path_*
-streamrdstatus: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
-streamrdstatus: select -assert-count 51 c:p_snap_* t:$check %i r:FLAVOR=assert %i
-streamrdstatus: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snap_*
-streamrdstatus: select -assert-count 22 t:$check r:FLAVOR=assert %i c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_ps_* %u %u %i
-streamrdstatus: chformal -assert2assume c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_ps_*
+# Count the original 16 before converting any lemmas. Ownership, slots,
+# read status and data already prove eleven on this same stream model.
+streamfree_data: select -assert-count 16 t:$check r:FLAVOR=assert %i c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %i
+streamfree_data: select -assert-count 47 t:$check r:FLAVOR=assume %i
+rdlemmas: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
+rdlemmas: chformal -assert2assume c:p_prefetch_conflict_split
+rdlemmas: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
+rdlemmas: select -assert-count 29 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
+rdlemmas: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
+rdlemmas: select -assert-count 16 c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
+rdlemmas: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+rdlemmas: select -assert-count 4 c:p_read_array_* t:$check %i r:FLAVOR=assert %i
+rdlemmas: chformal -assert2assume c:p_read_array_*
+rdlemmas: select -assert-count 2 c:p_read_path_* t:$check %i r:FLAVOR=assert %i
+rdlemmas: chformal -assert2assume c:p_read_path_*
+rdlemmas: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
+rdlemmas: select -assert-count 51 c:p_snap_* t:$check %i r:FLAVOR=assert %i
+rdlemmas: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snap_*
+rdlemmas: select -assert-count 22 t:$check r:FLAVOR=assert %i c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_ps_* %u %u %i
+rdlemmas: chformal -assert2assume c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_ps_*
+# The grant proof supplies the initialized tag copies. No other
+# environmental restriction, memory cut or bounded result is needed.
+streamfree_data: select -assert-count 2 t:$check r:FLAVOR=assert %i c:p_go_copies c:p_go_array_init %u %i
+streamfree_data: chformal -assert2assume c:p_go_copies c:p_go_array_init
+streamfree_data: select -assert-count 175 t:$check r:FLAVOR=assume %i
+streamfree_data: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_read_owned_exact c:p_bounded_shadow_agreement c:p_block_zero_exact c:p_bounded_grant_pick_live c:p_bounded_array_available c:p_shadow_match c:p_shadow_retired c:p_shadow_init c:p_shadow_request c:p_shadow_slot c:p_shadow_third c:p_shadow_zero c:p_shadow_release %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamfree_data: select -assert-count 5 t:$check r:FLAVOR=assert %i c:p_read_owned_exact c:p_bounded_shadow_agreement c:p_block_zero_exact c:p_bounded_grant_pick_live c:p_bounded_array_available %u %u %u %u %i
+streamfree_data: select -assert-count 13 t:$check r:FLAVOR=assert %i
+streamfree_data: chformal -cover -remove
 streamrdstatus: select -assert-count 11 c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_read_status_exact c:p_read_turn_pointer c:p_snapshot_put_owner %u %u %u %u %u %u %u %u %u %u t:$check %i r:FLAVOR=assert %i
 streamrdstatus: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_read_status_exact c:p_read_turn_pointer c:p_snapshot_put_owner %u %u %u %u %u %u %u %u %u %u %d
 streamrdstatus: select -assert-count 11 t:$check r:FLAVOR=assert %i
@@ -1397,6 +1426,7 @@ single_paths: select -assert-count 77 t:$check r:FLAVOR=assert %i
 
 [files]
 coherence_l1d_boundary.svh
+coherence_l1d_grant_properties.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv

@@ -29,7 +29,7 @@
 
 [tasks]
 tagctl_prove proof tiny joint
-tagctl_fair_prove proof tiny fair joint
+tagctl_fair_prove steady tiny fair joint
 tagctl_bound_prove proof tiny fair bound
 tagctl_bmc safety tiny d28
 tagctl_fair_bmc safety tiny fair d28
@@ -45,6 +45,9 @@ tagctl_mutant_miss_cover mutant tiny miss
 tagctl_mutant_fresh_cover mutant tiny fresh
 
 [options]
+steady: mode prove
+steady: depth 16
+steady: aigsmt boolector
 proof: mode prove
 proof: depth 16
 proof: aigsmt boolector
@@ -61,6 +64,9 @@ timeout 2400
 
 [engines]
 proof: abc pdr
+# This SBY version runs pdr -v -l. Pass the toggle a second time to
+# disable wall-clock output switching on the joint fairness invariant.
+steady: abc pdr -l
 safety: abc bmc3
 reach: smtbmc boolector
 mutant: smtbmc boolector
