@@ -471,7 +471,9 @@ module frost_tag_controller #(
     fin_rtag = '0;
     fatal_set = 1'b0;
     fatal_t = cur_t;
-    evict_load = 1'b0;
+    // A write victim implies an unresolved miss with a nonempty line.
+    // Only halt or a busy buffer can block that eviction.
+    evict_load = state_q == StDecide && !halt && !evict_busy_q && d_victim_write;
     base_load = 1'b0;
     perf = '0;
     case (state_q)
@@ -492,6 +494,12 @@ module frost_tag_controller #(
       StRead: state_d = StLook;
       StLook: state_d = StDecide;
       StDecide: begin
+        // An update is always a hit. An eviction always misses and clears
+        // the entry. The comparison with the old tags gates the write,
+        // independently of the replacement data.
+        cache_we = (!halt && d_update) || evict_load;
+        if (ent_valid_q && ent_ctag_q == cur_ctag)
+          cache_wentry = entry(1'b1, 1'b1, cur_ctag, d_line);
         if (halt) begin
           fin = 1'b1;
           fin_err = 1'b1;
@@ -502,10 +510,6 @@ module frost_tag_controller #(
           state_d = StIdle;
           perf[0] = !(ent_valid_q && ent_ctag_q == cur_ctag);
           perf[1] = ent_valid_q && ent_ctag_q == cur_ctag;
-          if (d_update) begin
-            cache_we = 1'b1;
-            cache_wentry = entry(1'b1, 1'b1, cur_ctag, d_line);
-          end
         end else if (d_victim_fold) begin
           state_d = StFoldRead;
         end else if (d_victim_write && evict_busy_q) begin
@@ -513,11 +517,6 @@ module frost_tag_controller #(
         end else if (d_fetch && evict_busy_q && evict_t_q == cur_t) begin
           // The tag line's own write to memory is outstanding.
         end else begin
-          if (d_victim_write) begin
-            // The occupant leaves the cache for the eviction buffer.
-            evict_load = 1'b1;
-            cache_we   = 1'b1;
-          end
           if (d_fetch) begin
             state_d = StFetch;
           end else begin
@@ -603,12 +602,17 @@ module frost_tag_controller #(
       {ent_valid_q, ent_dirty_q, ent_ctag_q, ent_line_q} <= cache_rdata[EntryBits-1:0];
       rootw_q <= root_rdata;
     end
+    // Only StInstall consumes the base. Its preceding edge is either a
+    // fetch response or a decision to install a zero line.
+    base_q <= (state_q == StFetch) ? i_mem_resp_data[TagBits-1:0] : '0;
     if (base_load) begin
-      base_q <= (state_q == StFetch) ? i_mem_resp_data[TagBits-1:0] : '0;
-      base_err_q <= (state_q == StFetch) && i_mem_resp_error;
+      base_err_q  <= (state_q == StFetch) && i_mem_resp_error;
       base_zero_q <= state_q != StFetch;
     end
-    if (evict_load) begin
+    // A free buffer samples the victim in parallel with the decision.
+    // Only evict_load sets busy, and the line holds from that edge until
+    // its response. No write data is consumed on a tag fetch.
+    if (state_q == StDecide && !evict_busy_q) begin
       evict_t_q <= victim_t;
       evict_line_q <= ent_line_q;
     end
