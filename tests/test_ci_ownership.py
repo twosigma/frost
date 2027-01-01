@@ -497,6 +497,7 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
     )
     assert "tests/ci_parallel.py commands" in run["run"]
     assert '"python3 tests/test_testrig.py --tests 100 ' in run["run"]
+    assert '"python3 tests/test_testrig.py --capabilities 20 ' in run["run"]
     base = TEST_REGISTRY["rvfi_dii"]
     bits = DEFAULT_DDR_CAPACITY_LOG2_BYTES
     assert simulator_config(bits, None) == replace(

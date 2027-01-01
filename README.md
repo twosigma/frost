@@ -154,9 +154,9 @@ CI proves that bounds decoding, bounds setting and permission reads match a
 SystemVerilog reference. It is generated from upstream Sail RISC-V merged with
 the CHERI Alliance's model
 ([formal guide](formal/README.md#execution-units-and-cdb)).
-[TestRIG](verif/testrig/README.md#rv64y-register-comparison) checks
-access to capability registers in integer pointer mode, including the
-privilege gates on `ddc` reads.
+[TestRIG](verif/testrig/README.md#rv64y-register-comparison) compares
+capability register operations in integer pointer mode. It reads back tags,
+bounds, permissions and sealing state after the operations.
 
 The [FPGA builds](fpga/README.md#rvy-design) include RVY. A simulation still
 needs two Verilog defines for it. This command compiles Hello World with

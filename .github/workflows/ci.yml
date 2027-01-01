@@ -1614,7 +1614,8 @@ jobs:
   # scalar cryptography sequences, deterministic counter controls, directed page
   # transitions with their negative controls, and WFI traces.
   # Every shard then draws its own random sequences, 100 per template, from the
-  # engine's templates, and its own random A-extension (verif/testrig/atomics.py),
+  # engine's templates, and its own random capability register
+  # (verif/testrig/capabilities.py), A-extension (verif/testrig/atomics.py),
   # Sv39 MMU (verif/testrig/mmu.py), CMO/Sstvala (verif/testrig/cmo.py), scalar
   # FP (verif/testrig/fp_ext.py), and Zcb/Zcmop/Zimop/Zihintntl
   # (verif/testrig/compressed_mops.py) sequences, whose seeds the log prints. A
@@ -1685,6 +1686,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py commands --workers 3 -- \
             "python3 tests/test_testrig.py --tests 100 --continue-on-fail --log-dir tests/testrig_logs/tests --save-dir tests/testrig_failures/tests" \
+            "python3 tests/test_testrig.py --capabilities 20 --continue-on-fail --log-dir tests/testrig_logs/capabilities --save-dir tests/testrig_failures/capabilities" \
             "python3 tests/test_testrig.py --atomics 200 --continue-on-fail --log-dir tests/testrig_logs/atomics --save-dir tests/testrig_failures/atomics" \
             "python3 tests/test_testrig.py --mmu 40 --continue-on-fail --log-dir tests/testrig_logs/mmu --save-dir tests/testrig_failures/mmu" \
             "python3 tests/test_testrig.py --cmo 80 --continue-on-fail --log-dir tests/testrig_logs/cmo --save-dir tests/testrig_failures/cmo" \
@@ -1712,7 +1714,7 @@ jobs:
 
       - name: Verify scalar TestRIG logs
         run: |
-          suites=(tests atomics mmu cmo fp-ext zcb)
+          suites=(tests atomics capabilities mmu cmo fp-ext zcb)
           if [ "${{ matrix.shard }}" = 1 ]; then
             suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
             suites+=(page-transitions page-transition-controls)
@@ -1868,7 +1870,7 @@ jobs:
           check_vector_result 1 vector_source_widths_integer \
             'order=17 insn=0x43002557 rd=x10' '0x8 != 0x9'
           check_vector_result state vector_state_results \
-            'order=52 insn=0x42182557 rd=x10' '0x3 != 0x2'
+            'order=62 insn=0x42182557 rd=x10' '0x3 != 0x2'
           check_vector_result fractional-lmul vector_fractional_lmul \
             'order=14 insn=0x42902557 rd=x10' '0x9 != 0x8'
           check_vector_result base-fp vector_fp_results_flags \

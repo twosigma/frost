@@ -23,7 +23,17 @@ from typing import Any
 import pytest
 
 testrig = importlib.import_module("test_testrig")
-GENERATORS = ("atomics", "crypto", "zcb", "fp-ext", "mmu", "cmo", "vector", "svinval")
+GENERATORS = (
+    "atomics",
+    "capabilities",
+    "crypto",
+    "zcb",
+    "fp-ext",
+    "mmu",
+    "cmo",
+    "vector",
+    "svinval",
+)
 
 
 @pytest.mark.parametrize("vlen", (None, 128, 256, 512))
