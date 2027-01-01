@@ -3621,10 +3621,11 @@ module reorder_buffer #(
   //     allocation; g_drain_window_check rejects this arrival.
   //   - After that, the ROB cannot distinguish a stale result from a reused
   //     tag. Producer flush and single-delivery rules must prevent it.
+  // Suppress the late branch warning on the flush edge and the next edge.
   logic dbg_flush_prev_cycle;
   always @(posedge i_clk) begin
     if (!i_rst_n) dbg_flush_prev_cycle <= 1'b0;
-    else dbg_flush_prev_cycle <= i_flush_all || i_flush_en || dbg_flush_prev_cycle;
+    else dbg_flush_prev_cycle <= i_flush_all || i_flush_en;
   end
 
   logic [1:0] dbg_prev_alloc_valid_q;

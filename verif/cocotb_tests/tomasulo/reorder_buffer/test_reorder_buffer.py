@@ -1857,7 +1857,11 @@ async def test_partial_flush(dut: Any) -> None:
     await dut_if.partial_flush(1)
     model.flush_partial(1)
 
+    # The branch warning allows a late update on the edge after a flush.
+    assert int(dut.dbg_flush_prev_cycle.value) == 1
     await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    assert int(dut.dbg_flush_prev_cycle.value) == 0, "branch warning still masked"
 
     assert dut_if.count == 2, f"Should have 2 entries after flush, got {dut_if.count}"
 
@@ -1964,7 +1968,11 @@ async def test_full_flush(dut: Any) -> None:
     await dut_if.full_flush()
     model.flush_all()
 
+    # The branch warning allows a late update on the edge after a flush.
+    assert int(dut.dbg_flush_prev_cycle.value) == 1
     await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    assert int(dut.dbg_flush_prev_cycle.value) == 0, "branch warning still masked"
 
     assert dut_if.empty, "Should be empty after full flush"
     assert dut_if.count == 0, "Count should be 0"
