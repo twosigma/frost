@@ -24,6 +24,8 @@ CAPTURE_UART = "cpu.uart"
 CAPTURE_SUMMARY = "summary.json"
 IMAGE_FILES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
 RESET_CYCLES = 20
+# Cycles that --startup-smoke runs after reset.
+STARTUP_SMOKE_CYCLES = 600
 # Run 1 counts from the reset-release edge. Native includes the preceding edges.
 RESET_PREFIX = RESET_CYCLES - 1
 # Keep the measured PASS edge separate from the check for immediate late writes.

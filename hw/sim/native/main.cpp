@@ -83,7 +83,9 @@ constexpr uint64_t kCompiledThreads = FROST_COMPILED_THREADS;
 constexpr uint64_t kMaxThreads = 256;
 constexpr uint64_t kMaxRuns = 100;
 constexpr uint64_t kResetCycles = 20;
-constexpr uint64_t kStartupSmokeCycles = 300;
+// An RVY build first clears the tags of its 256 KiB on-chip memory: 256 rows,
+// one per cycle. The core fetches only after that.
+constexpr uint64_t kStartupSmokeCycles = 600;
 // Watch for an immediate failure without moving the measured PASS endpoint.
 constexpr uint64_t kVerdictCheckCycles = 32;
 // CoreMark's formatted writes take longer. Require its full CRLF as well.

@@ -42,6 +42,7 @@ from ci_sim_models import (
 from native_result import (
     COREMARK_CHECK_CYCLES,
     RESET_CYCLES,
+    STARTUP_SMOKE_CYCLES,
     check_completion,
     read_summary,
 )
@@ -1049,7 +1050,7 @@ def run_native_startup_smoke(
             and summary.get("failed") is False
             and summary.get("assertions_compiled") is True
             and summary.get("assertions_armed") is (not withheld)
-            and summary.get("cycles") == RESET_CYCLES + 300
+            and summary.get("cycles") == RESET_CYCLES + STARTUP_SMOKE_CYCLES
             and summary.get("reset_synchronized") == 0
             and type(summary.get("total_retired")) is int
             and summary["total_retired"] >= 2

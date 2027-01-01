@@ -593,7 +593,7 @@ if "--startup-smoke" in args:
     summary = {{
         "stop_reason": "startup_smoke_failed" if fail_seed else "startup_smoke",
         "reset_cycles": 20,
-        "cycles": 320,
+        "cycles": 620,
         "wall_seconds": 0.01,
         "cycles_per_second": 32000.0,
         "threads": int(flag_val("--threads")),
@@ -1937,7 +1937,7 @@ def test_native_smoke_requires_both_assertions_and_the_reverse_control(
             failed=failed,
             assertions_armed=armed,
             assertions_compiled=True,
-            cycles=320,
+            cycles=620,
             reset_synchronized=0,
             total_retired=2,
             retired_pcs=[0, 0],
