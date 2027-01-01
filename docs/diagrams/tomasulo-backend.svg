@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1660" viewBox="0 0 1200 1660" role="img" aria-labelledby="title desc">
-  <title id="title">FROST Tomasulo back-end: allocation, execution, completion and commit</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1732" viewBox="0 0 1200 1732" role="img" aria-labelledby="title desc">
+  <title id="title">FROST Tomasulo back end with RVY</title>
   <desc id="desc">
     RV64GCBV Tomasulo out-of-order back-end. IF, PD and ID feed a queue of four
     decoded instruction pairs into two-wide dispatch and INT/FP register renaming with
@@ -36,17 +36,24 @@
     and commit marks the entry retired. Serializing instructions and precise
     uncached stores hold the ROB head. A hardware misaligned-access engine
     assists misaligned cached DDR ops at commit. Conditional branches, JALs and
-    JALRs can recover early. A staged JAL can launch behind the ROB head while
+    JALRs can recover early. If the program counter capability (PCC) may change
+    beyond its address, JALR redirects at commit even when the predicted address
+    is correct. A staged JAL can launch behind the ROB head while
     older checkpoints are unresolved, when the recovery payload is free.
-    Mispredictions still pending at retirement recover at commit. With RVY
-    (CHERI) the integer registers hold capabilities, the ALUs do capability
+    Mispredictions still pending at retirement recover at commit. The integer
+    registers hold RVY (CHERI) capabilities. An integer value is 154 bits wide
+    in the stations, on the result lanes, in the ROB and in the registers: a
+    64-bit address, 64 bits of metadata, one tag bit, 24 decoded bounds bits and
+    one integrity flag. In capability mode, dispatch builds the AUIPC result and
+    JALR link from the PCC. The ROB refuses system-register accesses that the
+    PCC does not permit. The ALUs do capability
     address arithmetic, a capability unit behind the MUL station runs the other
     capability instructions and completes on the divider's slot 2, and loads and
     stores are checked against their authorising capability as they issue from
     MEM, before translation. Matching A
     and S badges mark allocation and store-release paths. Arrows do not imply
     pipeline latency.
-    An RVY badge marks each block that does capability work.
+    RVY badges highlight selected blocks that handle capabilities.
   </desc>
   <!--
     Self-contained editable SVG. Source map, relative to repository root:
@@ -68,6 +75,9 @@
       hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/{rvy_cap_unit,int_alu_shim}.sv
         and tomasulo_wrapper/tomasulo_wrapper.sv: RVY capability unit, pointer
         arithmetic and load/store checks.
+      hw/rtl/cpu_and_mem/cpu/cpu_ooo/{rvy/rvy_pcc,branch_recovery/
+        branch_resolution}.sv, riscv_pkg.sv (yval_t, YValW): PCC, JALRs that
+        wait for commit, width of an integer value.
       hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv:
         8-slot two-lane fixed-priority arbiter.
       hw/rtl/cpu_and_mem/cpu/mmu/{dmmu,l2tlb,ptw}.sv:
@@ -110,7 +120,7 @@
       <path d="M 1 1 L 9 5 L 1 9 Z" fill="#7ed8bc"/>
     </marker>
     <style>
-      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #edf3fc; }
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #edf3fc; }
       .heading { font-size: 22px; font-weight: 650; }
       .label { font-size: 19px; font-weight: 600; }
       .sublabel { font-size: 16.5px; font-weight: 600; }
@@ -140,11 +150,11 @@
       .accent-violet { fill: #c6b6fa; }
       .accent-mint { fill: #9cdbc6; }
       .rvy-pill { fill: #ff7eb6; stroke: #101d30; stroke-width: 1.5; }
-      .rvy-text { font-size: 13px; font-weight: 800; letter-spacing: 0.4px; fill: #101d30; text-anchor: middle; }
+      .rvy-text { font-size: 16px; font-weight: 800; letter-spacing: 0.4px; fill: #101d30; text-anchor: middle; }
     </style>
   </defs>
 
-  <rect width="1200" height="1660" rx="24" fill="url(#background)"/>
+  <rect width="1200" height="1732" rx="24" fill="url(#background)"/>
   <rect x="44" y="37" width="5" height="57" rx="2.5" fill="url(#header-accent)"/>
   <text x="66" y="68" font-size="38" font-weight="750" letter-spacing="1">FROST</text>
   <text x="226" y="67" font-size="29" fill="#cbd8eb">Tomasulo back-end</text>
@@ -161,254 +171,263 @@
   </g>
 
   <!-- Section 01: Rename and allocate -->
-  <text x="56" y="140" class="section">01 / RENAME AND ALLOCATE</text>
-  <rect x="56" y="156" width="292" height="104" rx="13" class="front"/>
+  <text x="56" y="136" class="section">01 / RENAME AND ALLOCATE</text>
+  <rect x="56" y="156" width="292" height="128" rx="13" class="front"/>
   <text x="202" y="184" class="label center">IF · PD · ID → queue</text>
   <text x="202" y="204" class="xs center">Queue holds 4 instruction pairs</text>
-  <text x="202" y="225" class="xs center">CSR + vector decode</text>
-  <text x="202" y="246" class="xs center">Fetch check</text>
-  <path d="M 348 208 H 386" class="flow" marker-end="url(#flow-arrow)"/>
+  <text x="202" y="227" class="xs center">CSR, vector and capability decode</text>
+  <text x="202" y="250" class="xs center">Checks each fetch against the</text>
+  <text x="202" y="269" class="xs center">program counter capability (PCC)</text>
+  <path d="M 348 220 H 386" class="flow" marker-end="url(#flow-arrow)"/>
 
-  <rect x="386" y="156" width="758" height="104" rx="13" class="front"/>
+  <rect x="386" y="156" width="758" height="128" rx="13" class="front"/>
   <text x="410" y="190" class="heading">Dispatch + INT / FP register alias tables</text>
   <text x="410" y="219" class="body">2-wide rename · 12 branch checkpoints · vtype tracker</text>
   <text x="410" y="244" class="small">Allocates ROB, reservation station (RS), load/store queue and vector entries</text>
+  <text x="410" y="269" class="small">AUIPC results and JALR links from the PCC</text>
   <circle cx="1116" cy="184" r="14" class="allocation"/>
   <text x="1116" y="190" class="badge-text">A</text>
 
   <!-- Dispatch fan-out into INT, FP and MEM panels. -->
-  <path d="M 765 260 V 292 H 214 M 765 292 H 944" class="flow"/>
+  <path d="M 765 284 V 316 H 214 M 765 316 H 944" class="flow"/>
   <g class="flow" marker-end="url(#flow-arrow)">
-    <path d="M 214 292 V 324"/>
-    <path d="M 556 292 V 324"/>
-    <path d="M 944 292 V 324"/>
+    <path d="M 214 316 V 348"/>
+    <path d="M 556 316 V 348"/>
+    <path d="M 944 316 V 348"/>
   </g>
 
   <!-- Section 02: Issue and execution -->
-  <rect x="56" y="324" width="316" height="340" rx="16" class="panel"/>
-  <rect x="388" y="324" width="340" height="340" rx="16" class="panel"/>
-  <rect x="744" y="324" width="400" height="702" rx="16" class="panel"/>
-  <text x="76" y="354" class="section">02 / INTEGER</text>
-  <text x="408" y="354" class="section">FLOATING POINT</text>
-  <text x="764" y="354" class="section">MEMORY</text>
+  <rect x="56" y="348" width="316" height="340" rx="16" class="panel"/>
+  <rect x="388" y="348" width="340" height="340" rx="16" class="panel"/>
+  <rect x="744" y="348" width="400" height="702" rx="16" class="panel"/>
+  <text x="76" y="378" class="section">02 / INTEGER</text>
+  <text x="408" y="378" class="section">FLOATING POINT</text>
+  <text x="764" y="378" class="section">MEMORY</text>
 
   <!-- Reservation stations -->
   <g id="stations" class="center">
-    <rect x="74" y="378" width="134" height="76" rx="10" class="station"/>
-    <text x="141" y="405" class="label">INT RS</text>
-    <text x="141" y="427" class="xs">16 entries</text>
-    <text x="141" y="445" class="xs">2 issue ports</text>
+    <rect x="74" y="402" width="134" height="76" rx="10" class="station"/>
+    <text x="141" y="429" class="label">INT RS</text>
+    <text x="141" y="451" class="xs">16 entries</text>
+    <text x="141" y="469" class="xs">2 issue ports</text>
 
-    <rect x="222" y="378" width="134" height="76" rx="10" class="station"/>
-    <text x="289" y="405" class="label">MUL RS</text>
-    <text x="289" y="427" class="xs">4 entries</text>
-    <text x="289" y="445" class="xs">1 issue port</text>
+    <rect x="222" y="402" width="134" height="76" rx="10" class="station"/>
+    <text x="289" y="429" class="label">MUL RS</text>
+    <text x="289" y="451" class="xs">4 entries</text>
+    <text x="289" y="469" class="xs">1 issue port</text>
 
-    <rect x="404" y="378" width="276" height="76" rx="10" class="station"/>
-    <text x="542" y="406" class="label">FP RS</text>
-    <text x="542" y="432" class="small">6 entries · 3 sources · 1 port</text>
+    <rect x="404" y="402" width="276" height="76" rx="10" class="station"/>
+    <text x="542" y="430" class="label">FP RS</text>
+    <text x="542" y="456" class="small">6 entries · 3 sources · 1 port</text>
 
-    <rect x="764" y="378" width="360" height="76" rx="10" class="station"/>
-    <text x="944" y="406" class="label">MEM RS · 8 entries</text>
-    <text x="944" y="432" class="small">Loads · stores · atomics · cache ops</text>
+    <rect x="764" y="402" width="360" height="76" rx="10" class="station"/>
+    <text x="944" y="430" class="label">MEM RS · 8 entries</text>
+    <text x="944" y="456" class="small">Loads · stores · atomics · cache ops</text>
   </g>
   <g class="flow" marker-end="url(#flow-arrow)">
-    <path d="M 141 454 V 490"/>
-    <path d="M 289 454 V 490"/>
-    <path d="M 542 454 V 490"/>
-    <path d="M 944 454 V 490"/>
+    <path d="M 141 478 V 514"/>
+    <path d="M 289 478 V 514"/>
+    <path d="M 542 478 V 514"/>
+    <path d="M 944 478 V 514"/>
   </g>
 
   <!-- Execution units -->
   <g id="exec-units" class="center">
-    <rect x="74" y="490" width="134" height="154" rx="10" class="execution"/>
-    <text x="141" y="522" class="label">ALU ×2</text>
-    <text x="141" y="546" class="xs">Branch / JALR</text>
-    <text x="141" y="566" class="xs">on pipe 0</text>
-    <text x="141" y="590" class="xs">CHERI math</text>
+    <rect x="74" y="514" width="134" height="154" rx="10" class="execution"/>
+    <text x="141" y="546" class="label">ALU ×2</text>
+    <text x="141" y="570" class="xs">Branch / JALR</text>
+    <text x="141" y="590" class="xs">on pipe 0</text>
+    <text x="141" y="614" class="xs">CHERI math</text>
 
-    <rect x="222" y="490" width="134" height="154" rx="10" class="execution"/>
-    <text x="289" y="522" class="label">MUL / DIV</text>
-    <text x="289" y="546" class="xs">MUL / CLMUL</text>
-    <text x="289" y="566" class="xs">Radix-16 div</text>
-    <text x="289" y="586" class="xs">vset*</text>
-    <text x="289" y="607" class="xs">Capability unit</text>
+    <rect x="222" y="514" width="134" height="154" rx="10" class="execution"/>
+    <text x="289" y="546" class="label">MUL / DIV</text>
+    <text x="289" y="570" class="xs">MUL / CLMUL</text>
+    <text x="289" y="590" class="xs">Radix-16 div</text>
+    <text x="289" y="610" class="xs">vset*</text>
+    <text x="289" y="631" class="xs">Capability unit</text>
 
-    <rect x="404" y="490" width="276" height="154" rx="10" class="execution"/>
-    <text x="542" y="518" class="label">Scalar FP</text>
-    <text x="542" y="544" class="xs">FMA (7 stages) · compare / move</text>
-    <text x="542" y="566" class="xs">Result FIFO (16) · early wakeup</text>
-    <text x="542" y="592" class="xs">Div / sqrt · convert / round</text>
+    <rect x="404" y="514" width="276" height="154" rx="10" class="execution"/>
+    <text x="542" y="542" class="label">Scalar FP</text>
+    <text x="542" y="568" class="xs">FMA (7 stages) · compare / move</text>
+    <text x="542" y="590" class="xs">Result FIFO (16) · early wakeup</text>
+    <text x="542" y="616" class="xs">Div / sqrt · convert / round</text>
 
-    <rect x="764" y="490" width="360" height="134" rx="10" class="memory"/>
-    <text x="944" y="515" class="label">Address generation + DMMU</text>
-    <text x="944" y="539" class="xs">Access check before translation</text>
-    <text x="944" y="562" class="body">Sv39 DTLB · 16 entries</text>
-    <text x="944" y="583" class="xs">Fast path: TLB hit or Bare mode</text>
-    <text x="944" y="606" class="xs accent-mint">Misses → L2 TLB (2,048 entries) → walker</text>
+    <rect x="764" y="514" width="360" height="134" rx="10" class="memory"/>
+    <text x="944" y="539" class="label">Address generation + DMMU</text>
+    <text x="944" y="563" class="xs">Access check before translation</text>
+    <text x="944" y="586" class="body">Sv39 DTLB · 16 entries</text>
+    <text x="944" y="607" class="xs">Fast path: TLB hit or Bare mode</text>
+    <text x="944" y="630" class="xs accent-mint">Misses → L2 TLB (2,048 entries) → walker</text>
   </g>
   <!-- FP pipeline 1-cycle-early forward wakeup back to FP RS -->
-  <path d="M 680 560 H 702 V 416 H 680" class="broadcast" stroke-dasharray="4 3" marker-end="url(#result-arrow)"/>
-  <text x="716" y="488" class="xs accent-violet center" transform="rotate(-90 716 488)">wakeup</text>
+  <path d="M 680 584 H 702 V 440 H 680" class="broadcast" stroke-dasharray="4 3" marker-end="url(#result-arrow)"/>
+  <text x="716" y="512" class="xs accent-violet center" transform="rotate(-90 716 512)">wakeup</text>
 
   <!-- Arithmetic & config completion adapters -->
   <g class="broadcast" marker-end="url(#result-arrow)">
-    <path d="M 141 644 V 692"/>
-    <path d="M 289 644 V 692"/>
-    <path d="M 542 644 V 692"/>
+    <path d="M 141 668 V 716"/>
+    <path d="M 289 668 V 716"/>
+    <path d="M 542 668 V 716"/>
   </g>
-  <rect x="56" y="692" width="668" height="96" rx="13" class="result"/>
-  <text x="390" y="724" class="heading center">Arithmetic and config result buffers</text>
-  <text x="390" y="751" class="small center">7 non-memory sources · results wait here for a bus lane</text>
-  <text x="390" y="775" class="xs center">16-entry FP result FIFO · vector results go before FP pipeline results</text>
+  <rect x="56" y="716" width="668" height="96" rx="13" class="result"/>
+  <text x="390" y="748" class="heading center">Arithmetic and config result buffers</text>
+  <text x="390" y="775" class="small center">7 non-memory sources · results wait here for a bus lane</text>
+  <text x="390" y="799" class="xs center">16-entry FP result FIFO · vector results go before FP pipeline results</text>
 
   <!-- Adapters output rail down to CDB -->
-  <path d="M 96 788 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
+  <path d="M 96 812 V 1148" class="broadcast" marker-end="url(#result-arrow)"/>
 
   <!-- Vector unit integration panel (VLEN 256) -->
-  <rect x="132" y="824" width="592" height="202" rx="14" class="subpanel"/>
-  <text x="150" y="848" class="subsec">VECTOR UNIT INTEGRATION · VLEN 256</text>
+  <rect x="132" y="848" width="592" height="202" rx="14" class="subpanel"/>
+  <text x="150" y="872" class="subsec">VECTOR UNIT INTEGRATION · VLEN 256</text>
   <g id="vec-integration" class="center">
-    <rect x="150" y="862" width="276" height="148" rx="10" class="front"/>
-    <text x="288" y="889" class="sublabel">Vector control and queue</text>
-    <text x="288" y="914" class="xs">vtype tracking · legality checks</text>
-    <text x="288" y="936" class="xs">8-entry queue → vector engine</text>
-    <text x="288" y="958" class="xs">Early vector-to-scalar results</text>
-    <text x="288" y="986" class="xs accent-violet">Memory + crypto checks at head</text>
+    <rect x="150" y="886" width="276" height="148" rx="10" class="front"/>
+    <text x="288" y="913" class="sublabel">Vector control and queue</text>
+    <text x="288" y="938" class="xs">vtype tracking · legality checks</text>
+    <text x="288" y="960" class="xs">8-entry queue → vector engine</text>
+    <text x="288" y="982" class="xs">Early vector-to-scalar results</text>
+    <text x="288" y="1010" class="xs accent-violet">Memory + crypto checks at head</text>
 
-    <rect x="442" y="862" width="264" height="148" rx="10" class="memory"/>
-    <text x="574" y="889" class="sublabel">Vector memory table</text>
-    <text x="574" y="914" class="xs">4 entries · orders loads and stores</text>
-    <text x="574" y="936" class="xs">Access check · waits for stores</text>
-    <text x="574" y="958" class="xs">Memory unit: 6 requests at once</text>
-    <text x="574" y="986" class="xs accent-mint">Retires in order at ROB head</text>
-    <circle cx="692" cy="862" r="13" class="allocation"/>
-    <text x="692" y="867" class="badge-text">A</text>
+    <rect x="442" y="886" width="264" height="148" rx="10" class="memory"/>
+    <text x="574" y="913" class="sublabel">Vector memory table</text>
+    <text x="574" y="938" class="xs">4 entries · orders loads and stores</text>
+    <text x="574" y="960" class="xs">Access check · waits for stores</text>
+    <text x="574" y="982" class="xs">Memory unit: 6 requests at once</text>
+    <text x="574" y="1010" class="xs accent-mint">Retires in order at ROB head</text>
+    <circle cx="692" cy="886" r="13" class="allocation"/>
+    <text x="692" y="891" class="badge-text">A</text>
   </g>
   <!-- Vector completion return to CDB slot 6 -->
-  <path d="M 288 1010 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
-  <text x="300" y="1076" class="xs accent-violet">vector results</text>
+  <path d="M 288 1034 V 1148" class="broadcast" marker-end="url(#result-arrow)"/>
+  <text x="300" y="1100" class="xs accent-violet">vector results</text>
 
   <!-- Memory queues: LQ & SQ -->
-  <path d="M 944 624 V 638 H 850 M 944 638 H 1038" class="memlink"/>
+  <path d="M 944 648 V 662 H 850 M 944 662 H 1038" class="memlink"/>
   <g class="memlink" marker-end="url(#memory-arrow)">
-    <path d="M 850 638 V 676"/>
-    <path d="M 1038 638 V 676"/>
+    <path d="M 850 662 V 700"/>
+    <path d="M 1038 662 V 700"/>
   </g>
   <g id="mem-queues" class="center">
-    <rect x="764" y="676" width="172" height="174" rx="11" class="memory"/>
-    <text x="850" y="707" class="label">Load queue</text>
-    <text x="850" y="734" class="small">8 entries · 4 KiB L0</text>
-    <text x="850" y="760" class="xs">Loads · AMOs · LR</text>
-    <text x="850" y="786" class="xs accent-violet">Early wakeup</text>
-    <circle cx="920" cy="676" r="13" class="allocation"/>
-    <text x="920" y="681" class="badge-text">A</text>
+    <rect x="764" y="700" width="172" height="174" rx="11" class="memory"/>
+    <text x="850" y="731" class="label">Load queue</text>
+    <text x="850" y="758" class="small">8 entries · 4 KiB L0</text>
+    <text x="850" y="784" class="xs">Loads · AMOs · LR</text>
+    <text x="850" y="810" class="xs accent-violet">Early wakeup</text>
+    <circle cx="920" cy="700" r="13" class="allocation"/>
+    <text x="920" y="705" class="badge-text">A</text>
 
-    <rect x="952" y="676" width="172" height="174" rx="11" class="memory"/>
-    <text x="1038" y="707" class="label">Store queue</text>
-    <text x="1038" y="734" class="small">16 entries</text>
-    <text x="1038" y="760" class="xs">cbo.zero · cache ops</text>
-    <text x="1038" y="786" class="xs">Uncached stores</text>
-    <text x="1038" y="812" class="xs">Drains after commit</text>
-    <circle cx="1108" cy="676" r="13" class="allocation"/>
-    <text x="1108" y="681" class="badge-text">A</text>
-    <circle cx="1124" cy="834" r="13" class="release"/>
-    <text x="1124" y="839" class="badge-text">S</text>
+    <rect x="952" y="700" width="172" height="174" rx="11" class="memory"/>
+    <text x="1038" y="731" class="label">Store queue</text>
+    <text x="1038" y="758" class="small">16 entries</text>
+    <text x="1038" y="784" class="xs">cbo.zero · cache ops</text>
+    <text x="1038" y="810" class="xs">Uncached stores</text>
+    <text x="1038" y="836" class="xs">Drains after commit</text>
+    <circle cx="1108" cy="700" r="13" class="allocation"/>
+    <text x="1108" y="705" class="badge-text">A</text>
+    <circle cx="1124" cy="858" r="13" class="release"/>
+    <text x="1124" y="863" class="badge-text">S</text>
   </g>
   <!-- SQ-to-LQ forwarding loop -->
-  <path d="M 1012 676 V 656 H 876 V 676" class="memlink" marker-end="url(#memory-arrow)"/>
-  <text x="944" y="650" class="xs center accent-mint">store forwarding</text>
+  <path d="M 1012 700 V 680 H 876 V 700" class="memlink" marker-end="url(#memory-arrow)"/>
+  <text x="944" y="674" class="xs center accent-mint">store forwarding</text>
 
   <!-- LQ / SQ down into Data-memory router -->
   <g class="memlink" marker-end="url(#memory-arrow)">
-    <path d="M 818 850 V 932"/>
-    <path d="M 1068 850 V 932"/>
+    <path d="M 818 874 V 956"/>
+    <path d="M 1068 874 V 956"/>
   </g>
 
   <!-- LQ completion path to MEM completion mux -->
-  <path d="M 764 794 H 734 V 1072 H 764" class="broadcast" marker-end="url(#result-arrow)"/>
+  <path d="M 764 818 H 734 V 1096 H 764" class="broadcast" marker-end="url(#result-arrow)"/>
 
   <!-- Bidirectional VMT range-hold link between VMT (4) and LQ / SQ (with halo over crossings) -->
-  <path d="M 706 890 H 998 V 850" class="halo"/>
-  <path d="M 706 890 H 998 V 850" class="memlink" marker-start="url(#memory-arrow)" marker-end="url(#memory-arrow)"/>
-  <path d="M 890 890 V 850" class="memlink" marker-end="url(#memory-arrow)"/>
-  <text x="944" y="914" class="xs center accent-mint">vector holds</text>
+  <path d="M 706 914 H 998 V 874" class="halo"/>
+  <path d="M 706 914 H 998 V 874" class="memlink" marker-start="url(#memory-arrow)" marker-end="url(#memory-arrow)"/>
+  <path d="M 890 914 V 874" class="memlink" marker-end="url(#memory-arrow)"/>
+  <text x="944" y="938" class="xs center accent-mint">vector holds</text>
 
   <!-- Data-memory router -->
-  <rect x="764" y="932" width="360" height="74" rx="10" class="memory"/>
-  <text x="944" y="962" class="label center">Data-memory router</text>
-  <text x="944" y="989" class="xs center">L1D / L2 · Low BRAM · MMIO · cache ops</text>
+  <rect x="764" y="956" width="360" height="74" rx="10" class="memory"/>
+  <text x="944" y="986" class="label center">Data-memory router</text>
+  <text x="944" y="1013" class="xs center">L1D / L2 · Low BRAM · MMIO · cache ops</text>
 
   <!-- MEM completion mux -->
-  <rect x="764" y="1044" width="360" height="56" rx="10" class="result"/>
-  <text x="944" y="1069" class="sublabel center">Memory result mux</text>
-  <text x="944" y="1091" class="xs center">Priority: store faults, SC, uncached, loads</text>
-  <path d="M 944 1100 V 1124" class="broadcast" marker-end="url(#result-arrow)"/>
+  <rect x="764" y="1068" width="360" height="56" rx="10" class="result"/>
+  <text x="944" y="1093" class="sublabel center">Memory result mux</text>
+  <text x="944" y="1115" class="xs center">Priority: store faults, SC, uncached, loads</text>
+  <path d="M 944 1124 V 1148" class="broadcast" marker-end="url(#result-arrow)"/>
 
   <!-- Direct ROB completion for ordinary buffered stores -->
-  <path d="M 1124 556 H 1166 V 1266 H 506 V 1306" class="broadcast" marker-end="url(#result-arrow)"/>
-  <text x="1150" y="1254" class="small" text-anchor="end">Buffered stores: direct ROB completion</text>
+  <path d="M 1124 580 H 1166 V 1314 H 506 V 1354" class="broadcast" marker-end="url(#result-arrow)"/>
+  <text x="1150" y="1302" class="small" text-anchor="end">Buffered stores: direct ROB completion</text>
 
   <!-- Common data bus -->
-  <rect x="56" y="1124" width="1088" height="96" rx="14" class="result"/>
-  <text x="600" y="1156" class="heading center">Common data bus · up to 2 results per cycle</text>
-  <text x="600" y="1184" class="small center">8 result sources, fixed priority: MUL, then memory, ALUs, divide and FP</text>
-  <text x="600" y="1208" class="xs center">Both lanes wake all 4 RS and complete ROB entries · early wakeup: loads (all 4 RS), FP pipeline (FP RS)</text>
+  <rect x="56" y="1148" width="1088" height="120" rx="14" class="result"/>
+  <text x="600" y="1180" class="heading center">Common data bus · up to 2 results per cycle</text>
+  <text x="600" y="1208" class="small center">8 result sources, fixed priority: MUL, then memory, ALUs, divide and FP</text>
+  <text x="600" y="1232" class="xs center">Both lanes wake all 4 RS and complete ROB entries · early wakeup: loads (all 4 RS), FP pipeline (FP RS)</text>
+  <text x="600" y="1256" class="small center">154-bit integer path · 64 address + 64 metadata + 1 tag + 24 bounds + 1 integrity bit</text>
 
   <!-- CDB wakeup bus looping back to all 4 reservation stations -->
-  <path d="M 56 1172 H 32 V 368 H 1080" class="broadcast" stroke-dasharray="6 5"/>
+  <path d="M 56 1208 H 32 V 392 H 1080" class="broadcast" stroke-dasharray="6 5"/>
   <g class="broadcast" marker-end="url(#result-arrow)">
-    <path d="M 98 368 V 378"/>
-    <path d="M 246 368 V 378"/>
-    <path d="M 442 368 V 378"/>
-    <path d="M 792 368 V 378"/>
+    <path d="M 98 392 V 402"/>
+    <path d="M 246 392 V 402"/>
+    <path d="M 442 392 V 402"/>
+    <path d="M 792 392 V 402"/>
   </g>
-  <path d="M 452 1220 V 1306" class="broadcast" marker-end="url(#result-arrow)"/>
-  <text x="438" y="1266" class="small" text-anchor="end">Mark done</text>
+  <path d="M 452 1268 V 1354" class="broadcast" marker-end="url(#result-arrow)"/>
+  <text x="438" y="1314" class="small" text-anchor="end">Mark done</text>
 
   <!-- Section 03: Precise retirement -->
-  <text x="56" y="1288" class="section">03 / PRECISE RETIREMENT</text>
-  <rect x="56" y="1306" width="492" height="114" rx="14" class="result"/>
-  <text x="80" y="1342" class="heading">Reorder buffer · 32 entries</text>
-  <text x="80" y="1371" class="body">Tracks program order, results and faults</text>
-  <text x="80" y="1399" class="body">Head and head+1 retire when eligible</text>
-  <circle cx="522" cy="1332" r="14" class="allocation"/>
-  <text x="522" y="1338" class="badge-text">A</text>
+  <text x="56" y="1336" class="section">03 / PRECISE RETIREMENT</text>
+  <rect x="56" y="1354" width="492" height="138" rx="14" class="result"/>
+  <text x="80" y="1390" class="heading">Reorder buffer · 32 entries</text>
+  <text x="80" y="1419" class="body">Tracks program order, results and faults</text>
+  <text x="80" y="1447" class="body">Head and head+1 retire when eligible</text>
+  <text x="80" y="1475" class="body">Checks the PCC's permission for system registers</text>
+  <circle cx="522" cy="1380" r="14" class="allocation"/>
+  <text x="522" y="1386" class="badge-text">A</text>
 
-  <path d="M 548 1363 H 596" class="commit" marker-end="url(#commit-arrow)"/>
+  <path d="M 548 1423 H 596" class="commit" marker-end="url(#commit-arrow)"/>
 
-  <rect x="596" y="1306" width="548" height="114" rx="14" class="retire"/>
-  <text x="620" y="1342" class="heading">Commit · up to 2 in order</text>
-  <text x="620" y="1371" class="body">INT / FP registers, 2 write ports each · rename-table clear</text>
-  <text x="620" y="1399" class="body">Releases stores · starts vector ops</text>
-  <circle cx="1118" cy="1394" r="14" class="release"/>
-  <text x="1118" y="1400" class="badge-text">S</text>
+  <rect x="596" y="1354" width="548" height="138" rx="14" class="retire"/>
+  <text x="620" y="1390" class="heading">Commit · up to 2 in order</text>
+  <text x="620" y="1419" class="body">INT / FP registers, 2 write ports each · rename-table clear</text>
+  <text x="620" y="1447" class="body">Releases stores · starts vector ops</text>
+  <text x="620" y="1475" class="body">New PCC tag or metadata → flush younger instructions</text>
+  <circle cx="1118" cy="1442" r="14" class="release"/>
+  <text x="1118" y="1448" class="badge-text">S</text>
 
-  <path d="M 870 1420 V 1450" class="commit" marker-end="url(#commit-arrow)"/>
-  <rect x="596" y="1450" width="548" height="116" rx="12" class="retire"/>
-  <text x="870" y="1482" class="label center">CSR, fence, trap, xRET and misaligned access</text>
-  <text x="870" y="1510" class="small center">Serializing ops &amp; precise uncached stores hold ROB head</text>
-  <text x="870" y="1538" class="xs center">Misaligned DDR helper · branches recover early or at commit</text>
+  <path d="M 870 1492 V 1522" class="commit" marker-end="url(#commit-arrow)"/>
+  <rect x="596" y="1522" width="548" height="136" rx="12" class="retire"/>
+  <text x="870" y="1554" class="label center">CSR, fence, trap, xRET and misaligned access</text>
+  <text x="870" y="1582" class="small center">Serializing ops &amp; precise uncached stores hold ROB head</text>
+  <text x="870" y="1610" class="xs center">Misaligned DDR helper · branches recover early or at commit</text>
+  <text x="870" y="1632" class="xs center">A JALR waits for commit if it may change the PCC beyond its address</text>
 
   <!-- Badge legend -->
-  <circle cx="72" cy="1474" r="13" class="allocation"/>
-  <text x="72" y="1479" class="badge-text">A</text>
-  <text x="96" y="1480" class="small">Entry allocated at dispatch</text>
-  <circle cx="72" cy="1512" r="13" class="release"/>
-  <text x="72" y="1517" class="badge-text">S</text>
-  <text x="96" y="1518" class="small">Retired stores drain to memory</text>
-  <text x="56" y="1556" class="xs">Commit also queues vector arithmetic for the vector unit.</text>
+  <circle cx="72" cy="1546" r="13" class="allocation"/>
+  <text x="72" y="1551" class="badge-text">A</text>
+  <text x="96" y="1552" class="small">Entry allocated at dispatch</text>
+  <circle cx="72" cy="1584" r="13" class="release"/>
+  <text x="72" y="1589" class="badge-text">S</text>
+  <text x="96" y="1590" class="small">Retired stores drain to memory</text>
+  <text x="56" y="1628" class="xs">Commit also queues vector arithmetic for the vector unit.</text>
 
-  <text x="56" y="1626" font-size="16" fill="#a9bad0">Selected logical paths; arrows do not imply pipeline latency.</text>
+  <text x="56" y="1698" font-size="16" fill="#a9bad0">Selected logical paths; arrows do not imply pipeline latency.</text>
   <g id="rvy-badges">
-    <g transform="translate(306 144)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(160 480)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(308 480)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(1081 477)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(630 852)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(1096 1296)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(1096 1440)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
-    <g transform="translate(530 47)"><rect class="rvy-pill" width="40" height="20" rx="6"/><text class="rvy-text" x="20" y="14.5">RVY</text></g>
+    <g transform="translate(1040 144)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(1100 1136)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(388 1342)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(304 144)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(164 502)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(312 502)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(1080 502)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(624 874)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(1100 1342)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(1100 1510)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
+    <g transform="translate(522 45)"><rect class="rvy-pill" width="48" height="24" rx="7"/><text class="rvy-text" x="24" y="17.5">RVY</text></g>
     <text x="578" y="62" class="small">RVY (CHERI capabilities)</text>
   </g>
 </svg>
