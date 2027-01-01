@@ -14,6 +14,17 @@
  *    limitations under the License.
  */
 
+// Evaluate both comparisons where the divider's enum labels are visible.
+module vec_fdivsqrt_phase (
+    input logic i_setup,
+    input logic i_iter
+);
+endmodule
+bind vec_fdivsqrt vec_fdivsqrt_phase phase (
+    .i_setup(state == SETUP),
+    .i_iter (state == ITER)
+);
+
 // All three register widths see unrestricted inputs. The high bits of
 // narrower operands are irrelevant, so sharing the inputs excludes no
 // individual operation. Only the first reset is required.
@@ -56,14 +67,13 @@ module vec_fdivsqrt_digit_formal (
         .o_flags()
     );
 
-    // vec_fdivsqrt encodes SETUP as 4 and ITER as 5.
     wire [R-1:0] reduced = dut.step_ge ? dut.step_diff : dut.step_a;
 
     always @(posedge i_clk) begin
-      if (!i_rst && dut.state == 4'd4 && !dut.op_sqrt) begin
+      if (!i_rst && dut.phase.i_setup && !dut.op_sqrt) begin
         p_normalized : assert (dut.sig_b[P-1] || (dut.sig_b == 0 && dut.b_zero && dut.spec_q));
       end
-      if (!i_rst && dut.state == 4'd5) begin
+      if (!i_rst && dut.phase.i_iter) begin
         p_count : assert (32'(dut.cnt) <= P);
         p_prefix : assert (dut.q < ((P + 1)'(1) << dut.cnt));
         if (dut.op_sqrt) begin
