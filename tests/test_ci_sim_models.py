@@ -2195,6 +2195,11 @@ def test_rvy_model_settings_replay_the_planned_design(
             models._validate_model_arguments(args, config)
             for flag in RVY_DEFAULT.split():
                 assert args.count(flag) == int(config == default)
+            if config == off:
+                with pytest.raises(ValueError, match="cached simulator RVY setting"):
+                    models._validate_model_arguments(
+                        [*args, *RVY_DEFAULT.split()], config
+                    )
 
 
 def _assert_makefile_frost_vars_covered() -> None:
