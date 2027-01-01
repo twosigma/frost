@@ -2272,13 +2272,16 @@ module cpu_ooo #(
 
       // Sample the operation with the queue head, even on hold and flush.
       // Apply dispatch's fetch-fault and illegal overrides to this local copy.
-      (* dont_touch = "true" *) riscv_pkg::instr_op_e mem_op_q;
+      // The enum has two-state bits, and HDL readers disagree on the start value
+      // of such a register, so hold the copy in plain logic.
+      (* dont_touch = "true" *) logic [riscv_pkg::InstrOpWidth-1:0] mem_op_q;
       always_ff @(posedge i_clk) mem_op_q <= queue_ctrl_next.instruction_operation;
       always_comb begin
         mem_rs_dispatch = mem_rs_dispatch_raw;
         mem_rs_dispatch.op = queue_ctrl.is_fetch_fault ?
           (queue_ctrl.is_fetch_fault_page ? riscv_pkg::FETCH_PAGE_FAULT : riscv_pkg::FETCH_FAULT) :
-            queue_ctrl.is_illegal_instruction ? riscv_pkg::ILLEGAL : mem_op_q;
+            queue_ctrl.is_illegal_instruction ? riscv_pkg::ILLEGAL :
+            riscv_pkg::instr_op_e'(mem_op_q);
       end
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
