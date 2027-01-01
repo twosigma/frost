@@ -1696,6 +1696,36 @@ async def test_interrupt_alias_history(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_data_translation_edges(dut: Any) -> None:
+    """All data-mode copies sample the privilege and satp before the edge."""
+    s = await setup(dut)
+
+    def check(active: bool) -> None:
+        expected = (1 << len(dut.o_data_modes)) - 1 if active else 0
+        assert int(dut.o_data_modes.value) == expected, s.cycles
+
+    check(False)
+    # MPRV with MPP=S makes data accesses use supervisor privilege.
+    await s.access(0x300, (1 << 17) | (1 << 11), 1)
+    await s.access(0x180, 8 << 60, 1)
+    check(False)
+    await s.idle()
+    check(True)
+    await s.access(0x300, 1 << 11, 1)
+    check(True)
+    await s.idle()
+    check(False)
+    await s.idle(mret=1)
+    check(False)
+    await s.idle(mret=0)
+    check(True)
+    await s.idle(trap=1, trap_to_s=0, trap_cause=2)
+    check(True)
+    await s.idle(trap=0)
+    check(False)
+
+
+@cocotb.test()
 async def test_nested_privilege_history(dut: Any) -> None:
     """Check both trap banks across MRET, delegated faults, IRQs and SRET.
 

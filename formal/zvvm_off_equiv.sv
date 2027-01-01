@@ -339,6 +339,7 @@ module zvvm_off_equiv #(
       .o_csr_translation_flush_req (),
       .o_csr_tlb_flush_all_req     (),
       .o_translation_active        (),
+      .o_queue_translation_active  (),
       .o_mmu_sum                   (),
       .o_mmu_mxr                   (),
       .o_mmu_eff_priv_u            (),

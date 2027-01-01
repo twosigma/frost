@@ -64,6 +64,8 @@ module perf_csr_half_test_harness #(
     output logic [63:0] o_mstatus,
     output logic [riscv_pkg::CounterMaskBits-1:0] o_counter_blocked,
     output logic [1:0] o_priv,
+    // One data-mode register and six queue copies in each CSR instance.
+    output logic [20:0] o_data_modes,
     output logic o_lcof_pending,
     output logic o_mideleg_lcof,
     output logic [63:0] o_mie,
@@ -355,7 +357,8 @@ module perf_csr_half_test_harness #(
         .o_csr_tlb_flush_all_req(),
         .o_mmu_asid(),
         .o_fetch_asid(),
-        .o_translation_active(),
+        .o_translation_active(o_data_modes[7*k]),
+        .o_queue_translation_active(o_data_modes[7*k+1+:6]),
         .o_mmu_sum(),
         .o_mmu_mxr(),
         .o_mmu_eff_priv_u(),

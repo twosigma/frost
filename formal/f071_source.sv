@@ -234,6 +234,7 @@ module f071_source (
       .i_mstatus_fs_off('0),
       .i_trap_misaligned_accesses('0),
       .i_translation_active('0),
+      .i_queue_translation_active('0),
       .i_mmu_sum('0),
       .i_mmu_mxr('0),
       .i_mmu_eff_priv_u('0),

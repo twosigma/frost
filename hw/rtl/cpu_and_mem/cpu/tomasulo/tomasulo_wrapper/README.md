@@ -367,6 +367,11 @@ registered PMM on the CSR write edge, before a younger store can allocate.
 CSR serialization and full flushes prevent an early-address candidate from
 surviving a mode change.
 
+The CSR file registers six copies of the data translation mode. They drive
+the early SQ selection, each early address bus, the SQ address and data
+updates, and the LQ update. All six sample the same privilege and satp state
+as the data MMU on every edge, including a trap or a CSR write.
+
 A store whose base is not ready becomes the slot's repair candidate. Dispatch
 asks the ROB about its base, and the answer arrives on the slot's own
 done-repair channel (1 for slot 1, 4 for slot 2) in the next cycle. When the

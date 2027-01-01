@@ -104,6 +104,7 @@ read -formal -sv -D WRAPPER_MEMORY_BOUNDARY tomasulo_wrapper.sv
 chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_CACHE_DEPTH 512 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 -set MEM_RESPONSE_ERRORS 1 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
+script queue_translation.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
 # The prefix check and buffer covers share these input ties. The
 # integrated BMC leaves all these inputs free.
@@ -231,5 +232,6 @@ bmc_integrated: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
 free_undefined.ys
+queue_translation.ys
 tomasulo_memory_boundary.svh
 load_queue_boundary.svh

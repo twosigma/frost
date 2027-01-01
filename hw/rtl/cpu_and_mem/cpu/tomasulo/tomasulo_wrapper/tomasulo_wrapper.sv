@@ -339,6 +339,8 @@ module tomasulo_wrapper #(
     // The page-table walker is in cpu_ooo, reached through the walk ports.
     // =========================================================================
     input  logic                                               i_translation_active,
+    // Registered copies of i_translation_active for the queue muxes below.
+    input  logic [5:0]                                         i_queue_translation_active,
     input  logic                                               i_mmu_sum,
     input  logic                                               i_mmu_mxr,
     input  logic                                               i_mmu_eff_priv_u,
@@ -921,6 +923,12 @@ module tomasulo_wrapper #(
   // Arm diagnostic checks only after reset initializes the state.
   logic sc_check_armed;
 `endif
+  // Each select samples the same CSR state, including on a change of mode.
+  logic sq_early_translate, sq_early_addr_translate, sq_early_addr_translate_2;
+  logic sq_addr_translate, sq_data_translate, lq_translate;
+  assign {lq_translate, sq_data_translate, sq_addr_translate, sq_early_addr_translate_2,
+          sq_early_addr_translate, sq_early_translate} = i_queue_translation_active;
+
   // Dispatch and early recovery drive each copy from the same D as the
   // generic signal. Equality is assumed at the wrapper's ports in formal
   // and checked in simulation after reset.
@@ -5420,7 +5428,7 @@ module tomasulo_wrapper #(
       // Address update (from MEM_RS issue; under active translation it is
       // the data MMU's S2 packet: a PA, or the VA with a fault)
       .i_addr_update(lq_addr_update_final),
-      .i_addr_update_pbmt_io(i_translation_active && dmmu_out_pbmt_io),
+      .i_addr_update_pbmt_io(lq_translate && dmmu_out_pbmt_io),
       .i_vmt(i_vmt),
 
       // The look-ahead tag precedes each valid address-update packet by one
@@ -5742,7 +5750,7 @@ module tomasulo_wrapper #(
       .i_sq_alloc_req_2               (sq_early_alloc_req_2),
       .i_sq_full                      (o_sq_full),
       .i_sq_full_for_2                (o_sq_full_for_2),
-      .i_translation_active           (i_translation_active),
+      .i_translation_active           (sq_early_translate),
       .o_sq_early_addr_update         (sq_early_addr_update),
       .o_sq_early_addr_update_2       (sq_early_addr_update_2),
       .o_sq_early_addr_capture_valid  (sq_early_addr_capture_valid),
@@ -6286,9 +6294,9 @@ module tomasulo_wrapper #(
       dmmu_out_yauth = dmmu_out_y.yauth;
       if (dmmu_out_y_load_clear) dmmu_out_yauth.c = 1'b0;
     end
-    assign lq_addr_update_yauth = i_translation_active ? dmmu_out_yauth : mem_iss_yauth;
+    assign lq_addr_update_yauth = lq_translate ? dmmu_out_yauth : mem_iss_yauth;
     assign lq_addr_update_store_hi_tag =
-        i_translation_active ? dmmu_out_store_hi_tag : mem_iss_store_hi_tag;
+        lq_translate ? dmmu_out_store_hi_tag : mem_iss_store_hi_tag;
 
     // The MMU's capability interface. The data
     // MMU takes three bits with the issue (u_dmmu above) and returns the
@@ -6417,7 +6425,7 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_hi_final, sq_early_addr_hi_2_final;
   logic sq_early_addr_capture_valid_final, sq_early_addr_capture_valid_2_final;
   always_comb begin
-    if (i_translation_active) begin
+    if (sq_early_translate) begin
       sq_early_addr_update_final.valid = sq_early_addr_update_q2.valid && dmmu_early_ok;
       sq_early_addr_update_final.rob_tag = sq_early_addr_update_q2.rob_tag;
       sq_early_addr_update_final.address = dmmu_early_pa;
@@ -6440,17 +6448,17 @@ module tomasulo_wrapper #(
     // translation, OR the MMU's, masked off without it. Two separate address
     // nets per slot feed the lower and upper halves of the store queue.
     sq_early_addr_update_final.address = sq_early_sq_address[0] |
-        (dmmu_early_pa & {riscv_pkg::XLEN{i_translation_active}});
+        (dmmu_early_pa & {riscv_pkg::XLEN{sq_early_addr_translate}});
     sq_early_addr_hi_final = sq_early_sq_address_hi[0] |
-        (dmmu_early_pa & {riscv_pkg::XLEN{i_translation_active}});
+        (dmmu_early_pa & {riscv_pkg::XLEN{sq_early_addr_translate}});
     sq_early_addr_update_final.is_mmio = sq_early_sq_is_mmio[0] |
-        (dmmu_early_is_mmio & i_translation_active);
+        (dmmu_early_is_mmio & sq_early_addr_translate);
     sq_early_addr_update_2_final.address = sq_early_sq_address[1] |
-        (dmmu_early2_pa & {riscv_pkg::XLEN{i_translation_active}});
+        (dmmu_early2_pa & {riscv_pkg::XLEN{sq_early_addr_translate_2}});
     sq_early_addr_hi_2_final = sq_early_sq_address_hi[1] |
-        (dmmu_early2_pa & {riscv_pkg::XLEN{i_translation_active}});
+        (dmmu_early2_pa & {riscv_pkg::XLEN{sq_early_addr_translate_2}});
     sq_early_addr_update_2_final.is_mmio = sq_early_sq_is_mmio[1] |
-        (dmmu_early2_is_mmio & i_translation_active);
+        (dmmu_early2_is_mmio & sq_early_addr_translate_2);
   end
 
 `ifdef SQ_EARLY_SQ_COPY_PROOF
@@ -6495,7 +6503,7 @@ module tomasulo_wrapper #(
   // The LQ look-ahead uses the surviving S1 tag or the live issue tag.
   // An address-update packet qualifies the corresponding registered match.
   always_comb begin
-    if (i_translation_active) begin
+    if (lq_translate) begin
       lq_addr_update_final.valid = dmmu_out_lq_capture_valid;
       lq_addr_update_final.rob_tag = dmmu_out_tag;
       lq_addr_update_final.address = dmmu_out_addr;
@@ -6634,7 +6642,7 @@ module tomasulo_wrapper #(
 `endif
 `endif
   always_comb begin
-    if (i_translation_active) begin
+    if (sq_addr_translate) begin
       sq_addr_update.valid   = dmmu_store_ok;
       sq_addr_update.rob_tag = dmmu_out_tag;
       sq_addr_update.address = dmmu_out_addr;
@@ -6658,10 +6666,10 @@ module tomasulo_wrapper #(
   logic sq_bare_capture;
   assign sq_bare_capture = mem_rs_issue_staged && mem_rs_ready_without_auth &&
       o_mem_rs_issue.mem_needs_sq;
-  assign sq_addr_update_capture_valid = i_translation_active ?
+  assign sq_addr_update_capture_valid = sq_addr_translate ?
       dmmu_out_sq_capture_valid : sq_bare_capture;
 `else
-  assign sq_addr_update_capture_valid = i_translation_active ?
+  assign sq_addr_update_capture_valid = sq_addr_translate ?
       dmmu_out_sq_capture_valid :
       (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq);
 `endif
@@ -6676,7 +6684,7 @@ module tomasulo_wrapper #(
   riscv_pkg::sq_data_update_t sq_data_update;
   logic sq_data_update_capture_valid;
   always_comb begin
-    if (i_translation_active) begin
+    if (sq_data_translate) begin
       sq_data_update.valid   = dmmu_store_ok;
       sq_data_update.rob_tag = dmmu_out_tag;
       sq_data_update.data    = riscv_pkg::ValW'(dmmu_out_store_data);

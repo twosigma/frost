@@ -1,0 +1,8 @@
+# Isolated wrapper proofs have no CSR file. Its six queue outputs sample
+# the same mode with the same reset on every edge, including traps and
+# CSR writes. Tie the inputs together before choosing the mode for a task.
+cd tomasulo_wrapper
+select -assert-count 1 w:i_queue_translation_active
+delete -input w:i_queue_translation_active
+connect -nomap -set i_queue_translation_active i_translation_active,i_translation_active,i_translation_active,i_translation_active,i_translation_active,i_translation_active
+cd ..
