@@ -1524,10 +1524,12 @@ module load_queue #(
 
   // Register tag matches and issue-valid separately for timing. Their shared
   // edge and reset/flush make the post-register AND equal a qualified match.
+  // KEEP asks synthesis to combine the last candidate selection and the valid
+  // bit in one lookup table.
   logic [DEPTH-1:0] addr_update_pre_match;
   logic [DEPTH-1:0] addr_update_pre_match_tags_q;
   logic addr_update_pre_issue_valid_q;
-  logic [DEPTH-1:0] addr_update_pre_match_q;
+  (* keep = "true" *) logic [DEPTH-1:0] addr_update_pre_match_q;
 `ifdef FORMAL
   // PREISSUE_READY_PICK reference tags: the direct tag, or the tag of each
   // candidate's lowest ready MEM_RS entry (entry 0 when none is ready).
@@ -2897,13 +2899,16 @@ module load_queue #(
     // The authority check can hold the address update. Choose head or
     // scan for each case first, so the update selects only the final
     // result. Three groups, the head test, head age and drain state fit
-    // in one LUT per case.
+    // in one LUT per case in the eight-entry queue. KEEP asks synthesis to
+    // treat drain state as one input.
+    (* keep = "true" *) wire [1:0] drain_state;
     (* keep = "true" *) wire [1:0] with_update, without_update;
     for (genvar drained = 0; drained < 2; drained++) begin : gen_drained
-      assign with_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+      assign drain_state[drained] = i_sq_committed_empty == 1'(drained);
+      assign with_update[drained] = drain_state[drained] &&
           (coherent_head_found[drained] ? staged_younger_than_head :
            |coherent_merged_older[drained]);
-      assign without_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+      assign without_update[drained] = drain_state[drained] &&
           (coherent_head_stored_found[drained] ? staged_younger_than_head :
            |coherent_stored_older[drained]);
     end
