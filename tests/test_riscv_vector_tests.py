@@ -2406,6 +2406,9 @@ def test_native_rejects_modified_rtl(
     shutil.copytree(
         REPO_ROOT / "hw", modified / "hw", ignore=shutil.ignore_patterns("sim_build")
     )
+    # The simulator's Makefile runs this script to choose the RVY options.
+    (modified / "tests").mkdir()
+    shutil.copy2(REPO_ROOT / "tests/sim_rvy.py", modified / "tests/sim_rvy.py")
     top = modified / "hw/rtl/frost.sv"
     marker = "endmodule : frost"
     original = top.read_text()
