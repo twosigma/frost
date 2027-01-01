@@ -82,7 +82,14 @@ q7a_launch:
     li a2, 0xa5a5a5a5a5a5a5a5
     li a6, 0
     li t6, 0
+    /* Start a 32-byte fetch line at MRET, with a self-loop behind it so fetch stays inside this
+     * resident line until the front-end trap hold or redirect stops it. Previously MRET sat late
+     * in its line, fetch crossed into the next line, and whether that line became valid before
+     * the redirect decided how the second pair of the window was fetched. */
+    .balign 32
     mret
+1:
+    j 1b
 
 /* q7a_collect(a0 = 18-word block): vl and vtype as the window left them, then v0 to v3 as four
  * doubleword lanes each. Machine mode never touches the vector registers. */
