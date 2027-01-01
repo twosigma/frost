@@ -1447,6 +1447,8 @@ if {$step eq "synth"} {
         lappend synth_args -global_retiming on
     }
     set vector_enabled 0
+    # X3 uses its top-level VLEN default. VCU118 can override it below.
+    set vector_vlen 256
     if {$board_name eq "x3"} {
         set normal_fetch_lines [getenv_default FROST_NORMAL_FETCH_LINES 256]
         if {$normal_fetch_lines ni {256 512}} {
@@ -1590,7 +1592,8 @@ if {$step eq "synth"} {
         frost_nic::check $board_name link
     }
     source [file join $script_directory vector_register_ram.tcl]
-    frost_vector_register_ram::check $vector_enabled
+    # Both board tops instantiate a single hart.
+    frost_vector_register_ram::check $vector_enabled $vector_vlen 1
 
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1"} {
         frost_insert_fetch_ila main_clock [getenv_default FROST_DEBUG_ILA_DEPTH 4096]

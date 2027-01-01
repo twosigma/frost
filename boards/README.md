@@ -45,7 +45,7 @@ data and instruction miss streams.
 | `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
 | `../fpga/build/nic_recovery.tcl` | Per-launch checks for both boards and reset recovery constraints for out-of-context MACs |
 | `../fpga/build/ddr_isolation.tcl` | Common hardware DDR mask, sampler and reset distribution checks on both boards |
-| `../fpga/build/vector_register_ram.tcl` | After synthesis, vector builds check that the register file maps to simple dual-port block RAM with port B in `READ_FIRST` mode, common clock domains and the same non-inverted clock net on both ports. |
+| `../fpga/build/vector_register_ram.tcl` | After synthesis, vector builds check that each hart's register file maps to the expected number of simple dual-port block RAMs with port B in `READ_FIRST` mode, common clock domains and the same non-inverted clock net on both ports. |
 | `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis. The Tcl tests reject missing or duplicate sources and destinations in both cancellation directions. |
 
 `x3/x3_frost.f` lists the board RTL. The Vivado flow generates the loader,

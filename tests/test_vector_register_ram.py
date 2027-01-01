@@ -30,14 +30,31 @@ set good {
 }
 set cells [dict create]
 if {$::env(CASE) ne "empty"} {
-    dict set cells "$vrf/gen_w\[0\].mem_reg_1_0" $good
-    set other "$vrf/gen_w\[1\].mem_reg_5_3"
-    dict set cells $other $good
+    for {set w 0} {$w < 2} {incr w} {
+        for {set r 1} {$r <= 5} {incr r} {
+            for {set b 0} {$b < $::env(WIDTH) / 64} {incr b} {
+                set other "$vrf/gen_w\[$w\].mem_reg_${r}_$b"
+                dict set cells $other $good
+            }
+        }
+    }
     switch -- $::env(CASE) {
         asymmetric {
             dict set cells $other REF_NAME RAMB18E2
             dict set cells $other READ_WIDTH_A 18
             dict set cells $other WRITE_WIDTH_B 36
+            dict set cells ${other}_half [dict get $cells $other]
+        }
+        missing {dict unset cells $other}
+        extra {dict set cells ${other}_extra $good}
+        uram {dict set cells ${other}_uram REF_NAME URAM288}
+        distributed {dict set cells ${other}_lutram REF_NAME RAMD64E}
+        two - imbalanced {
+            dict for {name props} $cells {dict set cells second/$name $props}
+            if {$::env(CASE) eq "imbalanced"} {
+                dict unset cells $other
+                dict set cells second/${other}_extra $good
+            }
         }
         unsupported {dict set cells $other REF_NAME RAMB36E1}
         explicit_polarity {
@@ -85,13 +102,14 @@ proc get_cells {args} {
     if {![info exists ::synthesized]} {error "RAM query before synthesis"}
     if {$::env(EXPECT_VECTOR) eq "0"} {error "RAM query in a scalar build"}
     if {$args ne [list -quiet -hierarchical -filter $filter] ||
-        [string trim $filter] ne {IS_PRIMITIVE && REF_NAME =~ "RAMB*" && NAME =~ "*/u_vrf/*"}} {
+        [string trim $filter] ne {IS_PRIMITIVE && (REF_NAME =~ "RAM*" || REF_NAME =~ "URAM*") && NAME =~ "*/u_vrf/*"}} {
         error "Unexpected block RAM filter: $args"
     }
     return [dict keys $::cells]
 }
 
 proc get_property {property object args} {
+    if {$property eq "NAME"} {return $object}
     if {$property eq "-quiet"} {
         set property $object
         set object [lindex $args 0]
@@ -121,6 +139,13 @@ proc get_nets {quiet top of_objects pin} {
     return "$::vrf/i_clk"
 }
 
+# Exercise the per-hart accounting independently of the single-hart boards.
+if {$::env(CASE) in {two imbalanced missing_hart}} {
+    set synthesized 1
+    source [file join [file dirname $::env(BUILD)] vector_register_ram.tcl]
+    frost_vector_register_ram::check 1 $::env(WIDTH) 2
+    exit 0
+}
 set argv [list $::env(BOARD) synth Default {} 0]
 set argc [llength $argv]
 source $::env(BUILD)
@@ -132,6 +157,15 @@ error "Synthesis did not write a checkpoint"
     ("board", "vector", "expected_vector", "case", "error"),
     [
         ("x3", None, True, "good", None),
+        ("vcu118", "1", True, "narrow", None),
+        ("vcu118", "1", True, "wide", None),
+        ("vcu118", "1", True, "missing", "has 78 RAMB18 equivalents, expected 80"),
+        ("x3", None, True, "extra", "has 82 RAMB18 equivalents, expected 80"),
+        ("vcu118", "1", True, "uram", "unsupported primitive URAM288"),
+        ("x3", None, True, "distributed", "unsupported primitive RAMD64E"),
+        ("x3", None, True, "two", None),
+        ("x3", None, True, "imbalanced", "has 78 RAMB18 equivalents, expected 80"),
+        ("x3", None, True, "missing_hart", "found 1 instances, expected 2"),
         ("vcu118", "1", True, "good", None),
         ("x3", None, True, "explicit_polarity", None),
         ("vcu118", "1", True, "asymmetric", None),
@@ -175,6 +209,10 @@ def test_synthesis_vector_register_ram(
     }
     if vector is not None:
         env["FROST_VECTOR"] = vector
+    width = {"narrow": 128, "wide": 512}.get(case, 256)
+    env["WIDTH"] = str(width)
+    if width != 256:
+        env["FROST_VLEN"] = str(width)
     result = subprocess.run(
         ["tclsh", str(script)],
         cwd=tmp_path,
@@ -187,10 +225,15 @@ def test_synthesis_vector_register_ram(
     output = result.stdout + result.stderr
     if error is None:
         assert result.returncode == 0, output
-        assert "CHECKPOINT" in result.stdout
-        assert (
-            "checked read-first common-clock mapping on 2" in output
-        ) is expected_vector
+        assert ("CHECKPOINT" in result.stdout) is (case != "two")
+        cells = {"narrow": 20, "wide": 80, "asymmetric": 41, "two": 80}.get(case, 40)
+        if expected_vector:
+            assert (
+                f"checked read-first common-clock mapping on {cells} block RAMs"
+                in output
+            )
+        else:
+            assert "checked read-first" not in output
     else:
         assert result.returncode != 0, output
         assert error in result.stderr

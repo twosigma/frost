@@ -14,19 +14,41 @@
 
 namespace eval frost_vector_register_ram {}
 
-proc frost_vector_register_ram::check {vector_enabled} {
+proc frost_vector_register_ram::check {vector_enabled vlen harts} {
     if {!$vector_enabled} {
         return
     }
     set rams [get_cells -quiet -hierarchical -filter {
-        IS_PRIMITIVE && REF_NAME =~ "RAMB*" && NAME =~ "*/u_vrf/*"
+        IS_PRIMITIVE && (REF_NAME =~ "RAM*" || REF_NAME =~ "URAM*") && NAME =~ "*/u_vrf/*"
     }]
     if {![llength $rams]} {
         error "Vector register file: no block RAM primitives found under u_vrf in a vector build"
     }
 
-    # A same-edge read must see the bytes from before the write.
+    # vec_engine has two writers, each replicated for five reads. A
+    # RAMB36E2 holds 64 data bits with independent byte enables. Count
+    # RAMB18E2 equivalents separately in each hart's vector register file.
+    set expected_halves [expr {2 * 5 * ($vlen / 32)}]
+    set counts [dict create]
     foreach ram $rams {
+        set ref [get_property REF_NAME $ram]
+        set name [get_property NAME $ram]
+        if {![regexp {^(.*/u_vrf)/} $name -> vrf]} {
+            error "Vector register file: unexpected RAM path $name"
+        }
+        switch -- $ref {
+            RAMB18E2 {
+                dict incr counts $vrf
+                set sdp_width 36
+            }
+            RAMB36E2 {
+                dict incr counts $vrf 2
+                set sdp_width 72
+            }
+            default {error "Vector register file RAM $ram has unsupported primitive $ref"}
+        }
+
+        # A same-edge read must see the bytes from before the write.
         foreach {property expected} {WRITE_MODE_B READ_FIRST CLOCK_DOMAINS COMMON} {
             set actual [get_property $property $ram]
             if {$actual ne $expected} {
@@ -36,12 +58,6 @@ proc frost_vector_register_ram::check {vector_enabled} {
 
         # The E2 primitives select simple dual-port mode via the wide A read
         # or B write port. Allow asymmetric widths.
-        set ref [get_property REF_NAME $ram]
-        switch -- $ref {
-            RAMB18E2 {set sdp_width 36}
-            RAMB36E2 {set sdp_width 72}
-            default {error "Vector register file RAM $ram has unsupported primitive $ref"}
-        }
         set read_width [get_property READ_WIDTH_A $ram]
         set write_width [get_property WRITE_WIDTH_B $ram]
         if {$read_width ne $sdp_width && $write_width ne $sdp_width} {
@@ -70,6 +86,14 @@ proc frost_vector_register_ram::check {vector_enabled} {
         lassign $clock_nets read_clock write_clock
         if {$read_clock ne $write_clock} {
             error "Vector register file RAM $ram needs the same net on CLKARDCLK and CLKBWRCLK, found '$read_clock' and '$write_clock'"
+        }
+    }
+    if {[dict size $counts] != $harts} {
+        error "Vector register file: found [dict size $counts] instances, expected $harts"
+    }
+    dict for {vrf count} $counts {
+        if {$count != $expected_halves} {
+            error "Vector register file $vrf has $count RAMB18 equivalents, expected $expected_halves at VLEN $vlen"
         }
     }
     puts "Vector register file: checked read-first common-clock mapping on [llength $rams] block RAMs"
