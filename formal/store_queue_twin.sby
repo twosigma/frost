@@ -33,8 +33,8 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 32 a:init
 select -assert-none i:* o:* %i
-~cpu: select -assert-count 170 t:$dff
-cpu: select -assert-count 174 t:$dff
+~cpu: select -assert-count 171 t:$dff
+cpu: select -assert-count 175 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut store_queue/w:*
 select -assert-none store_queue/t:$dff %co:+[Q] store_queue/w:* %i %co1 store_queue/t:* %i
@@ -63,8 +63,8 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 32 a:init
 select -assert-none i:* o:* %i
-~cpu: select -assert-count 170 t:$dff
-cpu: select -assert-count 174 t:$dff
+~cpu: select -assert-count 171 t:$dff
+cpu: select -assert-count 175 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut store_queue/w:*
 select -assert-none store_queue/t:$dff %co:+[Q] store_queue/w:* %i %co1 store_queue/t:* %i

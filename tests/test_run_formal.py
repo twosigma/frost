@@ -18835,7 +18835,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
             "vec_hold_rows.sv sdp_dist_ram.sv sq_forwarding_unit.sv store_queue.sv",
         ),
-        registers=170,
+        registers=171,
         clock="i_clk",
         gold_only_free=314,
         gate_only_free=314,
@@ -18860,7 +18860,7 @@ TWIN_COMPARISONS = {
             "chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 "
             "-set CACHE_NORMAL_MEMORY 1 store_queue",
         ),
-        registers=174,
+        registers=175,
         clock="i_clk",
         gold_only_free=317,
         gate_only_free=317,

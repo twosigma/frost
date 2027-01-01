@@ -545,8 +545,11 @@ A pending uncached-store completion also inhibits early load wakeup: the
 early token may only announce the load selected for the actual MEM broadcast.
 The Xilinx INT issue path prepares the other load-eligibility conditions and
 applies the uncached-store completion in the final valid-bit selection.
-Packet payloads still come from the shared merge's registered-lane selection.
-No additional state or cycle is introduced; the generic path is unchanged.
+Packet payloads come from the shared merge's registered-lane selection.
+The SQ supplies each station with its own registered copy of the completion
+valid bit. Reset and full flush clear all copies. A final response takes
+priority over acceptance of the previous result on the same edge. Otherwise
+the bits hold until the MEM adapter takes the result.
 
 ## Bus-fault trap values
 
