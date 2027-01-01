@@ -31,6 +31,7 @@ from ci_formal import (
     load_formal_budgets,
     memory_parallel_plan_seconds,
     parallel_plan_seconds,
+    planned_task_seconds,
     recorded_memory_peak_bytes,
     shard_rosters,
     worst_case_concurrent_memory_bytes,
@@ -66,6 +67,34 @@ def plan(
 def test_formal_budget_accepts_both_conventions(convention: str) -> None:
     """Accept complete plans under either declared convention."""
     check_formal_shard_budgets(*plan(convention))
+
+
+def test_timeout_observations_raise_the_plan_only() -> None:
+    """Keep the successful timing even when a slower run did not finish."""
+    shards, selected, limits, fixture = plan()
+    record = fixture["measurements"]["proof"]
+    record["observations"] = [
+        {"kind": "timeout_lower_bound", "seconds": 1200, "source": "receipt"},
+        {"kind": "timeout_lower_bound", "seconds": 900, "source": "receipt"},
+    ]
+    assert planned_task_seconds(record) == 1200
+    with pytest.raises(AssertionError, match="proof: 2200s limit is below"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+    assert record["seconds"] == 1000
+    record["observations"][0]["superseded"] = "Earlier model"
+    assert planned_task_seconds(record) == 1000
+    check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+@pytest.mark.parametrize("bound", [None, True, -1, float("inf"), float("nan")])
+def test_invalid_timeout_observation(bound: Any) -> None:
+    """A malformed lower bound cannot silently lower the plan."""
+    record = {
+        "seconds": 10,
+        "observations": [{"seconds": bound, "kind": "timeout_lower_bound"}],
+    }
+    with pytest.raises(ValueError, match="Invalid timeout lower bound"):
+        planned_task_seconds(record)
 
 
 @pytest.mark.parametrize("convention", ["allowances", "measured"])

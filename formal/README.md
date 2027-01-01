@@ -6196,18 +6196,23 @@ Run `v512_aes_cover` locally. Its measured 15.94 GB peak leaves too
 little memory for other processes on a hosted worker.
 
 CPU time includes the runner and its children from elaboration through
-witness processing. For each CPU measurement the limits allow at least
-2.2 times the recorded time with a 1.10 factor for two workers, rounded
-up to whole minutes.
+witness processing. The VLEN 128 AES row uses an elapsed lower bound.
+Two runs reached the old 5,160-second limit while looking for the
+interior broadcast. Both spent more than 4,500 seconds on three goals in
+frame 27. The recorded complete run took 2,129.813 CPU seconds. On
+GitHub the proof passed three times in 1,997 to 2,298 elapsed seconds,
+with an older design than in the two interrupted runs. For each
+measurement the limits allow at least 2.2 times the recorded time with a
+1.10 factor for two workers, rounded up to whole minutes.
 
-| Bypass check | CPU seconds | SBY and runner limit (s) |
+| Bypass check | Budgeted seconds | SBY and runner limit (s) |
 | --- | ---: | ---: |
 | `v128_bmc` | 527.963 | 2,400 |
 | `v256_bmc` | 763.966 | 3,120 |
 | `v512_bmc` | 1,414.282 | 6,240 |
 | `v256_waw_bmc` | 459.377 | 2,400 |
 | `v128_cover` | 1,657.020 | 4,020 |
-| `v128_aes_cover` | 2,129.813 | 5,160 |
+| `v128_aes_cover` | ≥5,165.380 | 12,540 |
 | `v256_cover` | 1,839.645 | 4,500 |
 | `v256_aes_cover` | 321.539 | 780 |
 | `v256_key_cover` | 1,608.910 | 3,900 |

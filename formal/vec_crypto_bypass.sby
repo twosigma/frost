@@ -58,7 +58,7 @@ v256_waw_bmc: timeout 2400
 v256_waw_cover: timeout 2400
 v512_bmc: timeout 6240
 v128_cover: timeout 4020
-v128_aes_cover: timeout 5160
+v128_aes_cover: timeout 12540
 v256_cover: timeout 4500
 v256_aes_cover: timeout 780
 v256_key_cover: timeout 3900
