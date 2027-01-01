@@ -421,29 +421,39 @@ module axi_coherent_bridge #(
   logic b_fire;
   assign b_fire = o_axi_bvalid && i_axi_bready;
 
-  logic [WRITE_BURSTS-1:0] wbt_done_n;
   logic [OutBits-1:0] wbt_out_n[WRITE_BURSTS];
-  logic [WbtCountBits-1:0] wbt_count_n_hold, wbt_count_n_pop;
-  logic [WbtBits-1:0] wbt_head_pop;
-  logic b_ready_next_hold, b_ready_next_pop, b_ready_next;
   always_comb begin
-    wbt_done_n = wbt_done_q;
-    if (aw_q_valid) wbt_done_n[wbt_tail_q] = 1'b0;
-    if (w_burst_end) wbt_done_n[w_idx_q] = 1'b1;
     for (int k = 0; k < int'(WRITE_BURSTS); k++) begin
       wbt_out_n[k] = wbt_out_q[k] +
           OutBits'(w_seal_any && (w_idx_q == WbtBits'(k))) -
           OutBits'(resp_write && (w_id_burst_q[resp_sub] == WbtBits'(k)));
     end
   end
-  assign wbt_count_n_hold = wbt_count_q + WbtCountBits'(aw_q_valid);
-  assign wbt_count_n_pop = wbt_count_q + WbtCountBits'(aw_q_valid) - WbtCountBits'(1);
-  assign wbt_head_pop = wbt_head_q + 1'b1;
-  assign b_ready_next_hold = (wbt_count_n_hold != '0) && wbt_done_n[wbt_head_q] &&
-      (wbt_out_n[wbt_head_q] == '0);
-  assign b_ready_next_pop = (wbt_count_n_pop != '0) && wbt_done_n[wbt_head_pop] &&
-      (wbt_out_n[wbt_head_pop] == '0);
-  assign b_ready_next = b_fire ? b_ready_next_pop : b_ready_next_hold;
+
+  // Decide which burst will be at the head after a possible B transfer.
+  // An incoming AW clears its done bit before the last W beat can set it.
+  logic [WbtBits-1:0] next_head;
+  logic [WbtCountBits-1:0] next_count;
+  logic beats_done, last_at_head, seal_at_head;
+  assign next_head = wbt_head_q + WbtBits'(b_fire);
+  assign next_count = wbt_count_q + WbtCountBits'(aw_q_valid) - WbtCountBits'(b_fire);
+  assign beats_done = wbt_done_q[next_head] && !(aw_q_valid && wbt_tail_q == next_head);
+  assign last_at_head = w_burst_end && w_idx_q == next_head;
+  assign seal_at_head = w_seal_any && w_idx_q == next_head;
+
+  // A line response subtracts one and sealing a nonempty line adds one.
+  // Test the head count for zero with and without that addition before
+  // the write strobes arrive. Include wrap at the counter's full width.
+  logic [OutBits-1:0] outstanding;
+  logic response_at_head;
+  (* keep = "true" *) logic empty_without_seal, empty_with_seal;
+  assign outstanding = wbt_out_q[next_head];
+  assign response_at_head = resp_write && w_id_burst_q[resp_sub] == next_head;
+  assign empty_without_seal = response_at_head ? outstanding == OutBits'(1) : outstanding == '0;
+  assign empty_with_seal = response_at_head ? outstanding == '0 : &outstanding;
+  logic b_ready_next;
+  assign b_ready_next = (next_count != '0) && (beats_done || last_at_head) &&
+      (seal_at_head ? empty_with_seal : empty_without_seal);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
