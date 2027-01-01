@@ -1265,6 +1265,10 @@ module frost_cache #(
   // flush walk.
   logic [DATA_READ_LATENCY-1:0] rp_valid_q;
   logic [DATA_READ_LATENCY-1:0] rp_victim_q;
+  logic [DATA_READ_LATENCY-1:0] rp_valid_d, rp_victim_d;
+  // One copy of the last stage's read purpose per 64 bits of response data.
+  localparam int unsigned RespGroups = (LineBits + 63) / 64;
+  (* dont_touch = "true" *) logic [RespGroups-1:0] rp_data_valid_q, rp_data_victim_q;
   logic [UP_ID_BITS-1:0] rp_id_q[DATA_READ_LATENCY];
   logic [WbBits-1:0] rp_wb_q[DATA_READ_LATENCY];
 
@@ -1336,26 +1340,37 @@ module frost_cache #(
     end
   end
 
+  always_comb begin
+    rp_valid_d[0]  = rp_push;
+    rp_victim_d[0] = rp_push_victim;
+    for (int k = 1; k < int'(DATA_READ_LATENCY); k++) begin
+      rp_valid_d[k]  = rp_valid_q[k-1];
+      rp_victim_d[k] = rp_victim_q[k-1];
+    end
+    // The L1s' stage after a T read, where W holds its operation: keep a
+    // read hit's line and a dirty victim's, and mark the victims.
+    if (ParallelWayRead) begin
+      rp_valid_d[RpKeepStage]  = rp_valid_q[0] && (rp_victim_q[0] || w_reads_data);
+      rp_victim_d[RpKeepStage] = rp_victim_q[0] || (w_op_q != W_READ_HIT);
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      rp_valid_q  <= '0;
-      rp_victim_q <= '0;
+      rp_valid_q       <= '0;
+      rp_victim_q      <= '0;
+      rp_data_valid_q  <= '0;
+      rp_data_victim_q <= '0;
     end else begin
-      rp_valid_q[0]  <= rp_push;
-      rp_victim_q[0] <= rp_push_victim;
-      rp_id_q[0]     <= rp_push_id;
-      rp_wb_q[0]     <= rp_push_wb;
+      rp_valid_q       <= rp_valid_d;
+      rp_victim_q      <= rp_victim_d;
+      rp_data_valid_q  <= {RespGroups{rp_valid_d[DATA_READ_LATENCY-1]}};
+      rp_data_victim_q <= {RespGroups{rp_victim_d[DATA_READ_LATENCY-1]}};
+      rp_id_q[0]       <= rp_push_id;
+      rp_wb_q[0]       <= rp_push_wb;
       for (int k = 1; k < int'(DATA_READ_LATENCY); k++) begin
-        rp_valid_q[k]  <= rp_valid_q[k-1];
-        rp_victim_q[k] <= rp_victim_q[k-1];
-        rp_id_q[k]     <= rp_id_q[k-1];
-        rp_wb_q[k]     <= rp_wb_q[k-1];
-      end
-      // The L1s' stage after a T read, where W holds its operation: keep a
-      // read hit's line and a dirty victim's, and mark the victims.
-      if (ParallelWayRead) begin
-        rp_valid_q[RpKeepStage]  <= rp_valid_q[0] && (rp_victim_q[0] || w_reads_data);
-        rp_victim_q[RpKeepStage] <= rp_victim_q[0] || (w_op_q != W_READ_HIT);
+        rp_id_q[k] <= rp_id_q[k-1];
+        rp_wb_q[k] <= rp_wb_q[k-1];
       end
     end
   end
@@ -1402,15 +1417,31 @@ module frost_cache #(
   logic                mshr_resp_any;
   logic [MshrBits-1:0] mshr_resp_sel;
   logic                mshr_resp_fire;
-  // Selects the response line among the MSHR payloads: replicated so the
-  // wide response mux sits near a copy.
+  // Arbitration, ID and error use the original choice. Each group of data
+  // bits gets the same choice on the same edge, including a held response.
   (* max_fanout = 64 *)logic [NUM_MSHR-1:0] mshr_resp_onehot_q;
-  logic [NUM_MSHR-1:0] mshr_in_resp_next;
-  always_comb begin
-    mshr_resp_any = |mshr_resp_onehot_q;
-    mshr_resp_sel = '0;
+  logic [NUM_MSHR-1:0] mshr_in_resp_next, mshr_resp_onehot_d;
+  logic [MshrBits-1:0] mshr_data_sel[RespGroups];
+  logic mshr_resp_advance;
+  function automatic logic [MshrBits-1:0] resp_index(input logic [NUM_MSHR-1:0] choice);
+    resp_index = '0;
     for (int i = 0; i < int'(NUM_MSHR); i++) begin
-      if (mshr_resp_onehot_q[i]) mshr_resp_sel = mshr_resp_sel | MshrBits'(i);
+      if (choice[i]) resp_index = resp_index | MshrBits'(i);
+    end
+  endfunction
+  assign mshr_resp_any = |mshr_resp_onehot_q;
+  assign mshr_resp_sel = resp_index(mshr_resp_onehot_q);
+  for (genvar g = 0; g < int'(RespGroups); g++) begin : gen_resp_group
+    if (NUM_MSHR > 1) begin : gen_pick
+      // Slot zero contributes no bits to the index.
+      (* dont_touch = "true" *) logic [NUM_MSHR-1:1] mshr_pick_q;
+      always_ff @(posedge i_clk) begin
+        if (i_rst) mshr_pick_q <= '0;
+        else if (mshr_resp_advance) mshr_pick_q <= mshr_resp_onehot_d[NUM_MSHR-1:1];
+      end
+      assign mshr_data_sel[g] = resp_index({mshr_pick_q, 1'b0});
+    end else begin : gen_only_slot
+      assign mshr_data_sel[g] = '0;
     end
   end
 
@@ -1446,7 +1477,10 @@ module frost_cache #(
       probe_ack_fire ? probe_id_q[probe_ack_sel] :
       ack_pop ? ack_id_q[ack_rd_q[UP_ID_BITS-1:0]] :
       (mshr_resp_is_waiter ? mshr_waiter_id_q[mshr_resp_sel][0] : mshr_id_q[mshr_resp_sel]);
-  assign o_up_resp_rdata = resp_data_now ? data_rdata : mshr_data_q[mshr_resp_sel];
+  for (genvar gb = 0; gb < int'(LINE_BYTES); gb++) begin : gen_resp_byte
+    assign o_up_resp_rdata[gb*8+:8] = (rp_data_valid_q[gb/8] && !rp_data_victim_q[gb/8]) ?
+        data_rdata[gb*8+:8] : mshr_data_q[mshr_data_sel[gb/8]][gb*8+:8];
+  end
   assign o_up_resp_error = mshr_resp_fire && mshr_error_q[mshr_resp_sel];
 
   // ===========================================================================
@@ -1718,11 +1752,13 @@ module frost_cache #(
               (mshr_resp_is_waiter ? !mshr_more_waiters[i] : !mshr_has_waiter[i]))));
     end
   end
+  assign mshr_resp_advance = !mshr_resp_any || mshr_resp_fire;
+  assign mshr_resp_onehot_d = next_mshr(mshr_in_resp_next, mshr_resp_any, mshr_resp_sel);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       mshr_resp_onehot_q <= '0;
-    end else if (!mshr_resp_any || mshr_resp_fire) begin
-      mshr_resp_onehot_q <= next_mshr(mshr_in_resp_next, mshr_resp_any, mshr_resp_sel);
+    end else if (mshr_resp_advance) begin
+      mshr_resp_onehot_q <= mshr_resp_onehot_d;
     end
   end
 
@@ -2588,6 +2624,11 @@ module frost_cache #(
       p_ack_push_is_write_decode :
       assert (ack_push == (t_done && (t_is_write_hit || (t_is_alloc && t_write_q) || t_is_merge)));
       p_mshr_resp_onehot_exact : assert (mshr_resp_onehot_q == resp_onehot_ref);
+      p_response_valid_copies : assert (rp_data_valid_q == {RespGroups{rp_out_valid}});
+      p_response_victim_copies : assert (rp_data_victim_q == {RespGroups{rp_out_victim}});
+      for (int g = 0; g < int'(RespGroups); g++) begin
+        p_mshr_response_copy : assert (mshr_data_sel[g] == mshr_resp_sel);
+      end
       if (w_valid_q) begin
         p_w_payload_exact :
         assert ({w_set_q, w_tag_q, w_line_q, w_write_q, w_wdata_q, w_wstrb_q, w_id_q, w_maint_q,
