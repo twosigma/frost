@@ -30,7 +30,7 @@ no safety result. Run the matching safety task separately.
 | `head_grant` | `vec_head_mmu:run_hold_prove` | Can the second index lose its grant across a head mismatch and regain it after rematch? The two-element cover driver leaves the grant free. |
 | `head_cancellation` | `vec_head_prepare:prepare_bmc` | Can a cancelled walk reply late, a reply meet invalidation, or an uncached fallback obtain the port? |
 | `vmu_data` | `vec_vmu_ctx:route_bmc`, `route_v512_bmc`, `ctx_fast_bmc`, `err_fast_bmc` | Can a changed nonzero byte reach a store, including after an overwrite? Can a grant stall and recover, or a load fail while its store waits? |
-| `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Can the queue see a conflict beyond the first register, a mask dependency, another reader, a gather during an FP write, or a flush or error on promotion? |
+| `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Which owner conflicts are impossible under the queue bindings? |
 | `array_lane` | `coherence_array_equiv:coh_array_equiv_bmc` and its BRAM, UltraRAM and hit-port data jobs | Can a held hit after a partial write actually enable data comparison? The enabled jobs choose a trace-constant byte and require a distinct written neighbor. |
 | `pd_operands:backing_bmc` | `pd_backing_redirect:bmc` | Can slot 1's predecoded bits 24 through 20 disagree with the instruction without `a_slot1_rs2`? |
 | `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction when `a_slot2_rs2` no longer constrains IF's bits 24 through 20? |
@@ -77,12 +77,22 @@ pytest parametrization, CI result reuse, the default CLI run and a bare
 
 ## Input contracts and measured bounds
 
-The FP queue model excludes v0 dependencies, head reads, flushes and response
-errors. These four goals make `fixed_inputs_cover` a negative control.
-`owner_cover` also asks for a conflict beyond the first register. Four
-32-bit elements fill one 128-bit register, so clearing its bit leaves no
-later register. The search timed out during step 12. The independent
-gather witness keeps these restrictions.
+The cached store walk drives a store and a load. It keeps the scalar
+store queue empty, disables TLB invalidation and issues no vector move.
+`store_walk_clients:cover` witnesses a VMU grant and a late store
+response during preparation of the load. `exclude_bmc` checks the
+other five events through the same 75 frames. It excludes service of
+the head and move clients, contention, a scalar delay and invalidation
+during a walk. These conclusions apply only to this program.
+
+The FP queue model excludes v0 dependencies, head reads, flushes and
+response errors. Each load writes four 32-bit elements at VLEN 128.
+Removing the lowest register from its mask leaves no second register
+that could conflict with the FP owner. `fp_owners:exclusions_prove`
+checks all five exclusions by induction on the same inputs as
+[`fp_store_gather:gather_cover`](../fp_store_gather.sby). That cover
+still witnesses a promoted store gathering during an FP write. The
+three `fp_owners` searches in the historical table below are retired.
 
 In `array_lane:nolane_cover`, the held pair was reached at step 13 but
 `DATA_BYTE=-1` disables the comparison. The enabled local searches choose

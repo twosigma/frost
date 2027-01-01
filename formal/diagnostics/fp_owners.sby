@@ -1,20 +1,17 @@
 [tasks]
-owner_cover
-fixed_inputs_cover
-gather_cover
+exclusions_prove
 
 [options]
-mode cover
-depth 20
-owner_cover: timeout 600
-fixed_inputs_cover: timeout 600
-gather_cover: timeout 1260
+mode prove
+depth 2
+timeout 600
 
 [engines]
 smtbmc boolector
 
 [script]
-# Preserve queue_bmc's cutpoints and both owner summary assertions.
+# Check both owner summaries at elaboration and retain the five
+# exclusions for induction under the same cutpoints as queue_bmc.
 read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DVEC_FP_MEM_OVERLAP_QUEUE -DVEC_FP_OWNER_WITNESS --blackboxed-module vec_engine --blackboxed-module vec_head_mmu riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_fp_mem_overlap_formal.sv
 hierarchy -top vec_unit
 script free_undefined.ys
@@ -22,17 +19,16 @@ cutpoint -blackbox
 cutpoint w:cpush_valid_q w:cpush_entry_q w:cpush_meta_q w:cpush_vd_q w:cpush_wlog2_q w:varith_commit_only
 setundef -undriven -anyseq
 prep -top vec_unit -flatten
-select -assert-count 12 t:$check r:FLAVOR=assert %i
-chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d
-select -assert-count 6 t:$check r:FLAVOR=cover %i
-# Keep the promoted store separate from the probes for excluded clients.
-owner_cover: chformal -cover -remove c:*c_witness_gather
-owner_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
-# Isolate direct exclusions from the tail mask, which is computed in RTL.
-fixed_inputs_cover: chformal -cover -remove c:*c_witness_gather c:*c_witness_tail
-fixed_inputs_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-gather_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_gather %d
-gather_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+select -assert-count 17 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=assert %i c:*p_excluded_* %i
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_excluded_* %d
+chformal -cover -remove
+setattr -unset keep
+opt_clean -purge
+# Resolve the descriptor mask ROM before induction starts from free state.
+memory_map -keepdc
+opt -fast -keepdc -purge
+select -assert-count 5 t:$check r:FLAVOR=assert %i
 
 [files]
 ../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

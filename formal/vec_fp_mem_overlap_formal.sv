@@ -391,25 +391,25 @@ module vec_fp_mem_overlap_formal #(
   wire tail_load_behind_store = vmem_tail_valid_q && !tail_is_store && vmem_desc_valid_q &&
       vmem_desc_is_store_q && !backend_wr_mask_q[watch_reg];
 `ifdef VEC_FP_OWNER_WITNESS
-  // Check a newly queued tail. Remove the lowest register from its mask
-  // to isolate a conflict outside the first register.
+  // A four-element load fits one register at VLEN 128. The queue
+  // contract also excludes masked pushes, head reads, errors and flushes.
   wire [31:0] later_regs = tail_mask & (tail_mask - 32'd1);
   logic promoted_store_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) promoted_store_q <= 1'b0;
     else if (vmu_accept) promoted_store_q <= promoted_q && vmem_desc_is_store_q;
     if (past_valid && !i_rst) begin
-      c_witness_tail :
-      cover ($past(
+      p_excluded_tail :
+      assert (!($past(
           !i_rst && desc_launch_valid
       ) && vmem_tail_valid_q && !tail_is_store && |(later_regs & fp_rw_union) &&
-          !(|(tail_mask & ~later_regs & fp_rw_union)));
-      c_witness_mask : cover (cpush_valid_q && push_rd_v0 && vmu_load_mask[0]);
-      c_witness_head : cover (vhead_vrf_read_req && (vmu_xr_en || vmu_xw_en));
+          !(|(tail_mask & ~later_regs & fp_rw_union))));
+      p_excluded_mask : assert (!(cpush_valid_q && push_rd_v0 && vmu_load_mask[0]));
+      p_excluded_head : assert (!(vhead_vrf_read_req && (vmu_xr_en || vmu_xw_en)));
+      p_excluded_error :
+      assert (!(vmu_accept && vmem_tail_valid_q && i_lc_resp_valid && i_lc_resp_error));
+      p_excluded_flush : assert (!(vmu_accept && vmem_tail_valid_q && i_flush_all));
       c_witness_gather : cover (promoted_store_q && vmu_xr_en && f_write);
-      c_witness_error :
-      cover (vmu_accept && vmem_tail_valid_q && i_lc_resp_valid && i_lc_resp_error);
-      c_witness_flush : cover (vmu_accept && vmem_tail_valid_q && i_flush_all);
     end
   end
 `endif

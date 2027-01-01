@@ -7148,8 +7148,8 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "diagnostics/store_walk_clients.sby",
-            "Individual VRF clients and contention during the certified store and walk",
-            tasks=("cover",),
+            "VMU read and late response with five exclusions on the cached store walk",
+            tasks=("cover", "exclude_bmc"),
         ),
         FormalTarget(
             "diagnostics/head_grant.sby",
@@ -7178,8 +7178,8 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "diagnostics/fp_owners.sby",
-            "Queued FP and memory overlap with a second segment, mask, head or error",
-            tasks=("owner_cover", "fixed_inputs_cover", "gather_cover"),
+            "The queue contract excludes later registers, v0 reads, head reads and recovery",
+            tasks=("exclusions_prove",),
         ),
         FormalTarget(
             "diagnostics/array_lane.sby",
@@ -11582,8 +11582,8 @@ SBY_TASKS = [
     ),
     ("overwrite_program_bmc", "All route checks for the aligned overwrite program."),
     (
-        "fixed_inputs_cover",
-        "Mask, head access, flush or error with the queue bindings.",
+        "exclusions_prove",
+        "Five excluded FP owner conflicts under the queue bindings.",
     ),
     (
         "overwrite_long_cover",
@@ -11591,8 +11591,8 @@ SBY_TASKS = [
     ),
     ("error_wait_cover", "A line error while the dependent store waits."),
     (
-        "owner_cover",
-        "Conflict beyond the first register, v0, head access or recovery during promotion.",
+        "exclude_bmc",
+        "Five excluded client, contention and walk events through frame 74.",
     ),
     ("gather_cover", "A promoted store gathers a register beside an FP write."),
     ("nolane_cover", "A data comparison in the metadata-only configuration."),
@@ -13515,8 +13515,8 @@ LOCAL_FORMAL_TARGETS.extend(
     [
         FormalTarget(
             "pd_history_legacy_reach.sby",
-            "Can the PD twin candidate save the history of a decoded JAL?",
-            tasks=("cover",),
+            "PD decodes a JAL without saving its history when JAL entries are disabled",
+            tasks=("prove", "cover"),
         ),
         FormalTarget(
             "pd_history_reach.sby",
@@ -15620,6 +15620,68 @@ def test_local_safety_companions() -> None:
             assert witness.options["vcd_sim"] == "on"
 
 
+def test_fp_owner_exclusions() -> None:
+    """Prove excluded events under the same inputs as the promoted store witness."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = directory / "diagnostics"
+    witness = sby_config.source(directory / "fp_store_gather.sby").task("gather_cover")
+    proof = sby_config.source(local / "fp_owners.sby").task("exclusions_prove")
+    assert proof.options["mode"] == "prove"
+    assert {k: (local / v).resolve() for k, v in proof.files.items()} == {
+        k: (directory / v).resolve() for k, v in witness.files.items()
+    }
+    checks = proof.commands(local)
+    boundary = next(i for i, cmd in enumerate(checks) if cmd[0] == "chformal")
+    assert checks[:boundary] == witness.commands(directory)[:boundary]
+    assert (
+        checks[boundary]
+        == (
+            "chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_excluded_* %d"
+        ).split()
+    )
+    assert checks[-1] == "select -assert-count 5 t:$check r:FLAVOR=assert %i".split()
+
+
+def test_disabled_jal_history() -> None:
+    """A decoded JAL exercises the guard for the disabled history write."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "pd_history_legacy_reach.sby")
+    proof, witness = source.task("prove"), source.task("cover")
+    assert proof.options["mode"] == "prove"
+    assert witness.options["mode"] == "cover"
+    commands = witness.commands(directory)
+    assert proof.files == witness.files
+    assert proof.commands(directory) == commands + [["chformal", "-cover", "-remove"]]
+    for kind in ("assert", "cover"):
+        assert f"select -assert-count 1 t:$check r:FLAVOR={kind} %i".split() in commands
+
+
+def test_store_walk_clients() -> None:
+    """Use the store walk inputs for both witnesses and the five exclusions."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = directory / "diagnostics"
+    diagnostic = sby_config.source(local / "store_walk_clients.sby")
+    safety = sby_config.source(directory / "vec_unit_prepare.sby").task(
+        "store_walk_bmc"
+    )
+    witness, excluded = diagnostic.task("cover"), diagnostic.task("exclude_bmc")
+    assert (
+        witness.options["depth"] == excluded.options["depth"] == safety.options["depth"]
+    )
+    assert witness.files == excluded.files
+    for name, source in witness.files.items():
+        assert (local / source).resolve() == (directory / safety.files[name]).resolve()
+    commands = witness.commands(local)
+    assert excluded.commands(local)[:-3] == commands
+    assert excluded.commands(local)[-2] == (
+        "select -assert-count 5 t:$check r:FLAVOR=assert %i".split()
+    )
+    assert "select -assert-count 2 t:$check r:FLAVOR=cover %i".split() in commands
+    commands[0].remove("-DVEC_UNIT_CLIENT_WITNESS")
+    end = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
+    assert commands[:end] == safety.commands(directory)[:end]
+
+
 def test_in_contract_diagnostic_models() -> None:
     """Keep the CI cases on their diagnostic models and premise probes local."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -15628,7 +15690,7 @@ def test_in_contract_diagnostic_models() -> None:
     local_only = {
         "array_lane": {"nolane_cover"},
         "bridge_address": {"bmc"},
-        "fp_owners": {"owner_cover", "fixed_inputs_cover"},
+        "fp_owners": {"exclusions_prove"},
         "lq_identity": {"bmc"},
         "pd_operands": {"backing_bmc", "pd_source_bmc"},
         "vmu_data": {"overwrite_cover", "overwrite_long_cover", "route_long_bmc"},
@@ -15638,7 +15700,6 @@ def test_in_contract_diagnostic_models() -> None:
 
     for target, diagnostic in (
         ("bridge_requests", "bridge_address"),
-        ("fp_store_gather", "fp_owners"),
         ("vmu_forwarding", "vmu_data"),
     ):
         ci = sby_config.source(directory / f"{target}.sby")
@@ -19824,12 +19885,26 @@ def test_local_formal_targets() -> None:
             )
             check_formal_input_contract(target.name, task, directory, cfg)
             script = cfg.sections(directory)["[script]"]
-            assert all(
-                line.startswith("chformal -cover -remove ")
-                or line.startswith("chformal -assume -remove c:*a_")
-                for line in script
-                if line.startswith("chformal ")
-            )
+            removals = [line for line in script if line.startswith("chformal ")]
+            # These two partitions retain exactly the five exclusions.
+            # Their companions keep the original safety assertions.
+            if (target.name, task) == ("fp_owners", "exclusions_prove"):
+                assert removals == [
+                    "chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_excluded_* %d",
+                    "chformal -cover -remove",
+                ]
+            elif (target.name, task) == ("store_walk_clients", "exclude_bmc"):
+                assert removals == [
+                    "chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d",
+                    "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_excluded_* %d",
+                    "chformal -cover -remove",
+                ]
+            else:
+                assert all(
+                    line.startswith("chformal -cover -remove ")
+                    or line.startswith("chformal -assume -remove c:*a_")
+                    for line in removals
+                )
             assert any(
                 re.fullmatch(
                     r"select -assert-count [1-9]\d* t:\$check r:FLAVOR=assert %i", line
