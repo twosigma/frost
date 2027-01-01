@@ -426,9 +426,10 @@ heaps must stay below the table too, as the repository's links keep them.
 
 The purecap OpenSBI and U-Boot run on that bitstream as well when they are built
 with `make -C sw/uboot firmware FROST_PURECAP=1 FROST_PURECAP_HYBRID=1`. U-Boot
-then starts an integer kernel with `booti`, in integer pointer mode. The packer's
-`--extra FILE@ADDRESS` preloads a kernel and an initramfs beside U-Boot, and
-`sw/uboot/configs/frost_purecap_linux.config` builds a U-Boot that starts them.
+then starts an ordinary riscv64 kernel with `booti`, in integer pointer mode.
+The packer's `--extra FILE@ADDRESS` preloads a kernel and an initramfs beside
+U-Boot, and `sw/uboot/configs/frost_purecap_linux.config` builds a U-Boot that
+starts them.
 For a bitstream with the vector unit add `VECTOR=1`, which makes the device tree
 name V as `linux_boot --vector` does; `FPGA_CPU_CLK_FREQ` names a clock other
 than the one `build.py` takes for that design (125 MHz, or 100 MHz without
@@ -503,7 +504,7 @@ Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
 
 Use the FPGA configuration's ISA switches when building the vector DTB.
-The vector tree lists all six matrix extensions by default.
+The vector tree lists the six implemented matrix extensions by default.
 Use `FROST_LINUX_ZVVM=0` to omit them.
 Setting `FROST_VECTOR_DOT4=0` omits both `zvdot4a8i` and `zvqdotq` from
 `riscv,isa` and `riscv,isa-extensions`. The programmer checks vector presence

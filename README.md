@@ -11,11 +11,11 @@ Linux.
 
 The core implements RV64GC with bit manipulation, vectors and vector crypto
 ([full list](hw/rtl/README.md#supported-risc-v-extensions)). It also implements
-RISC-V's matrix instructions and [RVY](#rvy-cheri), the RISC-V form of CHERI
-capabilities. The specifications of both are still drafts. On the AMD Alveo
-X3522PV card (X3 below) it boots Debian 13 with the distribution's unmodified
-riscv64 kernel and FROST's loadable NIC driver, mounting an NFS root over the
-10 Gigabit Ethernet controller.
+[RVY](#rvy-cheri), the RISC-V form of CHERI capabilities, and parts of the
+Integrated Matrix Extension (IME). Both specifications are drafts. On the AMD
+Alveo X3522PV (X3), Debian 13 boots with the unmodified 7.3 kernel from
+Debian's backports. The boot image loads FROST's network driver and mounts the
+NFS root over 10 Gigabit Ethernet.
 
 [![FROST architecture: two-wide out-of-order RISC-V CPU with a vector unit and RVY (CHERI) capabilities, Sv39 translation, the X3 cache hierarchy and tag controller, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -27,9 +27,10 @@ The X3 configuration.
   target the [RVA23U64 profile](verif/README.md#profile-strings). Conformance
   testing is [not finished](verif/README.md#non-h-rva23-target), and there is no
   hypervisor extension.
-- Vector registers of 128, 256 or 512 bits (256 on the X3). The matrix
-  instructions multiply tiles held in them and follow version 0.9.0 of the draft
-  specification ([vector unit](fpga/README.md#vector-unit)).
+- Vector registers of 128, 256 or 512 bits (256 on the X3). FROST loads and
+  stores matrix tiles in vector registers. It accumulates INT4, INT8 or INT16
+  products in INT32 and BF16 products in FP32. These `Zvvm` instructions follow
+  draft IME version 0.9.0 ([vector unit](fpga/README.md#vector-unit)).
 - CHERI capabilities of 128 bits in registers and memory, with tags in the caches
   and DDR ([RVY](#rvy-cheri)).
 - 64 KiB L1I, 128 KiB L1D and 2 MiB L2 on the X3. DMA is coherent with the data
@@ -44,7 +45,8 @@ The X3 configuration.
   random instruction sequences.
 - Source-level debugging over JTAG with GDB, or from
   [VS Code](tools/vscode-frost/README.md).
-- An OpenROAD RTL-to-GDS flow on FreePDK45 ([ASIC guide](asic/README.md)).
+- OpenROAD estimates chip area and timing on FreePDK45. Its simplified netlist
+  cannot reliably run software or verify the CPU ([ASIC guide](asic/README.md)).
 
 ## CoreMark®
 
@@ -117,8 +119,10 @@ The program prints to the board's UART at 115200 baud, 8N1. The
 [CHERI](https://www.cl.cam.ac.uk/research/security/ctsrd/cheri/) replaces pointers
 with capabilities, which carry bounds, permissions and a validity tag. The CPU
 checks them on instruction fetches and data accesses. RVY is the RISC-V extension
-for this. Its [specification](https://github.com/riscv/riscv-cheri) is still a
-draft, and FROST follows version 0.9.10.1.
+for this. FROST follows draft version 0.9.10.1 of the
+[RISC-V CHERI specification](https://github.com/riscv/riscv-cheri) with selected
+corrections through
+[`f24621e3`](https://github.com/riscv/riscv-cheri/commit/f24621e3afec059dc7a20f940e7df6a6ec6198a1).
 
 Implemented:
 
@@ -126,8 +130,8 @@ Implemented:
   sealing, capability atomics in cached DDR, and the local and global
   capabilities of `Zylg`.
 - `Zyhybrid`: the core starts in integer pointer mode, where existing RISC-V
-  software runs unchanged. Firmware enables capability pointer mode for the
-  operating system, which enables it for user programs.
+  software runs unchanged. The operating system can enable RVY for user programs
+  if firmware enables it first.
 - Checks on instruction fetch, on scalar loads and stores, and on each active
   element of a vector or matrix access.
 - One tag per 16 bytes, carried through the L1D and L2 caches and stored in the
@@ -143,11 +147,12 @@ Not implemented:
   uncached pages.
 - Tags in vector registers. A capability copied with vector loads and stores
   loses its tag.
-- An operating system that uses capabilities. Debian runs as integer code, and
-  the repository has no CheriBSD or CHERI Linux setup.
+- An operating system that uses capabilities. Debian runs in integer pointer
+  mode, and the repository has no CheriBSD or CHERI Linux setup.
 
-CI proves that the functions for decoding and setting bounds and for reading
-permissions match SystemVerilog generated from the CHERI Alliance's Sail model
+CI proves that bounds decoding, bounds setting and permission reads match a
+SystemVerilog reference. It is generated from upstream Sail RISC-V merged with
+the CHERI Alliance's model
 ([formal guide](formal/README.md#execution-units-and-cdb)). TestRIG does not
 compare capability instructions yet.
 

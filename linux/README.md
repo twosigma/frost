@@ -16,12 +16,12 @@
 
 # FROST Linux
 
-FROST boots Debian 13 on the Alveo X3 and VCU118 with Debian's unmodified
-riscv64 kernel. OpenSBI starts the kernel in S-mode, where it runs with Sv39
-paging. The kernel's initramfs loads the FROST NIC driver as a module and
-mounts the root filesystem over NFS through that NIC. Without an NFS root,
-the image boots a small Buildroot test initramfs instead, which CI also boots
-under QEMU.
+FROST boots Debian 13 on the Alveo X3 and VCU118 with the unmodified riscv64 7.3
+kernel from Debian's backports. OpenSBI starts the kernel in S-mode, where it
+runs with Sv39 paging. The kernel's initramfs loads the FROST NIC driver as a
+module and mounts the root filesystem over NFS through that NIC. Without an NFS
+root, the image boots a small Buildroot test initramfs instead, which CI also
+boots under QEMU.
 
 To set up a board, follow the [Debian setup guide](../docs/debian_nfsroot.md).
 To build the test image, see the [Buildroot tree](buildroot-external/README.md).
