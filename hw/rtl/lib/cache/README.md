@@ -1160,6 +1160,10 @@ Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
 The home's probe, tag, update and PutAck arbiters use their captured
 selection for validity. Each selected source holds its offer through acceptance.
+For an absorbed reply, the engine saves the put ID and epoch for PutAck.
+The held probe address and transaction ID supply the matching fields.
+The reply check requires hart zero, and only a successful absorption can
+produce this acknowledgement.
 An idle engine that receives `i_work_valid` without an error offers its tag
 lookup on that dispatch cycle and holds the offer in `Lookup` until the tag
 arbiter accepts it. With `PARALLEL_READ`, an engine lookup that needs data
@@ -1186,14 +1190,18 @@ arrival edge; the other offers wait ready in their buffers, which the grant
 register serves in rotation. Each engine registers its result handshake
 (`result_taken_q`) and leaves `Result` on the next cycle, offering nothing
 meanwhile, so the handshake loads one flop per engine rather than the
-engine's phase and write-data enables. An idle grant register loads on every
+engine's phase or the image registers. A free engine samples the write data
+on each edge. The dispatch edge captures the same packet as the control
+fields, and the engine holds the bytes while busy.
+An idle grant register loads on every
 cycle (a ready buffer's grant, else the presented result) and is selected
 when a buffer is ready or an engine offers.
 A stop reaches the home through one flop. A home failure stops the home on
 the edge that sets its fatal indication, and the fatal stop input takes effect
 on the cycle after it rises. The stop suppresses probe and PutAck validity and
 further array requests. Internal home and engine state changes are qualified
-by that stop alone, because reset clears every register they update.
+by that stop alone. Reset clears the control state, so a retained image or
+write payload cannot start work.
 Read arbitration selects pending read offers with its held one-hot mask in
 four-port groups, then combines the group results.
 Home stop clears its unaccepted selection. Accepted reads keep their tokens
@@ -1398,11 +1406,13 @@ a masked update can proceed while its read result travels to the engine.
 An unresolved parallel read holds every way of its set.
 Resident data reads overlap
 probes. Dirty probe bytes override the resident snapshot regardless of arrival
-order; DMA byte enables apply after that merge. The final service edge
+order. DMA byte enables apply after that merge. The final service edge
 combines every completed input before the masked update or result becomes
-eligible; a write-ack handshake that completes the service selects last
-among the inputs of the DMA merge's enable. Error replies preserve dirty ownership. Probe replies have
-separate ownership from CPU reads, pending stores and PutM presentation.
+eligible. The engine prepares separate byte masks for service with and
+without an acknowledgement. Only the first mask needs the write-ack
+handshake to enable the merge. Error replies preserve dirty ownership.
+Probe replies have separate ownership from CPU reads, pending stores and
+PutM presentation.
 A pending probe reply prevents local grant selection until R acceptance,
 except for a probe page filter answer. After its Lookup cycle, Idle can select
 local work while R waits, unless another probe waits on P.
@@ -1529,8 +1539,10 @@ without a data-array write. Fills and dirty replies reach the array before
 the home grants the read.
 A resident DMA write reads the L2 tag and writes its byte enables without
 reading the data array. A dirty probe supplies the complete private sector
-before those byte enables apply. The update preserves bytes outside its mask
-and every byte in the sibling sector. A miss reads the victim and fills the
+before those byte enables apply. The engine checks each address byte and
+both halves of the transaction ID in parallel, comparing at most three
+bits in each group. The update preserves bytes outside its mask and every
+byte in the sibling sector. A miss reads the victim and fills the
 requested row before applying the write. GrantAck has zero data.
 
 The home arbitrates held probe packets from engines and fill controls.

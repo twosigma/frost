@@ -100,6 +100,9 @@ covers: hierarchy -top coherence_l1d_home_cover
 script free_undefined.ys
 # Keep equivalent arbiter checks distinct until their proof stages are selected.
 joint: setattr -set keep 1 c:*p_valid_select
+# The engine acknowledgement has a constant error bit. Keep both of its checks
+# distinct for the metadata count.
+metadata: setattr -set keep 1 c:gen_route_engine_ack*.p_route_ack_error
 ~covers: prep -flatten -top coherence_l1d_home_formal
 covers: prep -flatten -top coherence_l1d_home_cover
 # Only the original CPU contracts remain; the L1D home contracts are absent.
