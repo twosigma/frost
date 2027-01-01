@@ -1226,6 +1226,12 @@ probe service and array update, so its G, C and U order nothing after it. A
 prefetch changes nothing a client sees, so it neither waits for nor orders
 other requests.
 
+The completion table records each slot's predecessors and the accepted
+U release separately on the same edge. The release masks its column
+in every row before the next dependency check. A per-slot flag records
+whether the resulting row is empty, so a release can make a waiter
+eligible on the next cycle even if the released slot is reused.
+
 With `FAST_D` the home has a second D port, which takes the hart cache's
 demands on the cycle they are presented (`coherence_d_fast_path`). Its
 readiness, `o_fast_ready`, reads registers only: the home is running, a main
@@ -1247,6 +1253,17 @@ after a fast admission but the demand itself, so the no-fill marks it sets on
 live prefetches of its block, also on that cycle, precede every prefetch
 dispatch. Write data and byte masks follow every header by one cycle
 (`D_DATA_LATE`).
+
+The completion table records the slot of each accepted header and writes
+the ordinary D port's 256 data bits and 32 mask bits to that row on the
+following edge. This works even when the fast port presents the next
+header. Dispatch reads one row of distributed RAM. A direct demand can
+be selected before that write. If the slot was idle on both preceding
+edges, a shared sample supplies the same early value as the endpoint.
+A DMA write always waits for its own data. Tags travel with the header.
+The parallel waiter records keep their full interface. The home uses
+only their identity, address and opcode, so synthesis can remove the
+unused per-slot data and mask registers.
 
 The coherent L2 hashes its set index with `coherence_l2_index.svh`. For
 `S = log2(sets)`, `W = log2(ways)` and `O = log2(line bytes)`, index bit `i`

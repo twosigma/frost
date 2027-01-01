@@ -211,7 +211,7 @@ module coherence_home_completions #(
   (* keep = "true" *) logic [SLOTS-1:0] completion_ready;
   logic [SLOTS-1:0] release_valid, release_ready, release_fire;
   logic [SLOTS-1:0] issued_q, buffer_owned_q, result_valid_q, pin_valid_q, error_q;
-  logic [SLOTS-1:0] predecessors_q[SLOTS];
+  logic [SLOTS-1:0] order_row_q[SLOTS], predecessors_q[SLOTS];
   logic [SLOTS-1:0] pred_clear_q, matching_cmo, follows_cmo_q;
   // A DMA request's result completes its effect on the sector: its bytes and
   // probe results are in the array, and it keeps no private copy. From the
@@ -301,7 +301,7 @@ module coherence_home_completions #(
   // U readiness also depends on the clients' comparisons, so the registers a
   // release clears take it last the same way: kept next states without a
   // release on the edge.
-  (* keep = "true" *) logic [SLOTS-1:0][SLOTS-1:0] predecessors_hold;
+  logic [SLOTS-1:0][SLOTS-1:0] predecessors_hold;
   (* keep = "true" *) logic [SLOTS-1:0] pred_clear_if_release, pred_clear_if_hold;
   (* keep = "true" *) logic [SLOTS-1:0] handed_hold, ready_hold, issued_hold, error_hold;
   coh_g_t grant_q, result, grant_payload;
@@ -649,7 +649,49 @@ module coherence_home_completions #(
   end
   assign o_work_valid = !i_fatal_stop && work_selected_q && (&work_group_unparked) &&
       !fast_cancel;
-  assign o_work = work[work_slot_q];
+  if (D_DATA_LATE) begin : gen_work_data
+    // A single header can be admitted per edge. Its data follows on i_d
+    // one cycle later, even when the fast port supplies the next header.
+    // The table reads just one payload for dispatch. The parallel waiter
+    // outputs still show the full endpoint records for standalone users.
+    (* ram_style = "distributed" *) logic [287:0] payload_q[1<<SlotBits];
+    logic [SlotBits-1:0] accepted_slot_q;
+    logic [SLOTS-1:0] idle_q, shared_q;
+    logic [287:0] shared_data_q;
+    coh_d_t selected;
+    // A four-way pick fits one six-input LUT. Read the flags in
+    // parallel groups before choosing the common sample or stored row.
+    localparam int unsigned Groups = (SLOTS + 3) / 4;
+    logic use_sample;
+    if (SLOTS <= 4) begin : gen_one_group
+      assign use_sample = shared_q[work_slot_q];
+    end else begin : gen_groups
+      (* keep = "true" *) logic [Groups-1:0] candidates;
+      for (genvar g = 0; g < Groups; g++) begin : gen_group
+        wire [3:0] flags = 4'(shared_q >> (4 * g));
+        assign candidates[g] = flags[work_slot_q[1:0]];
+      end
+      assign use_sample = candidates[work_slot_q[SlotBits-1:2]];
+    end
+    always_ff @(posedge i_clk) begin
+      accepted_slot_q <= FAST_D && !i_d_valid ? main_free_index : free_slot_index;
+      if (request_accepted_q) payload_q[accepted_slot_q] <= {incoming.mask, incoming.wdata};
+      // Endpoints sample data one edge after each idle cycle. For a slot
+      // still idle on the sampling edge this is a common bus sample. For
+      // a slot that took a header it is the indexed write above. Preserve
+      // even the early sample seen on a direct non-write dispatch.
+      idle_q <= ~live;
+      shared_q <= idle_q & ~live;
+      shared_data_q <= {incoming.mask, incoming.wdata};
+    end
+    always_comb begin
+      selected = work[work_slot_q];
+      {selected.mask, selected.wdata} = use_sample ? shared_data_q : payload_q[work_slot_q];
+    end
+    assign o_work = selected;
+  end else begin : gen_work_with_data
+    assign o_work = work[work_slot_q];
+  end
   assign o_work_tid = 6'(work_slot_q);
   assign o_work_buffer = work_buffer_q;
   assign o_work_counted = counted_q[work_slot_q];
@@ -889,7 +931,12 @@ module coherence_home_completions #(
   // The same for the fast request admitted on the previous edge (FAST_D).
   assign late_clear_if_hold = !(|(live & ~handed_q & late_orders));
   assign late_clear_if_release = !(|(live & ~handed_q & ~release_candidate & late_orders));
+  // Store the row before U acceptance and its released columns on the same
+  // edge. Decode the effective predecessors from these registers. This
+  // keeps U ready off every row's write path. The clear flags still take
+  // U ready last on that edge, so eligibility sees the release immediately.
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_clear_choice
+    assign predecessors_q[slot] = order_row_q[slot] & ~released_q;
     assign clear_if_hold[slot] = (predecessors_q[slot] & ~handed_q) == 0;
     assign clear_if_release[slot] = (predecessors_q[slot] & ~handed_q & ~release_candidate) == 0;
   end
@@ -1329,7 +1376,7 @@ module coherence_home_completions #(
         pred_clear_q <= '1;
         handed_q <= '0;
         for (int slot = 0; slot < SLOTS; slot++) begin
-          predecessors_q[slot] <= '0;
+          order_row_q[slot] <= '0;
           buffer_index_q[slot] <= '0;
           way_q[slot] <= '0;
         end
@@ -1395,7 +1442,7 @@ module coherence_home_completions #(
         end
         handed_q <= handed_hold & ~release_fire;
         for (int slot = 0; slot < SLOTS; slot++) begin
-          predecessors_q[slot] <= predecessors_hold[slot] & ~release_fire;
+          order_row_q[slot] <= predecessors_hold[slot];
           if (accept_request && free_slot_index == SlotBits'(slot))
             nofill_q[slot] <= incoming_prefetch && |(live & ~slot_prefetch & incoming_blocks);
           else if (accept_request && !incoming_prefetch && incoming_blocks[slot] && live[slot] &&
@@ -1436,7 +1483,7 @@ module coherence_home_completions #(
         pred_clear_q <= '1;
         handed_q <= '0;
         for (int slot = 0; slot < SLOTS; slot++) begin
-          predecessors_q[slot] <= '0;
+          order_row_q[slot] <= '0;
           buffer_index_q[slot] <= '0;
           way_q[slot] <= '0;
         end
@@ -1500,7 +1547,7 @@ module coherence_home_completions #(
         end
         handed_q <= handed_hold & ~release_fire;
         for (int slot = 0; slot < SLOTS; slot++) begin
-          predecessors_q[slot] <= predecessors_hold[slot] & ~release_fire;
+          order_row_q[slot] <= predecessors_hold[slot];
           if (accept_request && free_slot_index == SlotBits'(slot))
             nofill_q[slot] <= incoming_prefetch && |(live & ~slot_prefetch & incoming_blocks);
           else if (accept_request && !incoming_prefetch && incoming_blocks[slot] && live[slot] &&

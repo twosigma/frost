@@ -1567,6 +1567,25 @@ def test_vec_fp_sum_beat_ram(lanes: int, tmp_path: Path) -> None:
 
 
 @pytest.mark.synthesis
+def test_completion_dispatch_storage() -> None:
+    """Keep one indexed read of the delayed data and mask at dispatch."""
+    lib = "hw/rtl/lib/cache"
+    _evaluate_module(
+        "read_verilog",
+        "coherence_home_completions",
+        [f"{lib}/coherence_pkg.sv", f"{lib}/coherence_home_completions.sv"],
+        {"D_DATA_LATE": 1, "FAST_D": 1, "FAST_TAG_LAUNCH": 1, "RESULT_BY_ENGINE": 1},
+        [],
+        [
+            "memory_collect",
+            "select -assert-count 1 coherence_home_completions/t:$mem_v2 "
+            "a:ram_style=distributed %i r:WIDTH=288 %i r:SIZE=32 %i "
+            "r:RD_PORTS=1 %i r:WR_PORTS=1 %i",
+        ],
+    )
+
+
+@pytest.mark.synthesis
 def test_cache_flash_valid_storage() -> None:
     """Keep one write and two reads for all 2,048 instruction-cache valid bits."""
     lib = "hw/rtl/lib"

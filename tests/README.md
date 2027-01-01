@@ -6937,6 +6937,10 @@ queue that Vivado needs for RAM inference. At both FP lane counts,
 marked for distributed RAM with a whole-beat asynchronous read and
 a synchronous write.
 
+`test_completion_dispatch_storage` checks the 24-slot completion table
+with delayed D data. One distributed memory stores the 256-bit payload
+and 32-bit mask together, with one read at dispatch and one write.
+
 `test_cache_flash_valid_storage` checks that the 64 KiB instruction
 cache stores its per-way valid bits in one distributed memory. One
 read supplies the lookup and the other preserves the untouched bits
