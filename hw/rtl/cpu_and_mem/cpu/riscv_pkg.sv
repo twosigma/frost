@@ -3916,6 +3916,25 @@ package riscv_pkg;
     yrep_add = !d.malformed && ((d.e >= 6'd50) || (carry_e ? in1 : in0));
   endfunction
 
+  // yrep_inc for a sum that arrives with its operands, as AUIPC's precomputed
+  // one does. The carry that yrep_inc takes from two adders in series is the
+  // majority of three bits found side by side: a lies below the limit, the sum
+  // does not, and the mantissas carry out, which bit E + YMW of the sum shows.
+  // Where the sum has no such bit, from E = 50, every address is representable.
+  function automatic logic yrep_sum(input logic [XLEN-1:0] a, input logic [XLEN-1:0] inc,
+                                    input logic [XLEN-1:0] sum, input ydrv_t d);
+    logic [XLEN-1:0] carries, hi_mask, hi;
+    logic a_below, sum_above, carry, hi_ones;
+    carries = sum ^ a ^ inc;
+    a_below = (YMW'(a >> d.e) < d.r);
+    sum_above = (YMW'(sum >> d.e) >= d.r);
+    carry = 1'(carries >> (7'(d.e) + 7'(YMW)));
+    hi_ones = a_below ? (carry || sum_above) : (carry && sum_above);
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
+    hi = inc & hi_mask;
+    yrep_sum = !d.malformed && ((d.e >= 6'd50) || (hi_ones ? (hi == hi_mask) : (hi == '0)));
+  endfunction
+
   // The same check for replacing address a by address b.
   function automatic logic yrep_set(input logic [XLEN-1:0] a, input logic [XLEN-1:0] b,
                                     input ydrv_t d);
@@ -4986,7 +5005,7 @@ package riscv_pkg;
                                           input logic [XLEN-1:0] offset,
                                           input logic [XLEN-1:0] target);
     yauipc_result = {
-      pcc.drv ^ YDrvZero, pcc.ctag && yrep_inc(pc, offset, target, pcc.drv), pcc.meta, target
+      pcc.drv ^ YDrvZero, pcc.ctag && yrep_sum(pc, offset, target, pcc.drv), pcc.meta, target
     };
   endfunction
 
