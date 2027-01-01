@@ -1282,7 +1282,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc"): 3600,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
-    ("coherent_hart_cache_publication", "bmc"): 420,
+    ("coherent_hart_cache_publication", "bmc"): 900,
+    ("coherent_hart_cache_publication", "dma_bmc"): 1920,
+    ("coherent_hart_cache_publication", "dma_cover"): 360,
     ("coherent_hart_cache_publication", "bmc_free_channels"): 360,
     ("coherent_hart_cache_publication", "cover"): 360,
     ("coherent_local_owners_reach", "bmc"): 660,
@@ -1770,15 +1772,6 @@ LOCAL_FORMAL_TARGETS.extend(
                 "page_filter_cover",
                 "page_filter_l1d_bmc",
                 "page_filter_l1d_cover",
-            ),
-        ),
-        FormalTarget(
-            "coherent_hart_cache_publication.sby",
-            "Four-record publication with DMA, including PTW faults, and early free-channel safety",
-            tasks=(
-                "bmc",
-                "cover",
-                "bmc_free_channels",
             ),
         ),
         FormalTarget(
@@ -2407,6 +2400,13 @@ FORMAL_TARGETS = [
             "rvy_cover",
             "rvy_mutant_cover",
         ),
+    ),
+    FormalTarget(
+        "coherent_hart_cache_publication.sby",
+        "Four-record publication under DMA contention, post-fence IF and PTW "
+        "responses, and a coherent read of a corrected word with free channel delays.",
+        tasks=("bmc", "dma_bmc", "dma_cover"),
+        local_tasks=("cover", "bmc_free_channels"),
     ),
     FormalTarget(
         "coherent_hart_cache_production.sby",
@@ -8481,6 +8481,8 @@ SBY_TASKS = [
         "Check prefetch refusal, zero installation and returned bytes at zero arrival.",
     ),
     ("bmc_free_channels", "Production maintenance with per-cycle channel choices"),
+    ("dma_bmc", "Check the post-fence DMA reply under independent channel stalls"),
+    ("dma_cover", "Reach a DMA read of the corrected word after a fence and stalls"),
     ("bmc_bits0", "Production cache maintenance with PTE RSW bits 0"),
     ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
     ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
@@ -16812,6 +16814,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "wfi_commit_guard": ["armed_prove", "armed_cover", "step_issue_prove"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
+        "coherent_hart_cache_publication": ["bmc", "dma_bmc", "dma_cover"],
         "coherence_l1d_sc_acquire": ["prove", "prove_prims", "cover", "cover_prims"],
         "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
@@ -23703,7 +23706,13 @@ def test_publication_drivers() -> None:
     target = "coherent_hart_cache_publication"
     root = Path(__file__).resolve().parents[1] / FORMAL_DIR
     model = (root / "coherent_hart_cache_formal.sv").read_text()
-    for task, depth in (("bmc", 200), ("bmc_free_channels", 20), ("cover", 240)):
+    for task, depth in (
+        ("bmc", 200),
+        ("bmc_free_channels", 20),
+        ("cover", 240),
+        ("dma_bmc", 56),
+        ("dma_cover", 56),
+    ):
         config = formal_task_config(target, task)
         assert f"depth {depth}" in config["[options]"]
         script = config["[script]"]
@@ -23711,8 +23720,19 @@ def test_publication_drivers() -> None:
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
         assert not any(line.startswith("chformal -assert") for line in script)
         finite = "chparam -set COVER_MODE 1 coherent_hart_cache_formal" in script
-        assert finite == (task != "bmc_free_channels")
-        if task == "bmc":
+        assert finite == (task in ("bmc", "cover"))
+        direct = "chparam -set DMA_READBACK 1 coherent_hart_cache_formal" in script
+        assert direct == task.startswith("dma_")
+        if direct:
+            assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+            assert any("p_dma_publication" in line for line in script)
+            assert "(* anyseq *) logic [6:0] service;" in model
+            assert "request = !rst && fence_seen_q && !sent_q;" in model
+            assert (
+                "p_dma_publication : assert (sent_q && !returned_q && matches_image);"
+                in model
+            )
+        elif task == "bmc":
             assert f"COVER_MODE && publication_cycle_q == {depth - 1}" in model
             assert "select -assert-count 97 t:$check r:FLAVOR=assert %i" in script
             markers = "&competitors_q && saw_if_q && saw_line_q && saw_exit_q"

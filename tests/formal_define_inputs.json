@@ -1293,6 +1293,8 @@
   "coherent_hart_cache_publication:bmc": ["design 0 read 5: read -formal -DCOH_MAINT_COVER -DCOH_MAINT_FOUR -DCOH_MAINT_PRODUCTION -DCOH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv"],
   "coherent_hart_cache_publication:bmc_free_channels": ["design 0 read 5: read -formal -DCOH_MAINT_COVER -DCOH_MAINT_FOUR -DCOH_MAINT_PRODUCTION -DCOH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv"],
   "coherent_hart_cache_publication:cover": ["design 0 read 5: read -formal -DCOH_MAINT_COVER -DCOH_MAINT_FOUR -DCOH_MAINT_PRODUCTION -DCOH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv"],
+  "coherent_hart_cache_publication:dma_bmc": ["design 0 read 5: read -formal -DCOH_MAINT_COVER -DCOH_MAINT_FOUR -DCOH_MAINT_PRODUCTION -DCOH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv"],
+  "coherent_hart_cache_publication:dma_cover": ["design 0 read 5: read -formal -DCOH_MAINT_COVER -DCOH_MAINT_FOUR -DCOH_MAINT_PRODUCTION -DCOH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv"],
   "coherent_l0:coh_l0_flags256_prove": [],
   "coherent_l0:coh_l0_flags_prove": [],
   "coherent_local_atomic:amo_bmc": ["design 0 read 31: read -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_l1d_page_filter.sv coherence_l1d.sv", "design 0 read 33: read -formal -sv -DLOCAL_ATOMIC_DEPENDENCY coherence_store_boundary_formal.sv coherent_local_atomic_formal.sv"],

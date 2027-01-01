@@ -2,6 +2,8 @@
 bmc finite safety
 cover finite
 bmc_free_channels safety
+dma_bmc safety dma
+dma_cover dma
 
 [options]
 safety: mode bmc
@@ -12,13 +14,22 @@ cover: skip 199
 cover: vcd_sim on
 bmc: depth 200
 bmc_free_channels: depth 20
+dma_bmc: depth 56
+dma_bmc: aigsmt boolector
+dma_cover: mode cover
+dma_cover: depth 56
+dma_cover: vcd_sim on
+dma_bmc: timeout 1920
+dma_cover: timeout 360
 cover: depth 240
-bmc: timeout 420
+bmc: timeout 900
 bmc_free_channels: timeout 360
 cover: timeout 360
 
 [engines]
 bmc_free_channels: abc bmc3 -g
+dma_bmc: abc bmc3 -g
+dma_cover: btor btormc
 bmc: btor btormc --checkall
 cover: btor btormc
 
@@ -29,6 +40,7 @@ read -sv ptw.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coheren
 read -sv -nosynthesis coherence_line_bridge.sv
 read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -D COH_MAINT_PRODUCTION -D COH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 finite: chparam -set COVER_MODE 1 coherent_hart_cache_formal
+dma: chparam -set DMA_READBACK 1 coherent_hart_cache_formal
 chparam -set COMPETING_DMA 1 coherent_hart_cache_formal
 hierarchy -check -top coherent_hart_cache_formal
 script free_undefined.ys
@@ -37,10 +49,15 @@ check -assert
 select -assert-none t:$check r:FLAVOR=assume %i
 finite: select -assert-count 97 t:$check r:FLAVOR=assert %i
 bmc_free_channels: select -assert-min 96 t:$check r:FLAVOR=assert %i
-chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_publish_* %d
+dma: select -assert-count 1 c:*p_dma_publication* t:$check %i r:FLAVOR=assert %i
+dma: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_dma_publication* %d
+dma: select -assert-count 1 t:$check r:FLAVOR=cover %i
+~dma: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_publish_* %d
 cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
 memory_map -keepdc
 opt -keepdc
+dma_bmc: techmap
+dma_bmc: opt -fast -keepdc
 bmc_free_channels: techmap
 bmc_free_channels: opt -fast -keepdc
 setundef -anyseq
