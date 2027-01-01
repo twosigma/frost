@@ -270,6 +270,8 @@ class Measurement:
     crcs: list[str]
     final_crc: str
     coremark_per_mhz: float
+    round: int | None = None
+    image_sha256: str | None = None
 
     def extra_options(self) -> list[str]:
         """Read one line of build options, omitting include paths and linker scripts."""
@@ -318,9 +320,21 @@ class Measurement:
             or self.seconds < 10
         ):
             raise ValueError("invalid CoreMark duration or iteration count")
+        if self.round is not None or self.image_sha256 is not None:
+            if (
+                type(self.round) is not int
+                or not 1 <= self.round <= RECORD_RUNS
+                or not valid_image_digest(self.image_sha256)
+            ):
+                raise ValueError("invalid CoreMark round or image digest")
         if self.variant.startswith("linux-"):
-            if self.ticks is not None:
-                raise ValueError("Linux reports elapsed time, not CPU cycles")
+            if self.round is None:
+                if self.ticks is not None:
+                    raise ValueError("legacy Linux evidence stores elapsed time")
+            elif type(self.ticks) is not int or not math.isclose(
+                self.seconds * 1000, self.ticks, rel_tol=1e-12
+            ):
+                raise ValueError("CoreMark POSIX ticks disagree with elapsed time")
         elif type(self.ticks) is not int or not math.isclose(
             self.seconds * cpu_mhz * 1e6, self.ticks, rel_tol=1e-12
         ):
@@ -336,6 +350,11 @@ class Measurement:
 RECORD_RUNS = 3
 
 
+def valid_image_digest(digest: str | None) -> bool:
+    """Check the spelling of an image SHA-256 digest."""
+    return isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) is not None
+
+
 def spread_limit_pct(variant: str) -> float:
     """Return the maximum allowed score spread for this variant."""
     return 2.0 if variant.startswith("linux-") else 1.0
@@ -347,34 +366,60 @@ class Repetitions:
 
     runs: list[dict[str, Measurement]] = field(default_factory=list)
 
-    def select(self, variant: str) -> tuple[int, dict[str, Measurement]]:
+    def select(
+        self, variant: str, image_sha256: str | None = None
+    ) -> tuple[int, dict[str, Measurement]]:
         """Select the middle performance run and its paired validation."""
-        if len(self.runs) != RECORD_RUNS or any(
-            set(run) != set(CRCS) for run in self.runs
-        ):
+        if len(self.runs) != RECORD_RUNS:
             raise ValueError(
-                f"expected {RECORD_RUNS} runs, each with performance and validation"
+                f"{variant}: expected {RECORD_RUNS} rounds, found {len(self.runs)}"
             )
-        for dataset in CRCS:
-            first = self.runs[0][dataset]
-            for run in self.runs:
-                measured = run[dataset]
+        for number, run in enumerate(self.runs, 1):
+            if set(run) != set(CRCS):
+                raise ValueError(
+                    f"{variant} round {number}: expected performance and validation"
+                )
+            for dataset, measured in run.items():
                 if (measured.variant, measured.dataset) != (variant, dataset):
                     raise ValueError(
-                        "unexpected CoreMark variant or data set in repeats"
+                        f"{variant} round {number}: unexpected variant or data set"
                     )
+                expected_round = number if image_sha256 is not None else None
+                if (measured.round, measured.image_sha256) != (
+                    expected_round,
+                    image_sha256,
+                ):
+                    raise ValueError(
+                        f"{variant} {dataset} round {number}: "
+                        "round number or image digest differs from the record"
+                    )
+                first = self.runs[0][dataset]
                 if (measured.sha256, measured.iterations) != (
                     first.sha256,
                     first.iterations,
                 ):
-                    raise ValueError("program or iterations changed between runs")
+                    raise ValueError(
+                        f"{variant} {dataset} round {number}: "
+                        "program or iterations changed between runs"
+                    )
                 if measured.final_crc != first.final_crc:
-                    raise ValueError("final CRC changed between runs")
+                    raise ValueError(
+                        f"{variant} {dataset} round {number}: final CRC changed between runs"
+                    )
         ordered = sorted(
             enumerate(self.runs, 1),
             key=lambda entry: entry[1]["performance"].coremark_per_mhz,
         )
         return ordered[RECORD_RUNS // 2]
+
+    def describe(self, dataset: str) -> str:
+        """List the three expected observations, including missing evidence."""
+        notes = []
+        for index in range(RECORD_RUNS):
+            row = self.runs[index].get(dataset) if index < len(self.runs) else None
+            score = f"{row.coremark_per_mhz:.6f}" if row is not None else "missing"
+            notes.append(f"round {index + 1}={score}")
+        return ", ".join(notes)
 
     def spread_pct(self) -> dict[str, float]:
         """Measure how far the slowest score lies below the fastest."""
@@ -411,6 +456,7 @@ class Record:
     measurements: list[Measurement] = field(default_factory=list)
     complete: bool = False
     repetitions: dict[str, Repetitions] | None = None
+    image_sha256: str | None = None
 
     def measure(
         self,
@@ -418,6 +464,8 @@ class Record:
         report: CoreMarkReport,
         hashes: dict[str, str],
         extra_flags: str,
+        *,
+        round_number: int | None = None,
     ) -> Measurement:
         """Convert a validated report from the port's timer into CoreMark/MHz."""
         if "-mcmodel=medany" not in shlex.split(report.flags):
@@ -431,12 +479,18 @@ class Record:
             extra_flags=extra_flags,
             sha256=hashes,
             iterations=report.iterations,
-            ticks=None if variant.startswith("linux-") else report.ticks,
+            ticks=(
+                report.ticks
+                if round_number is not None or not variant.startswith("linux-")
+                else None
+            ),
             seconds=seconds,
             crc_valid=True,
             crcs=list(report.crcs),
             final_crc=report.final_crc,
             coremark_per_mhz=report.iterations / seconds / self.cpu_mhz,
+            round=round_number,
+            image_sha256=self.image_sha256,
         )
         measurement.check(self.cpu_mhz)
         return measurement
@@ -466,7 +520,28 @@ class Record:
             or self.cpu_mhz <= 0
         ):
             raise ValueError("invalid or incomplete CoreMark record")
+        if self.image_sha256 is not None and (
+            not valid_image_digest(self.image_sha256) or self.repetitions is None
+        ):
+            raise ValueError("invalid image digest or missing CoreMark rounds")
         pairs = {(m.variant, m.dataset): m for m in self.measurements}
+        if self.repetitions is not None:
+            if self.repetitions.keys() - set(VARIANTS):
+                raise ValueError("unexpected variant in CoreMark rounds")
+            for variant in VARIANTS:
+                repeats = self.repetitions.get(variant)
+                if repeats is None:
+                    raise ValueError(f"{variant}: missing all CoreMark rounds")
+                _, selected = repeats.select(variant, self.image_sha256)
+                for run in repeats.runs:
+                    for measurement in run.values():
+                        measurement.check(self.cpu_mhz)
+                if any(selected[d] != pairs.get((variant, d)) for d in CRCS):
+                    raise ValueError(
+                        f"{variant} record disagrees with the selected run"
+                    )
+                if repeats.unstable(variant):
+                    raise ValueError(f"{variant} has unstable CoreMark measurements")
         if len(pairs) != len(self.measurements) or set(pairs) != {
             (v, d) for v in VARIANTS for d in CRCS
         }:
@@ -475,20 +550,10 @@ class Record:
             )
         for measurement in self.measurements:
             measurement.check(self.cpu_mhz)
-        if self.repetitions is not None:
-            if set(self.repetitions) != set(VARIANTS):
-                raise ValueError("expected repeat evidence for each CoreMark variant")
-            for variant, repeats in self.repetitions.items():
-                _, selected = repeats.select(variant)
-                for run in repeats.runs:
-                    for measurement in run.values():
-                        measurement.check(self.cpu_mhz)
-                if any(selected[d] != pairs[variant, d] for d in CRCS):
-                    raise ValueError(
-                        f"{variant} record disagrees with the selected run"
-                    )
-                if repeats.unstable(variant):
-                    raise ValueError(f"{variant} has unstable CoreMark measurements")
+            if measurement.image_sha256 != self.image_sha256:
+                raise ValueError(
+                    f"{measurement.variant}: inconsistent record image digest"
+                )
         if len({gcc_version(m.compiler) for m in self.measurements}) != 1:
             raise ValueError("CoreMark measurements use different GCC versions")
         for variant in VARIANTS:
@@ -558,10 +623,16 @@ class Record:
             dir=path.parent, prefix=f".{path.name}."
         ) as work:
             temp = Path(work) / path.name
-            data = asdict(self)
-            if self.repetitions is None:
-                del data["repetitions"]
-            else:
+            data = asdict(
+                self,
+                dict_factory=lambda fields: {
+                    key: value
+                    for key, value in fields
+                    if value is not None
+                    or key not in {"round", "image_sha256", "repetitions"}
+                },
+            )
+            if self.repetitions is not None:
                 for variant, repeats in self.repetitions.items():
                     data["repetitions"][variant]["spread_pct"] = repeats.spread_pct()
             temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
@@ -630,11 +701,35 @@ class Record:
             else "iterations/s/MHz"
         )
         note = f"{score:.4f} {units}"
-        sample = next(
+        published = next(
             m
             for m in baseline.measurements
             if (m.variant, m.dataset) == (measurement.variant, measurement.dataset)
         )
+        sample = published
+        source = "single-run baseline"
+        allowance = 1 - tolerance / 100
+        floor = published.coremark_per_mhz * allowance
+        if baseline.repetitions is not None:
+            repeats = baseline.repetitions[measurement.variant]
+            number, slowest = min(
+                (
+                    (i, run[measurement.dataset])
+                    for i, run in enumerate(repeats.runs, 1)
+                ),
+                key=lambda entry: entry[1].coremark_per_mhz,
+            )
+            if self.repetitions is None or slowest.coremark_per_mhz <= floor:
+                sample = slowest
+                kind = "round" if sample.round is not None else "run"
+                source = f"slowest kept baseline {kind} {number}"
+                floor = sample.coremark_per_mhz
+                if self.repetitions is None:
+                    floor *= allowance
+            else:
+                source = "published baseline"
+                if published.round is not None:
+                    source += f" round {published.round}"
         if sample.sha256 != measurement.sha256:
             note += ", program differs from the baseline"
         if sample.compiler != measurement.compiler:
@@ -651,11 +746,21 @@ class Record:
         ):
             return (
                 False,
-                f"{note}, final CRC disagrees at {sample.iterations} iterations",
+                f"{note}, final CRC disagrees with {source} at {sample.iterations} iterations",
             )
         reference = sample.coremark_per_mhz
-        passed = score >= reference * (1 - tolerance / 100)
+        passed = score >= floor
+        if not passed:
+            both = measurement.ticks is not None and sample.ticks is not None
+            timing = ", ".join(
+                f"{label} {row.ticks} ticks"
+                if both
+                else f"{label} elapsed {row.seconds:.12g}s"
+                for label, row in (("measured", measurement), ("reference", sample))
+            )
+            note += f", {timing}"
         return (
             passed,
-            f"{note}, baseline {reference:.4f} ({(score / reference - 1) * 100:+.2f}%, tolerance {tolerance:g}%)",
+            f"{note}, {source} {reference:.6f} ({(score / reference - 1) * 100:+.2f}%, "
+            f"tolerance {tolerance:g}%, floor {floor:.6f})",
         )

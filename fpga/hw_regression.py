@@ -18,8 +18,8 @@
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
 CoreMark runs both data sets for each compiler setting and environment. Record
-sessions take three measurements per data set and retain every run. The
-Debian variants follow the checks in the same console session.
+sessions make three passes over the table and retain every run. In each pass,
+the Debian variants follow the boot and its checks.
 Interactive diagnostics and apps needing a 10G link partner are excluded.
 The ``debug_port`` stage checks DMI hard reset, halt, dpc and resume through
 OpenOCD (requiring a DTM that clears DMI capture on ``dmihardreset``),
@@ -61,7 +61,6 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -4252,9 +4251,10 @@ def run_coremark_variant(
     tolerance: float | None,
     keep_going: bool,
     *,
+    round_number: int | None = None,
     match_baseline_program: bool = False,
 ) -> dict[str, Any]:
-    """Judge one pair in ordinary regression, or three pairs for a record."""
+    """Measure one pair and apply the score floors when its evidence is ready."""
     start = time.monotonic()
     status = "PASS"
     notes = []
@@ -4262,21 +4262,31 @@ def run_coremark_variant(
     env_error: str | None = None
     linux_variant = variant.startswith("linux-")
     repeats = None
-    if record.repetitions is not None:
-        repeats = record.repetitions[variant] = cm.Repetitions()
-    count = cm.RECORD_RUNS if repeats is not None else 1
+    pair: dict[str, cm.Measurement] = {}
+    if round_number is not None:
+        assert record.repetitions is not None
+        repeats = record.repetitions.setdefault(variant, cm.Repetitions())
+        expected = len(repeats.runs) + 1
+        if round_number != expected or round_number > cm.RECORD_RUNS:
+            note = f"expected CoreMark round {expected} of {cm.RECORD_RUNS}, got {round_number}"
+            return {
+                "stage": f"coremark-{variant}",
+                "status": "FAIL",
+                "elapsed": time.monotonic() - start,
+                "note": "; ".join(
+                    [note, *(f"{d} {repeats.describe(d)}" for d in CRCS)]
+                ),
+            }
+        repeats.runs.append(pair)
     if tolerance is None:
         tolerance = (
             DEFAULT_SCORE_TOLERANCE_PCT
             if linux_variant
             else BARE_COREMARK_TOLERANCE_PCT
         )
-    for run, dataset in product(range(1, count + 1), CRCS):
-        print(f"\nCoreMark {variant} {dataset}", flush=True)
-        if repeats is not None:
-            if dataset == "performance":
-                repeats.runs.append({})
-            print(f"CoreMark run {run}/{count}", flush=True)
+    for dataset in CRCS:
+        label = f" round {round_number}/{cm.RECORD_RUNS}" if round_number else ""
+        print(f"\nCoreMark {variant} {dataset}{label}", flush=True)
         ran_report = not linux_variant or isinstance(linux, LinuxCoreMark)
         try:
             if linux_variant:
@@ -4304,9 +4314,11 @@ def run_coremark_variant(
                     repo / "sw/apps/coremark", variant, report
                 )
             if repeats is not None:
-                measured = record.measure(variant, report, hashes, options)
-                repeats.runs[-1][dataset] = measured
-                if run == 1 and match_baseline_program:
+                measured = record.measure(
+                    variant, report, hashes, options, round_number=round_number
+                )
+                pair[dataset] = measured
+                if round_number == 1 and match_baseline_program:
                     reference = next(
                         m
                         for m in baseline.measurements
@@ -4356,16 +4368,17 @@ def run_coremark_variant(
             not keep_going or status == ENV_FAIL_STATUS or env_error is not None
         ):
             break
-    if repeats is not None:
+    if repeats is not None and round_number == cm.RECORD_RUNS:
         if status == "PASS":
             try:
-                middle, selected = repeats.select(variant)
+                middle, selected = repeats.select(variant, record.image_sha256)
             except ValueError as error:
                 status = "FAIL"
                 notes.append(str(error))
             else:
                 print(
-                    f"CoreMark median performance is run {middle}/{count}", flush=True
+                    f"CoreMark {variant} median performance is round {middle}/{cm.RECORD_RUNS}",
+                    flush=True,
                 )
                 record.measurements.extend(selected.values())
                 for dataset, measured in selected.items():
@@ -4373,13 +4386,23 @@ def run_coremark_variant(
                     if not ok:
                         status = "FAIL"
                         note = "regression: " + note
-                    notes.append(f"{dataset} {note}")
+                    notes.append(f"{dataset} {note}, selected round {middle}")
         for dataset, spread in repeats.unstable(variant).items():
             status = "FAIL"
+            scores = {
+                i: run[dataset].coremark_per_mhz
+                for i, run in enumerate(repeats.runs, 1)
+                if dataset in run
+            }
+            slowest = min(scores, key=scores.__getitem__)
+            fastest = max(scores, key=scores.__getitem__)
             notes.append(
                 f"{dataset} unstable: {spread:.4g}% spread "
-                f"(limit {cm.spread_limit_pct(variant):g}%)"
+                f"(limit {cm.spread_limit_pct(variant):g}%), "
+                f"round {slowest} compared with fastest round {fastest}"
             )
+    if repeats is not None and status != "PASS":
+        notes.extend(f"{dataset} runs: {repeats.describe(dataset)}" for dataset in CRCS)
     result: dict[str, Any] = {
         "stage": f"coremark-{variant}",
         "status": status,
@@ -4391,6 +4414,23 @@ def run_coremark_variant(
     if env_error is not None:
         result["env_error"] = env_error
     return result
+
+
+def _coremark_schedule(
+    stages: list[str], *, record: bool
+) -> list[tuple[str, int | None]]:
+    """Keep each complete record pass together and boot Debian for that pass."""
+    schedule: list[tuple[str, int | None]] = [(stage, None) for stage in stages]
+    if record:
+        boot = stages.index(LINUX_STAGE)
+        bare = [f"coremark-{v}" for v in cm.VARIANTS if not v.startswith("linux-")]
+        linux = [f"coremark-{v}" for v in cm.VARIANTS if v.startswith("linux-")]
+        schedule[boot : boot + 1] = [
+            (stage, number)
+            for number in range(1, cm.RECORD_RUNS + 1)
+            for stage in (*bare, LINUX_STAGE, *linux)
+        ]
+    return schedule
 
 
 def run_sweep_stage(
@@ -4686,9 +4726,10 @@ def _main() -> int:
         type=float,
         metavar="PCT",
         help=(
-            "Allowed percent drop below a recorded baseline score before the "
-            f"stage fails (0 <= PCT < 100, defaults: {BARE_COREMARK_TOLERANCE_PCT:g}%% "
-            f"bare CoreMark, {DEFAULT_SCORE_TOLERANCE_PCT:g}%% Linux and CoreMark-PRO)"
+            "Allowed percent drop below a reference score (0 <= PCT < 100, "
+            f"defaults: {BARE_COREMARK_TOLERANCE_PCT:g}%% bare CoreMark, "
+            f"{DEFAULT_SCORE_TOLERANCE_PCT:g}%% Linux and CoreMark-PRO). "
+            "A new CoreMark record may also fall as far as its reference's slowest kept run."
         ),
     )
     selection = parser.add_mutually_exclusive_group()
@@ -4719,6 +4760,11 @@ def _main() -> int:
             "A full selection takes three runs per data set and requires "
             "matching programs when confirming the same revision at matching clocks."
         ),
+    )
+    parser.add_argument(
+        "--coremark-image-sha256",
+        metavar="SHA256",
+        help="Digest of the programmed FPGA image, required for a full record",
     )
     parser.add_argument(
         "--keep-going",
@@ -4893,7 +4939,12 @@ def _main() -> int:
 
     if args.skip_coremark or "coremark" not in selected:
         variants = []
-    if "coremark" in selected:
+    repeat_coremark = record_requested and len(variants) == len(cm.VARIANTS)
+    if repeat_coremark:
+        if not cm.valid_image_digest(args.coremark_image_sha256):
+            parser.error("a full CoreMark record requires --coremark-image-sha256")
+        selected.remove("coremark")
+    elif "coremark" in selected:
         i = selected.index("coremark")
         selected[i : i + 1] = [
             f"coremark-{v}" for v in variants if not v.startswith("linux-")
@@ -5003,7 +5054,6 @@ def _main() -> int:
 
     record = baseline = None
     match_baseline_program = False
-    repeat_coremark = record_requested and len(variants) == len(cm.VARIANTS)
     if variants:
         if _loader_extra_has_option(
             args.loader_extra, ("--ddr", "--debug", "--skip-build", "--build-only")
@@ -5068,6 +5118,7 @@ def _main() -> int:
                 hz / 1e6,
                 ddr_mhz,
                 repetitions={} if repeat_coremark else None,
+                image_sha256=args.coremark_image_sha256 if repeat_coremark else None,
             )
             match_baseline_program = (
                 repeat_coremark
@@ -5182,15 +5233,24 @@ def _main() -> int:
                     return 1
 
     linux_ready = False
+    linux_setup_error = linux_env_error
+    schedule = _coremark_schedule(selected, record=repeat_coremark)
+    labels = [
+        f"{stage}-round-{number}" if number is not None else stage
+        for stage, number in schedule
+    ]
     results: list[dict[str, Any]] = []
     serial_fd: int | None = None
     stages_finished = False
     try:
-        for index, stage_name in enumerate(selected, start=1):
+        for index, (stage_name, round_number) in enumerate(schedule, start=1):
+            label = labels[index - 1]
             print(
-                f"\n===== {board} {stage_name} [{index}/{len(selected)}] =====",
+                f"\n===== {board} {label} [{index}/{len(schedule)}] =====",
                 flush=True,
             )
+            if stage_name == LINUX_STAGE:
+                linux_env_error = linux_setup_error
             if stage_name == LINUX_STAGE and linux_env_error is not None:
                 result = {
                     "stage": LINUX_STAGE,
@@ -5225,6 +5285,7 @@ def _main() -> int:
                         baseline,
                         args.score_tolerance,
                         args.keep_going,
+                        round_number=round_number,
                         match_baseline_program=match_baseline_program,
                     )
                     if variant.startswith("linux-"):
@@ -5235,7 +5296,7 @@ def _main() -> int:
                             linux_ready = False
                             linux_env_error = str(result["env_error"])
             elif stage_name == ECC_STAGE:
-                check_walk = index > 1 and selected[index - 2] == WALK_STAGE
+                check_walk = index > 1 and schedule[index - 2][0] == WALK_STAGE
                 result = run_ecc_stage(
                     args.repo, board, target, ECC_STAGE_TIMEOUT_S, check_walk=check_walk
                 )
@@ -5364,6 +5425,8 @@ def _main() -> int:
                 )
             if stage_name == LINUX_STAGE:
                 linux_ready = result["status"] == "PASS"
+            if round_number is not None:
+                result["stage"] = label
             results.append(result)
 
             note = f" -- {result['note']}" if result["note"] else ""
@@ -5394,7 +5457,7 @@ def _main() -> int:
             destination = record.write(args.coremark_json, success=False)
             print(f"CoreMark record: {destination}", flush=True)
 
-    skipped = selected[len(results) :]
+    skipped = labels[len(results) :]
     bad = [r for r in results if r["status"] not in ("PASS", SKIP_STATUS)]
     not_run = [r for r in results if r["status"] == SKIP_STATUS]
 
@@ -5427,7 +5490,7 @@ def _main() -> int:
             print(record.table(summary=True))
             print("\nIterations/s/MHz (both data sets)\n")
             print(record.table())
-    print(f"\nREGRESSION {verdict}: {passed}/{len(selected)} stages passed{tail}")
+    print(f"\nREGRESSION {verdict}: {passed}/{len(schedule)} stages passed{tail}")
     return 0 if verdict == "PASS" else 1
 
 
