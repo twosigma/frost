@@ -2154,29 +2154,44 @@ module pd_stage #(
 
     // IF supplies the first PC before it has selected the sequential
     // partner. Test both possible instruction lengths from that PC.
-    // Subtract once per bound, independently of either instruction.
+    // Compare eight-byte groups before checking the offsets. The start
+    // and either parcel end can reach at most the next group.
     function automatic logic [1:0] sequential_fault(input riscv_pkg::ypcc_chk_t c,
                                                    input logic [63:0] pc,
                                                    input logic translated,
                                                    input logic [2:0] step);
-      logic [64:0] gap;
-      logic [65:0] room;
-      logic [3:0] start_low, end_low;
+      logic [3:0] start_low, end_low, limit_low;
+      logic [61:0] group;
+      logic above_base, at_base, before_base, at_top, below_top, before_top;
       logic wrap, last, lo_ok, hi_ok, check_va;
-      gap = {1'b0, c.base} - {1'b0, pc};
-      room = {1'b0, c.top} - {2'b00, pc};
       start_low = {1'b0, pc[2:0]} + {1'b0, step};
       end_low = start_low + 4'd2;
-      // A partner starting after address wrap is in the first four
-      // bytes. One starting in the last two uses the saved high-parcel
-      // verdict. The low parcel itself still needs room up to 2^64.
+      limit_low = start_low + 4'd4;
+
+      // A bound in the next group needs an offset comparison with
+      // the carry set. Subtract on the bounds side so the selected PC
+      // feeds only comparisons. Extend both groups to preserve wrap.
+      group = {1'b0, pc[63:3]};
+      above_base = group > {1'b0, c.base[63:3]};
+      at_base = group == {1'b0, c.base[63:3]};
+      before_base = group == ({1'b0, c.base[63:3]} - 62'd1);
+      at_top = group == c.top[64:3];
+      below_top = group < c.top[64:3];
+      before_top = group == (c.top[64:3] - 62'd1);
+
+      // After wrap the partner starts in the first four bytes. A
+      // partner in the last two bytes uses the saved high-parcel check.
       wrap = (&pc[63:3]) && start_low[3];
       last = (&pc[63:3]) && (&start_low[2:1]);
       lo_ok = wrap ? (c.base <= 64'(start_low[2:0]) && c.top >= 65'(end_low[2:0])) :
-          ((gap[64] || gap <= 65'(step)) && !room[65] && room >= (66'(step) + 66'd2));
+          ((above_base || (at_base && start_low >= {1'b0, c.base[2:0]}) ||
+            (before_base && start_low >= {1'b1, c.base[2:0]})) &&
+           ((at_top && end_low <= {1'b0, c.top[2:0]}) ||
+            (below_top && (!before_top || end_low <= {1'b1, c.top[2:0]}))));
       hi_ok = last ? c.wrap_ok :
           (wrap ? (c.top >= 65'(start_low[2:0]) + 65'd4) :
-           (!room[65] && room >= (66'(step) + 66'd4)));
+           ((at_top && limit_low <= {1'b0, c.top[2:0]}) ||
+            (below_top && (!before_top || limit_low <= {1'b1, c.top[2:0]}))));
       // Only a carry into bit 38 can change Sv39 canonicality. Then
       // the old prefix must be -2 or -1, including wrap to zero.
       check_va = translated && !c.infinite;
