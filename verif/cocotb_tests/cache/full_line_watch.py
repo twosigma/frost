@@ -192,12 +192,13 @@ class FullLineWatch:
             self.queued.append(op)
             self.dma[ident] = op
         if self.late is not None:
-            # D_DATA_LATE carries this operation's payload one cycle after D.
+            # D_DATA_LATE carries the coh_d_t payload one cycle after D.
+            # The capability tags occupy the least significant bits.
             bits = int(home.i_d.value)
             op = self.late
             if op.write:
-                assert _bits(bits, 259, 32) == op.mask
-                assert _bits(bits, 0, 256) == op.data
+                assert _bits(bits, 259 + CTAG_BITS, 32) == op.mask
+                assert _bits(bits, CTAG_BITS, 256) == op.data
             self.late = None
         t = self.order.sample(edge)
         if t and t.opcode == 10 and DMA_R <= t.address < DMA_END:

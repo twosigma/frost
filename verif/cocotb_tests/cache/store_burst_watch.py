@@ -23,7 +23,7 @@ import cocotb
 from cocotb.triggers import FallingEdge
 
 from cocotb_tests.cpu_structs import COMMIT_FIELDS, ROB_TAG_WIDTH
-from config import FLEN, XLEN
+from config import VAL_W, XLEN
 from utils.packed_structs import unpack_struct
 
 ECALL_FROM_M = 11
@@ -43,7 +43,8 @@ ALLOC_FIELDS = HEADER + [
     ("mmio", 1),
 ]
 ADDRESS_FIELDS = HEADER + [("address", XLEN), ("mmio", 1)]
-DATA_FIELDS = HEADER + [("data", FLEN)]
+# sq_data_update_t holds a full integer value, including capability metadata.
+DATA_FIELDS = HEADER + [("data", VAL_W)]
 
 
 @dataclass
