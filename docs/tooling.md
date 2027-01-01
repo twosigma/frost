@@ -103,13 +103,18 @@ The VS Code extension requires VS Code 1.106 or later.
 
 The wrapper runs the container as your user, so the files it creates stay
 yours. The container entrypoint normally initializes missing submodules.
-Initialize the submodules used by lint before running `check`, which skips
-automatic initialization. `doctor` reports submodule status. The wrapper
+If you cloned without `--recurse-submodules`, run
+`git submodule update --init --recursive` from the repository root before
+running `check`, which skips automatic initialization. The
+[native demo image](../hw/sim/native/README.md#standalone-demo-image) needs the
+CoreMark submodule. `doctor` reports submodule status. The wrapper
 caches tool downloads under
 `$XDG_CACHE_HOME/frost/container` (by default `~/.cache/frost/container`).
-`cocotb` and `pytest` run `make clean` in `tests/` first. The `pytest` shortcut
-is for the cocotb targets registered in `tests/test_run_cocotb.py`. Use
-`run python3 -m pytest` with a `path::test_name` node ID for a plain Python test.
+The `cocotb` and `pytest` shortcuts run `make clean` in `tests/` before a test.
+Standalone `cocotb --list-tests` and `cocotb --help` keep build output and skip
+submodule initialization. The `pytest` shortcut selects cocotb targets from
+`tests/test_run_cocotb.py`. Use `run python3 -m pytest` with a `path::test_name`
+node ID for a plain Python test.
 
 The wrapper mounts the checkout at `/workspace`. For a clone inside the
 container, run the same `python3 -m pytest` command from the clone's root.
@@ -126,11 +131,13 @@ Weekly full sweeps for enabled secondary and purecap profiles run in the
 standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
 `.github/workflows/multi-config-weekly.yml`.
 
-`./scripts/frost.py check` runs lint and the fast Python suite, including
-`fpga/ooc/tests`. It continues after an ordinary lint failure unless you add
-`--fail-fast`. A Docker launch failure or an interrupt stops the checks.
-The lint hooks may edit files. Run `./scripts/frost.py --help` to list
-workflows and `./scripts/frost.py check --help` for check options.
+`./scripts/frost.py check` runs lint and then one pytest command with CI's
+test directories and marker filter. The Python step can take more than an
+hour. See [fast checks](../tests/README.md#fast-checks) for CI's four-worker
+command. `check` continues after an ordinary lint failure unless you add
+`--fail-fast`. A Docker launch failure or an interrupt stops
+the checks. The lint hooks may edit files. Run `./scripts/frost.py --help` to
+list workflows and `./scripts/frost.py check --help` for check options.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).

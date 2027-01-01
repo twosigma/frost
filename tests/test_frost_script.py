@@ -61,6 +61,29 @@ def test_cocotb_workflow_always_cleans_before_running() -> None:
     assert command[4:] == ["hello_world", "--random-seed=7"]
 
 
+@pytest.mark.parametrize("option", ("--list-tests", "--help", "-h"))
+def test_cocotb_listing_and_help_leave_the_checkout_alone(
+    option: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standalone information requests need neither cleanup nor submodules."""
+    monkeypatch.setattr(
+        os, "environ", {"HOME": str(tmp_path), "FROST_SKIP_SUBMODULE_INIT": "0"}
+    )
+    commands: list[list[str]] = []
+
+    def capture(command: Sequence[str]) -> int:
+        commands.append(list(command))
+        return 0
+
+    monkeypatch.setattr(frost, "run_streaming_command", capture)
+
+    assert frost.main(["cocotb", option]) == 0
+    (command,) = commands
+    assert command[-3:] == ["python3", "tests/test_run_cocotb.py", option]
+    assert "FROST_SKIP_SUBMODULE_INIT=1" in command
+    assert "FROST_SKIP_SUBMODULE_INIT" not in command
+
+
 def test_native_workflow_builds_make_invocation() -> None:
     """The native shortcut maps app, memory tier, and thread count to Make."""
     assert workflow_command("native", ["hello_world"]) == [
@@ -126,6 +149,23 @@ def test_run_requires_a_command() -> None:
     """An empty arbitrary-command invocation should fail clearly."""
     with pytest.raises(ValueError, match="requires a command"):
         workflow_command("run", [])
+
+
+@pytest.mark.parametrize("returncode", (1, 125))
+def test_docker_launch_failure_points_to_doctor(
+    returncode: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Docker launch errors leave a setup hint and preserve the exit status."""
+    monkeypatch.setattr(
+        frost.subprocess,
+        "run",
+        lambda _command, **_kwargs: SimpleNamespace(returncode=returncode),
+    )
+
+    assert frost.run_streaming_command(["docker", "run", "frost"]) == returncode
+    assert ("./scripts/frost.py doctor" in capsys.readouterr().err) == (
+        returncode == 125
+    )
 
 
 def test_environment_forwarding_is_scoped_and_deterministic() -> None:
@@ -408,16 +448,21 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
 
 
 @pytest.mark.parametrize(
-    ("prefix", "status", "detail"),
+    ("prefix", "status", "details"),
     (
-        ("-", "FAIL", "uninitialized"),
-        ("+", "WARN", "different commit"),
+        (
+            "-",
+            "FAIL",
+            ("uninitialized: deps/example", "git submodule update --init --recursive"),
+        ),
+        ("+", "WARN", ("different commit",)),
+        ("U", "FAIL", ("conflicted: deps/example", "Resolve the submodule conflicts")),
     ),
 )
 def test_submodule_diagnostic_distinguishes_missing_and_drifted_checkouts(
-    tmp_path: Path, prefix: str, status: str, detail: str
+    tmp_path: Path, prefix: str, status: str, details: tuple[str, ...]
 ) -> None:
-    """Uninitialized modules fail; modules checked out at another commit warn."""
+    """Uninitialized or conflicted submodules fail, and drift warns."""
     (tmp_path / ".gitmodules").write_text('[submodule "dependency"]\n')
     commands: list[list[str]] = []
 
@@ -428,7 +473,8 @@ def test_submodule_diagnostic_distinguishes_missing_and_drifted_checkouts(
     diagnostic = submodule_diagnostic(tmp_path, runner)
 
     assert diagnostic.status == status
-    assert detail in diagnostic.detail
+    for detail in details:
+        assert detail in diagnostic.detail
     assert commands == [
         ["git", "-C", str(tmp_path), "submodule", "status", "--recursive"]
     ]
@@ -582,13 +628,26 @@ def test_doctor_gates_docker_checks_and_remains_read_only(
     assert not cache.exists()
 
 
-def test_doctor_does_not_inspect_an_image_when_daemon_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("docker_error", "action"),
+    (
+        ("daemon unavailable", "Start Docker or check the selected Docker context"),
+        (
+            "dial unix /var/run/docker.sock: connect: permission denied\n"
+            "errors pretty printing info",
+            "Select a Docker context your account can use",
+        ),
+    ),
+)
+def test_doctor_does_not_inspect_an_image_when_daemon_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], docker_error: str, action: str
+) -> None:
     """Image commands are gated on a healthy Docker daemon."""
     commands: list[list[str]] = []
     outcomes = iter(
         (
             CommandOutcome(0, "Docker version 28"),
-            CommandOutcome(1, stderr="daemon unavailable"),
+            CommandOutcome(1, stderr=docker_error),
         )
     )
 
@@ -612,6 +671,9 @@ def test_doctor_does_not_inspect_an_image_when_daemon_fails(tmp_path: Path) -> N
         ["docker", "--version"],
         ["docker", "info", "--format", "{{.ServerVersion}}"],
     ]
+    output = capsys.readouterr().out
+    assert docker_error.splitlines()[0] in output
+    assert action in output
 
 
 def test_doctor_marks_probe_dependents_skipped_for_invalid_inventory(
