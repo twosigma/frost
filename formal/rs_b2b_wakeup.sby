@@ -2,7 +2,7 @@
 # it: lane copies, one wakeup per lane-woken source, captured results, held
 # producers, and reachable back-to-back issue. mem_* and mul_*: MEM_RS and
 # MUL_RS on INT_RS's lanes: one wakeup per lane-woken source and the captured
-# words.
+# words. The registered variants also check admission on every row.
 [tasks]
 bmc
 cover
@@ -12,6 +12,10 @@ mem_bmc
 mem_cover
 mul_bmc
 mul_cover
+mem_registered_bmc registered reg_mem reg_bmc
+mem_registered_cover registered reg_mem reg_cover
+mul_registered_bmc registered reg_mul reg_bmc
+mul_registered_cover registered reg_mul reg_cover
 
 [options]
 bmc: mode bmc
@@ -30,6 +34,10 @@ mul_bmc: mode bmc
 mul_bmc: depth 6
 mul_cover: mode cover
 mul_cover: depth 6
+reg_bmc: mode bmc
+reg_bmc: depth 6
+reg_cover: mode cover
+reg_cover: depth 6
 
 [engines]
 smtbmc boolector
@@ -41,6 +49,8 @@ read -sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payl
 read -sv alu.sv int_alu_shim.sv
 read -formal -D RS_B2B_WAKEUP_PROOF -sv reservation_station.sv
 read -formal -sv rs_b2b_wakeup_formal.sv
+reg_mem: chparam -set REGISTER_ADMISSION 1 -set STATION 1 rs_b2b_wakeup_formal
+reg_mul: chparam -set REGISTER_ADMISSION 1 -set STATION 2 -set DEPTH 4 rs_b2b_wakeup_formal
 # Four entries keep the bounded check small; each is its own issue-tag bank
 # and port 1 scans the lower two (or all four under AGE_BRANCH_SCHED). The
 # covers keep eight entries. MEM_RS has eight entries and MUL_RS four, as in
@@ -74,7 +84,29 @@ mul_bmc: chformal -cover -remove
 mul_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_b2b_ext_* %d
 mul_cover: chformal -assert -remove
 mul_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_b2b_ext_* %d
-prep -top rs_b2b_wakeup_formal
+reg_bmc: chformal -cover -remove
+reg_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_b2b_ext_* %d
+reg_cover: chformal -assert -remove
+reg_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_b2b_ext_* %d
+~reg_bmc: prep -top rs_b2b_wakeup_formal
+reg_bmc:
+prep -top rs_b2b_wakeup_formal -flatten
+# Connect only the monitor inputs to the station's kept source masks.
+# No station inputs are replaced.
+select -assert-count 1 w:gen_external.u_rs.src1_b2b_0
+select -assert-count 1 w:gen_external.u_rs.src1_b2b_1
+select -assert-count 1 w:gen_external.u_rs.src2_b2b_0
+select -assert-count 1 w:gen_external.u_rs.src2_b2b_1
+delete -input w:match1_0 w:match1_1 w:match2_0 w:match2_1
+connect -set match1_0 gen_external.u_rs.src1_b2b_0
+connect -set match1_1 gen_external.u_rs.src1_b2b_1
+connect -set match2_0 gen_external.u_rs.src2_b2b_0
+connect -set match2_1 gen_external.u_rs.src2_b2b_1
+check -assert
+--
+registered: select -assert-count 13 t:$check r:FLAVOR=assume %i
+reg_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
+reg_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 bmc: select -assert-count 17 t:$check r:FLAVOR=assume %i
 cover: select -assert-count 17 t:$check r:FLAVOR=assume %i
 bmc_age_p1: select -assert-count 17 t:$check r:FLAVOR=assume %i
