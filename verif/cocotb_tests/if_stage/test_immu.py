@@ -1609,6 +1609,19 @@ async def test_asid_switch_keeps_address_spaces_apart(dut: Any) -> None:
     assert await _fetch_page(dut, pc + 8, leaf_one)
     await _asid_switch(dut, 2)
     assert await _fetch_page(dut, pc + 12, leaf_two)
+    if FETCH_PAGE_KEYS == 2:
+        # Exercise the implicit invalidation alone. A change masks the old
+        # window immediately. After that edge the first capture must hit
+        # the translation for the new ASID, without walking or waiting.
+        for asid, leaf in ((1, leaf_one), (2, leaf_two)):
+            dut.i_asid.value = asid
+            await _settle()
+            _assert_invisible(dut)
+            await _cycle(dut)
+            _assert_invisible(dut)
+            await _cycle(dut)
+            assert not int(dut.o_walk_req_valid.value)
+            _assert_window(dut, _translated_window(pc + 12, leaf))
     # Flush ASID 2: its entry goes, ASID 1's and the global page stay.
     await _asid_switch(dut, 2, flush_asid=2)
     assert not await _fetch_page(dut, pc + 16, leaf_two)
