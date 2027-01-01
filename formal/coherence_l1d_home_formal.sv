@@ -88,10 +88,10 @@ module coherence_l1d_home_formal (
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready;
   logic l1d_w_valid, l1d_w_ready, l1d_wa_valid, l1d_wa_ready;
   logic l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
-  logic [ AddrWidth+coherence_pkg::ChPBits-1:0] home_p;
-  logic [ AddrWidth+coherence_pkg::ChRBits-1:0] l1d_r;
+  logic [AddrWidth+coherence_pkg::ChPBits-1:0] home_p;
+  logic [AddrWidth+coherence_pkg::ChRBits-1:0] l1d_r;
   logic [coherence_pkg::HomeResults-1:0][AddrWidth:0] l1d_r_key;
-  logic [ AddrWidth+coherence_pkg::ChWBits-1:0] l1d_w;
+  logic [AddrWidth+coherence_pkg::ChWBits-1:0] l1d_w;
   logic [AddrWidth+coherence_pkg::ChWaBits-1:0] home_wa;
   logic home_d_valid, home_d_ready, home_c_valid, home_c_ready;
   logic home_g_valid, home_g_ready, home_u_valid, home_u_ready;

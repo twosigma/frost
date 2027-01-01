@@ -458,7 +458,10 @@ module vec_engine #(
   // arithmetic write port. Ownership follows the same priority as the
   // address even when the selected unit leaves its write slot empty.
   for (genvar g = 0; g < VLEN / 32; g++) begin : gen_write_group
-    (* dont_touch = "yes" *) vec_write_group u_write_group (
+`ifdef FROST_XILINX_PRIMS
+    (* dont_touch = "yes" *)
+`endif
+    vec_write_group u_write_group (
         .i_crypto_idle(crypto_idle),
         .i_fp_sel(fp_wr_sel),
         .i_mx_idle(mx_idle),
@@ -1319,7 +1322,8 @@ endmodule
 // Decode priority next to the four byte enables and their data. Keeping
 // the group boundary prevents identical owner decodes from being shared
 // across the full vector.
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module vec_write_group (
     input logic i_crypto_idle,
     input logic i_fp_sel,
@@ -1334,15 +1338,24 @@ module vec_write_group (
 );
   // The last mux takes FP, matrix or the selected integer/crypto
   // result. Neither FP nor matrix ownership feeds the first mux.
-  (* keep = "true" *) logic use_crypto, use_exec, use_group;
-  (* keep = "true" *) logic [35:0] int_or_crypto;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic use_crypto, use_exec, use_group;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic [35:0] int_or_crypto;
   assign use_crypto = !i_crypto_idle;
   assign use_exec = i_crypto_idle && !i_exec_idle;
   assign use_group = i_crypto_idle && i_exec_idle;
   assign int_or_crypto = ({36{use_crypto}} & i_crypto) | ({36{use_exec}} & i_exec) |
       ({36{use_group}} & i_group);
 
-  (* keep = "true" *) logic use_fp, use_mx, use_int_or_crypto;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic use_fp, use_mx, use_int_or_crypto;
   assign use_fp = i_crypto_idle && i_fp_sel;
   assign use_mx = i_crypto_idle && !i_fp_sel && !i_mx_idle;
   assign use_int_or_crypto = !i_crypto_idle || (!i_fp_sel && i_mx_idle);

@@ -131,7 +131,10 @@ module coherence_home_engine #(
   // One-hot, so the home's decision reads the idle state as one flop.
   (* fsm_encoding = "one_hot" *) phase_t phase_q;
   // This copy of the Free state drives only the write byte enables.
-  (* keep = "true" *) logic write_free_q;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic write_free_q;
   probe_phase_t probe_phase_q;
   coh_d_t request_q, work_in;
   coh_p_t probe_q;
@@ -272,7 +275,10 @@ module coherence_home_engine #(
   // select for each doubleword places the sector decision at its writes.
   wire image_offer = run && phase_q == Service && probe_phase_q == ProbeWait &&
       i_r_valid && reply.data_valid;
-  (* keep = "true" *) wire [LINE_BYTES/8-1:0] image_reply;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  wire [LINE_BYTES/8-1:0] image_reply;
   for (genvar word = 0; word < LINE_BYTES / 8; word++) begin : gen_image_reply
     wire sector_match = upper == (word >= 4);
 `ifdef FROST_XILINX_PRIMS

@@ -1663,7 +1663,10 @@ module reservation_station #(
     assign coherent_alloc2_target = i_intent_1 ? second_target : first_target;
     if (LocalTagWrites) begin : gen_tag_writes
       for (genvar row = 0; row < DEPTH; row++) begin : gen_row
-        (* keep = "true" *) wire alone, paired;
+`ifdef FROST_XILINX_PRIMS
+        (* keep = "true" *)
+`endif
+        wire alone, paired;
         assign alone = !full && first_target[row];
         assign paired = !full_for_2 && second_target[row];
         assign tag_write_1[row] = alone;
@@ -5503,7 +5506,10 @@ module reservation_station #(
     if (LocalMulWrites) begin : gen_mul_writes
       // With slot 1 held, both speculative writes address the first
       // row. Only the paired row depends on the hold-qualified intent.
-      (* keep = "true" *) wire first_or_waiting_1, first_or_waiting_2;
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true" *)
+`endif
+      wire first_or_waiting_1, first_or_waiting_2;
       assign first_or_waiting_1 = tag_write_1[entry] || src1_cdb_pend[entry] ||
           (rs_valid[entry] && !rs_src1_ready[entry]);
       assign first_or_waiting_2 = tag_write_1[entry] || src2_cdb_pend[entry] ||

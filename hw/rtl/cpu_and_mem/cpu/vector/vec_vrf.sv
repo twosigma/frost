@@ -67,7 +67,10 @@ module vec_vrf #(
   if (NW > 1) begin : gen_lvt
     localparam int unsigned WriterCodes = 1 << PortBits;
     localparam int unsigned Banks = (Bytes + 7) / 8;
-    (* keep = "true", dont_touch = "true" *) logic [DEPTH-1:0] wsel[Banks][NW];
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true" *)
+`endif
+    logic [DEPTH-1:0] wsel[Banks][NW];
     for (genvar bank = 0; bank < Banks; bank++) begin : gen_bank
       localparam logic [AddrBits-1:0] Mask = ~(AddrBits'(1) << (bank % AddrBits));
       for (genvar w = 0; w < NW; w++) begin : gen_writer
@@ -79,7 +82,10 @@ module vec_vrf #(
 
     for (genvar b = 0; b < Bytes; b++) begin : gen_b
       localparam int unsigned BitIndex = (b / 8) % AddrBits;
-      (* keep = "true" *) logic [1:0] byte_write[NW];
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true" *)
+`endif
+      logic [1:0] byte_write[NW];
       for (genvar w = 0; w < NW; w++) begin : gen_enable
         assign byte_write[w][0] = i_we[w] && i_wbe[w][b] && !i_waddr[w][BitIndex];
         assign byte_write[w][1] = i_we[w] && i_wbe[w][b] && i_waddr[w][BitIndex];

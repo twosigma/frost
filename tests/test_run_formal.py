@@ -19017,7 +19017,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=38114,
+        all_points=38113,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,

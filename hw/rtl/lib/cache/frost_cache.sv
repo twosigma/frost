@@ -1277,15 +1277,24 @@ module frost_cache #(
   // Each array read is either a hit response (kind 0) or a victim read bound
   // for a writeback slot (kind 1), from T (the L1s) or W (the L2), or the
   // flush walk.
-  (* dont_touch = "true" *) logic [DATA_READ_LATENCY-1:0] rp_valid_q;
-  (* dont_touch = "true" *) logic [DATA_READ_LATENCY-1:0] rp_victim_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [DATA_READ_LATENCY-1:0] rp_valid_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [DATA_READ_LATENCY-1:0] rp_victim_q;
   logic [DATA_READ_LATENCY-1:0] rp_valid_d, rp_victim_d;
   // One copy of the last stage's read purpose per 64 bits of response data.
   localparam int unsigned RespGroups = (LineBits + 63) / 64;
   (* dont_touch = "true" *) logic [RespGroups-1:0] rp_data_valid_q, rp_data_victim_q;
   // The outgoing control fields select the same hit as the arbiter.
   localparam int unsigned ValidPort = 0, IdPort = 1, ErrorPort = 2;
-  (* dont_touch = "true", keep = "true" *) logic [2:0] rp_ctrl_valid_q, rp_ctrl_victim_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true", keep = "true" *)
+`endif
+  logic [2:0] rp_ctrl_valid_q, rp_ctrl_victim_q;
   logic [UP_ID_BITS-1:0] rp_id_q[DATA_READ_LATENCY];
   logic [WbBits-1:0] rp_wb_q[DATA_READ_LATENCY];
 
@@ -1449,9 +1458,16 @@ module frost_cache #(
   logic                mshr_resp_fire;
   // The arbiter owns advancement. The output fields and data groups
   // take the same choice on that edge and hold it through any loss.
-  (* max_fanout = 64, dont_touch = "true" *) logic [NUM_MSHR-1:0] mshr_resp_onehot_q;
+  (* max_fanout = 64 *)
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [NUM_MSHR-1:0] mshr_resp_onehot_q;
   logic [NUM_MSHR-1:0] mshr_in_resp_next, mshr_resp_onehot_d;
-  (* dont_touch = "true", keep = "true" *) logic [NUM_MSHR-1:0] valid_choice_q, error_choice_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true", keep = "true" *)
+`endif
+  logic [NUM_MSHR-1:0] valid_choice_q, error_choice_q;
   logic [MshrBits-1:0] id_slot;
   logic [MshrBits-1:0] mshr_data_sel[RespGroups];
   logic mshr_resp_advance;
@@ -1465,7 +1481,10 @@ module frost_cache #(
   assign mshr_resp_sel = resp_index(mshr_resp_onehot_q);
   // Slot zero contributes no set bits to an index.
   if (NUM_MSHR > 1) begin : gen_id_choice
-    (* dont_touch = "true", keep = "true" *) logic [NUM_MSHR-1:1] id_choice_q;
+`ifdef FROST_XILINX_PRIMS
+    (* dont_touch = "true", keep = "true" *)
+`endif
+    logic [NUM_MSHR-1:1] id_choice_q;
     always_ff @(posedge i_clk) begin
       if (i_rst) id_choice_q <= '0;
       else if (mshr_resp_advance) id_choice_q <= mshr_resp_onehot_d[NUM_MSHR-1:1];
@@ -1517,8 +1536,14 @@ module frost_cache #(
 
   // Prepare each slot's ID before the winner selects it. A hit always
   // wins. An owed miss bypasses both kinds of acknowledgement.
-  (* keep = "true" *) wire [UP_ID_BITS-1:0] slot_id[NUM_MSHR];
-  (* keep = "true" *) wire [2:0] ctrl_hit;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  wire [UP_ID_BITS-1:0] slot_id[NUM_MSHR];
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  wire [2:0] ctrl_hit;
   assign ctrl_hit = rp_ctrl_valid_q & ~rp_ctrl_victim_q;
   assign o_up_resp_valid = ctrl_hit[ValidPort] || probe_ack_any || ack_nonempty || |valid_choice_q;
   assign o_up_resp_id = ctrl_hit[IdPort] ? rp_out_id :

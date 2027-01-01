@@ -57,7 +57,10 @@ module coherence_put_endpoint #(
   coh_w_t freeze_in, frozen_q;
   // Keep the acknowledgement comparison separate from the address used
   // for W, probe absorption and local conflicts. Both copies freeze together.
-  (* dont_touch = "true" *) logic [ADDR_WIDTH-1:0] ack_addr_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [ADDR_WIDTH-1:0] ack_addr_q;
   coh_wa_t ack_in;
   logic absorbed_q;
   logic [5:0] absorb_tid_q;
