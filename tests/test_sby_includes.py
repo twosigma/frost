@@ -171,6 +171,95 @@ def _assert_sby_includes(formal: Path) -> None:
     assert not missing, "\n".join(sorted(missing))
 
 
+# Native flatten leaves kept submodules in the netlist. The following ABC
+# and BTOR conversion can then discard their output drivers.
+HIERARCHY_TOKEN = re.compile(
+    DIRECTIVE.pattern + r"|(\(\*)|(\*\))|((?i:\bkeep_hierarchy\b))", re.DOTALL
+)
+
+
+def _unguarded_hierarchy(text: str) -> Iterator[int]:
+    """Find attributes outside the FPGA-only arms, including inline guards."""
+    if "keep_hierarchy" not in text.lower():
+        return
+    guarded: list[bool] = []
+    attribute = False
+    for match in HIERARCHY_TOKEN.finditer(text):
+        _, _, kind, macro, branch, start, end, keep = match.groups()
+        if kind in ("ifdef", "ifndef", "elsif"):
+            if kind == "elsif":
+                guarded.pop()
+            guarded.append(
+                kind != "ifndef"
+                and macro in ("FROST_XILINX_PRIMS", "FROST_VIVADO_SYNTH")
+            )
+        elif branch == "else":
+            guarded[-1] = False
+        elif branch == "endif":
+            guarded.pop()
+        elif start or end:
+            attribute = bool(start)
+        elif keep and attribute and not any(guarded):
+            yield text.count("\n", 0, match.start()) + 1
+
+
+def _assert_hierarchy_guards(formal: Path) -> None:
+    """Check all staged HDL, including headers and task-specific reads."""
+
+    @cache
+    def unguarded(path: Path) -> tuple[int, ...]:
+        return tuple(_unguarded_hierarchy(sby_config.read_checked_text(path)))
+
+    issues = set()
+    for sby in formal.rglob("*.sby"):
+        directory = formal if sby.parent.name in LOCAL_CONFIG_FOLDERS else sby.parent
+        source = sby_config.source(sby)
+        files = source.task(next(iter(source.tasks))).files
+        for name, path in files.items():
+            if not name.endswith(HDL_SUFFIXES):
+                continue
+            real = (directory / path).resolve()
+            for line in unguarded(real):
+                # Two frozen comparison inputs predate the guard. Slang
+                # inlines them. Require that frontend for every such read.
+                if real in (
+                    formal / "zvvm_reference/baseline_csr_file.sv",
+                    formal
+                    / "predictor_reference/pd_target_high_precompute.original.sv",
+                ) and {
+                    command.form.id
+                    for task in source.tasks
+                    for command in source.task(task).parsed(directory)
+                    if name in command.args
+                } == {"read_slang"}:
+                    continue
+                issues.add(f"{sby.name}: {path}:{line}: unguarded keep_hierarchy")
+    assert not issues, "\n".join(sorted(issues))
+
+
+def test_sby_hierarchy_guards() -> None:
+    """A helper used by a proof must remain visible when flattened."""
+    _assert_hierarchy_guards(Path(__file__).resolve().parents[1] / "formal")
+
+
+def test_sby_rejects_kept_helper(tmp_path: Path) -> None:
+    """Plant a kept module in the portable arm of a staged file."""
+    (tmp_path / "test.sby").write_text(
+        "[script]\nread -sv helper.sv\n[files]\nhelper.sv\n"
+    )
+    helper = tmp_path / "helper.sv"
+    guarded = (
+        "// (* keep_hierarchy *)\n"
+        '`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)\n'
+        "`else\n`ifdef OTHER\n`endif\n`endif\nmodule helper; endmodule\n"
+    )
+    helper.write_text(guarded)
+    _assert_hierarchy_guards(tmp_path)
+    helper.write_text(guarded.replace("`else", "`else\n(* keep,\n keep_hierarchy *)"))
+    with pytest.raises(AssertionError, match="helper.sv:5: unguarded keep_hierarchy"):
+        _assert_hierarchy_guards(tmp_path)
+
+
 def test_sby_include_files(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every formal config stages the transitive includes used by its tasks."""
     # Reuse validated HDL bytes across tasks during the checkout audit.

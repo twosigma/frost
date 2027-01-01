@@ -1,9 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_amo_bmc]": {
-    "seconds": 688.163,
-    "peak_bytes": 2494644224,
-    "source": "local-scalar-regression-cpu",
-    "memory_peak_bytes": 3817680487,
-    "memory_source": "ci-50897768355"
+    "seconds": 1220.019,
+    "source": "local-mem-broadcast",
+    "parallel_workers": 2,
+    "memory_peak_bytes": 3388493824,
+    "memory_source": "local-mem-broadcast",
+    "observations": [
+      {
+        "seconds": 688.163,
+        "peak_bytes": 2494644224,
+        "source": "local-scalar-regression-cpu",
+        "memory_peak_bytes": 3817680487,
+        "memory_source": "ci-50897768355"
+      }
+    ]
   }
 }

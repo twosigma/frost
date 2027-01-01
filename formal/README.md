@@ -3097,6 +3097,13 @@ outputs and valid issue packets to depth 5, with depth 6 for `bmc_commit_2`
 and `cover_cmo_request`. The remaining twin scripts require the declared
 full comparison described above.
 
+Keep `keep_hierarchy` attributes inside `FROST_XILINX_PRIMS` or
+`FROST_VIVADO_SYNTH` guards. Native flattening can leave those cells in
+the proof model, where ABC and BTOR conversion can drop their output
+drivers. `tests/test_sby_includes.py` checks staged HDL, including headers.
+The archived predictor and CSR comparison sources use Slang to inline the
+original modules.
+
 `tests/test_prim_twins.py` requires each `FROST_XILINX_PRIMS` block in
 `hw/rtl` to have a registered comparison or a reason in `NOT_COVERED` or
 `NON_LOGIC`. All primitive blocks have comparisons and `NOT_COVERED` is
@@ -4878,6 +4885,13 @@ lemmas. The arithmetic reference at 64 bits covers each step, without
 an end-to-end comparison of every result against division.
 
 ### Memory system and coherence
+
+The bounded `coherent_local_atomic` and `lr_sc_retry` tasks follow the MEM
+completion through the adapter and the actual CDB arbiter. A competing
+multiply can put MEM on the second lane. The checks require a single MEM
+broadcast with the complete adapter payload on each valid request, and no
+MEM broadcast otherwise. The retry branch uses the broadcast SC value.
+The reservation induction is independent of this path.
 
 The `lr_sc_retry` controller advances the tags for LR, SC and the retry
 branch, including wraparound. It issues another LR only after a failed SC

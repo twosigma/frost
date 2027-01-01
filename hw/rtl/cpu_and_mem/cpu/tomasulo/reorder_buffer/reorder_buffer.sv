@@ -43,7 +43,8 @@
  */
 
 // Preserve the hierarchy to keep commit-strobe synthesis local.
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module reorder_buffer #(
     // Check for CDB writes in the cycle after allocation, while the LVT drains.
     // The full pipeline cannot complete that soon. Direct-drive unit tests can

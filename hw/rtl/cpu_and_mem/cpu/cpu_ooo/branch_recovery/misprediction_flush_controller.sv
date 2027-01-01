@@ -26,7 +26,8 @@
  * FENCE-class events feed only register inputs.
  */
 
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module misprediction_flush_controller #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     // Match ex_comb_synthesizer's commit-time weak fast-BTB install policy.

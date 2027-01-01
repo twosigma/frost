@@ -403,7 +403,9 @@ module frost #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic ddr_axi_reset;  // raw mask, also observed by reset regressions
   /* verilator lint_on UNUSEDSIGNAL */
+`ifdef FROST_XILINX_PRIMS
   (* KEEP_HIERARCHY = "yes" *)
+`endif
   ddr_axi_isolation #(
       .BEHAVIORAL(USE_BEHAVIORAL_DDR != 0),
       .SPLIT(ASYNC_CPU_CLOCK)

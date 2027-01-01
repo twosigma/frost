@@ -244,6 +244,7 @@ module coherent_local_completion_formal (
       .i_rob_head_tag     (head_tag)
   );
   (* anyseq *) riscv_pkg::fu_complete_t competing;
+  riscv_pkg::cdb_broadcast_t lane0, lane1, broadcast;
   cdb_arbiter arbiter (
       .i_clk,
       .i_rst_n,
@@ -262,12 +263,26 @@ module coherent_local_completion_formal (
       .i_alu2_live_value('0),
       .i_alu2_tree_fallback_value(competing.value),
       .i_kill(1'b0),
+      .o_cdb(lane0),
+      .o_cdb_2(lane1),
       .o_grant(o_cdb_grant)
   );
   assign sc_pending = sc_fu_complete_reg.valid;
+  // MUL can take the first lane. Follow the MEM broadcast on either lane
+  // and check its complete payload against the granted adapter request.
+  wire mem0 = lane0.valid && lane0.fu_type == riscv_pkg::FU_MEM;
+  wire mem1 = lane1.valid && lane1.fu_type == riscv_pkg::FU_MEM;
   always_comb begin
-    result = mem_adapter_to_arbiter;
-    result.valid = mem_adapter_to_arbiter.valid && o_cdb_grant[riscv_pkg::FU_MEM];
+    broadcast = mem0 ? lane0 : lane1;
+    result.valid = mem0 || mem1;
+    result.tag = broadcast.tag;
+    result.value = broadcast.value;
+    result.exception = broadcast.exception;
+    result.exc_cause = broadcast.exc_cause;
+    result.fp_flags = broadcast.fp_flags;
+    p_mem_broadcast :
+    assert (result.valid == mem_adapter_to_arbiter.valid &&
+        (!result.valid || (!(mem0 && mem1) && result == mem_adapter_to_arbiter)));
     p_mem_service : assert (!mem_adapter_to_arbiter.valid || o_cdb_grant[riscv_pkg::FU_MEM]);
     p_mem_no_held_result : assert (!mem_adapter_result_pending);
   end

@@ -141,7 +141,8 @@
   accesses. Writes to read-only profiling CSRs still trap.
 */
 // Keep local CSR decoding separate from commit and serializer logic, for timing.
-(* keep_hierarchy = "yes" *)
+`ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
+`endif
 module csr_file #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     // Requires CSR commits to exclude trap and xRET takes, as cpu_ooo does.

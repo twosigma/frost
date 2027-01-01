@@ -468,6 +468,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "bmc_value_stride"): 300,
     ("vec_sector", "cover_ff"): 780,
     ("vec_sector", "cover_stride"): 720,
+    ("coherent_local_atomic", "amo_bmc"): 2700,
     ("coherent_local_atomic", "sc_bmc"): 5400,
     ("lq_capture", "coh_lq_capture4_prove"): 120,
     ("lq_capture", "coh_lq_capture8_prove"): 120,
@@ -2262,12 +2263,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherent_local_atomic.sby",
-        "Local ownership progresses through production CPU memory dependencies beside held probes and grants.",
+        "Local ownership progresses through the CPU memory path and MEM broadcast beside held probes and grants.",
         tasks=("amo_bmc", "sc_bmc", "amo_cover", "sc_cover", "reservation_prove"),
     ),
     FormalTarget(
         "lr_sc_retry.sby",
-        "A bounded LR/SC loop retries after interference and returns success on a quiet line.",
+        "A bounded LR/SC loop retries on the broadcast SC result and succeeds on a quiet line.",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(

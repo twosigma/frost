@@ -100,6 +100,16 @@ def test_local_completion_uses_production_excerpts() -> None:
         assert tokens(excerpt) in proof, start
 
 
+def test_local_completion_observes_both_broadcasts() -> None:
+    """A grant alone cannot check which value the arbiter broadcasts."""
+    proof = tokens((ROOT / "formal/coherent_local_atomic_formal.sv").read_text())
+    assert ".o_cdb(lane0),.o_cdb_2(lane1)" in proof
+    assert "broadcast=mem0?lane0:lane1;" in proof
+    assert "result.valid=mem0||mem1;" in proof
+    assert "result.value=broadcast.value;" in proof
+    assert "result==mem_adapter_to_arbiter" in proof
+
+
 def test_local_retirement_uses_production_gate() -> None:
     """Check protected-head retirement under a pending interrupt/debug drain."""
     source = (ROOT / "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv").read_text()

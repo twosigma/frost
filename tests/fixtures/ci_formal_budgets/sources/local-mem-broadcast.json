@@ -1,0 +1,5 @@
+{
+  "local-mem-broadcast": {
+    "description": "Local runs of the memory broadcast checks with both arbiter lanes connected. Registered pytest cases in the project image with four CPUs and a 12 GB limit. The parallel runner recorded elapsed seconds, maximum overlap and sampled process tree memory."
+  }
+}
