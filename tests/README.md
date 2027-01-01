@@ -8757,6 +8757,9 @@ a locally built Buildroot image to check perf counters and vector context.
 `test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
 under QEMU with Zicbom and checks AMO access faults, a cache-clean page
 fault and concurrent scrubbing.
+`test_refused_reads_under_linux` boots the same kernel with two CPUs and a
+model of the memory error unit. It checks that refused reads reach their
+fault, also while the driver is removed and bound again.
 
 ### Physical address aperture jobs
 

@@ -21,6 +21,10 @@
  * synchronous faults. A fatal dirty writeback can stop the hart before
  * software can respond.
  *
+ * An error response interrupts before the load that caused it takes its fault.
+ * The handler masks the kinds a failing access raises, so that the load can
+ * reach the fault.
+ *
  * Registers are 32 bits, read with readl() and written with writel() at
  * 4-aligned offsets; the two 64-bit address registers are read with readq().
  * The register bus writes only the upper register of a 64-bit store's dword.
@@ -78,6 +82,12 @@
 #define MEMERR_CE_ADDR_NEW BIT(4)
 #define MEMERR_UE_ADDR_NEW BIT(5)
 #define MEMERR_ALL GENMASK(5, 0)
+/*
+ * What an access can raise on the way to its own fault. Corrected errors
+ * are left out: they let the access complete.
+ */
+#define MEMERR_FAULT (MEMERR_UE | MEMERR_AXI_RD | MEMERR_AXI_WR | MEMERR_UE_ADDR_NEW)
+#define MEMERR_UNMASK_MS 10
 
 /* AXI_ERR */
 #define MEMERR_AXI_ERR_WRITE BIT(0)
@@ -105,6 +115,7 @@ struct frost_memerr {
 	atomic64_t patrol_lines;
 	atomic64_t patrol_passes;
 	struct delayed_work patrol_work;
+	struct delayed_work unmask_work;
 	u64 ram_lines;
 	u64 patrol_cursor;
 	u64 patrol_visited;
@@ -496,13 +507,9 @@ static void frost_memerr_log(struct frost_memerr *me, const struct memerr_snapsh
 	me->wr_logged = s->wr;
 }
 
-static bool frost_memerr_drain(struct frost_memerr *me, bool probe)
+static void frost_memerr_drain(struct frost_memerr *me, u32 status, bool probe)
 {
-	struct memerr_snapshot s = {};
-
-	s.status = memerr_read(me, MEMERR_STATUS) & MEMERR_ALL;
-	if (!s.status && !probe)
-		return false;
+	struct memerr_snapshot s = { .status = status };
 
 	/*
 	 * Each address register holds only the latest capture. Read it on
@@ -529,12 +536,43 @@ static bool frost_memerr_drain(struct frost_memerr *me, bool probe)
 	s.wr = memerr_read(me, MEMERR_AXI_WR_ERRS);
 	s.axi = memerr_read(me, MEMERR_AXI_ERR);
 	frost_memerr_log(me, &s, probe);
-	return true;
 }
 
+static void frost_memerr_unmask_work(struct work_struct *work)
+{
+	struct frost_memerr *me = container_of(to_delayed_work(work),
+					     struct frost_memerr, unmask_work);
+
+	/* A kind that arrived while masked is still in STATUS and interrupts now. */
+	writel(MEMERR_ALL, me->base + MEMERR_IRQ_EN);
+}
+
+/*
+ * The unit sees an error response before the load that caused it does, and the
+ * hart takes a pending interrupt before the load's own fault. The load then
+ * starts again and fails again. Were that to interrupt as well, it would never
+ * reach its fault, so mask the kinds it raises before clearing them and let
+ * delayed work enable them again.
+ *
+ * Handle only enabled kinds. IRQ_EN then has one writer at a time, even with
+ * the work on another CPU: the handler while MEMERR_FAULT is enabled, and the
+ * work it queues while it is masked. A masked kind stays pending.
+ */
 static irqreturn_t frost_memerr_irq(int irq, void *data)
 {
-	return frost_memerr_drain(data, false) ? IRQ_HANDLED : IRQ_NONE;
+	struct frost_memerr *me = data;
+	u32 status = memerr_read(me, MEMERR_STATUS);
+
+	status &= memerr_read(me, MEMERR_IRQ_EN);
+	if (!status)
+		return IRQ_NONE;
+	if (status & MEMERR_FAULT)
+		writel(MEMERR_ALL & ~MEMERR_FAULT, me->base + MEMERR_IRQ_EN);
+	frost_memerr_drain(me, status, false);
+	/* Start the delay here, as a slow console can take longer to log. */
+	if (status & MEMERR_FAULT)
+		schedule_delayed_work(&me->unmask_work, msecs_to_jiffies(MEMERR_UNMASK_MS));
+	return IRQ_HANDLED;
 }
 
 static ssize_t memerr_show32(struct device *dev, char *buf, unsigned int offset)
@@ -615,6 +653,9 @@ static void frost_memerr_stop(void *data)
 	writel(0, me->base + MEMERR_IRQ_EN);
 	/* Block a pending MSI before cancelling the work its handler queues. */
 	disable_irq(me->irq);
+	cancel_delayed_work_sync(&me->unmask_work);
+	/* A handler or the work can have written IRQ_EN since the first mask. */
+	writel(0, me->base + MEMERR_IRQ_EN);
 	if (me->deferred_ce_valid)
 		atomic64_inc(&me->scrub_skipped);
 	debugfs_remove_recursive(me->debugfs);
@@ -638,6 +679,7 @@ static int frost_memerr_probe(struct platform_device *pdev)
 	spin_lock_init(&me->scrub_lock);
 	INIT_WORK(&me->scrub_work, frost_memerr_scrub_work);
 	INIT_DELAYED_WORK(&me->patrol_work, frost_memerr_patrol_work);
+	INIT_DELAYED_WORK(&me->unmask_work, frost_memerr_unmask_work);
 	me->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(me->base))
 		return PTR_ERR(me->base);
@@ -666,7 +708,7 @@ static int frost_memerr_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 	/* Report what arrived between the unit's reset and now. */
-	frost_memerr_drain(me, true);
+	frost_memerr_drain(me, memerr_read(me, MEMERR_STATUS) & MEMERR_ALL, true);
 	enable_irq(irq);
 	writel(MEMERR_ALL, me->base + MEMERR_IRQ_EN);
 	me->debugfs = debugfs_create_dir(KBUILD_MODNAME, NULL);
@@ -708,5 +750,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.6");
+MODULE_VERSION("1.7");
 MODULE_LICENSE("Dual BSD/GPL");
