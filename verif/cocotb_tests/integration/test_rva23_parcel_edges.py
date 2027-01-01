@@ -15,8 +15,8 @@
 """Physical-aperture edges for code publication, block ownership and a doorbell.
 
 Run ./scripts/frost.py cocotb rva23_parcel_edges. One test covers three
-properties of the cached DDR profile at the first and last bytes of its 1 GiB
-aperture, on cpu_top with the integration bench's sparse AXI memory:
+properties at the first and last bytes of coherent DDR on cpu_top with the
+integration bench's sparse AXI memory.
 
 * A 16-bit (C.J) or 32-bit (JAL) parcel is replaced by one aligned coherent
   write while the hart refills the sector that holds it. The fetch may see the
@@ -34,9 +34,11 @@ aperture, on cpu_top with the integration bench's sparse AXI memory:
 * A coherent RAM peer reading a flag then a payload, or publishing a payload
   then a flag, against the hart in both directions.
 
-The default selection is bounded. FROST_RVA23_EDGES_FULL=1 selects the
-38-page, 50-block sweep (988 parcel races, 800 block operations), which takes
-far longer than a normal run. The log ends with the exact counts executed.
+The default selection covers four pages and four blocks. With the internal
+tag table, FROST_RVA23_EDGES_FULL=1 covers 26 pages and 32 blocks (676 parcel
+races and 512 block operations). Without that table it covers 38 pages and
+50 blocks (988 parcel races and 800 block operations). The log ends with
+the exact counts executed.
 """
 
 from __future__ import annotations

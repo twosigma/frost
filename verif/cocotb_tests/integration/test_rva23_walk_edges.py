@@ -16,8 +16,9 @@
 
 Run ./scripts/frost.py cocotb rva23_walk_edges. One test drives cpu_top with the integration bench's
 sparse AXI memory and a supervisor program built by rva23_walk_events.py, which also holds every
-oracle. For each of the three table levels, the entry at 0x80000000 and the entry at 0xbffffff8, and
-each of three clients (instruction fetch, scalar load, four-element vector load):
+oracle. Each table level uses the entry at 0x80000000 and the last entry at 0xbf7ffff8
+(0xbffffff8 without the internal tag table). Each case runs for instruction fetch, a
+scalar load and a four-element vector load.
 
 * publish. The hart warms the old walk, stores the new entry with one aligned dirty store, fences
   and executes SFENCE.VMA. The client's next use must reach the new frame, and the walker's request

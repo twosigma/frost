@@ -22,9 +22,10 @@ and memory words back into the checks.
 
 Geometry. The walked table is one page of the walk, placed at the first or the
 last page of the coherent DDR aperture, and the walked entry is its entry 0 or
-entry 511, so the entry word lies at 0x80000000 or 0xbffffff8. Level 2 makes
-that table the root, level 1 the middle table and level 0 the leaf table. The
-other virtual page numbers come from (4, 6, 8), root slot 2 is a 1 GiB identity
+entry 511. The first entry is at 0x80000000. The last is at 0xbf7ffff8 with
+the internal tag table or 0xbffffff8 without the internal tag table. Level 2
+makes that table the root, level 1 the middle table and level 0 the leaf table.
+The other virtual page numbers come from (4, 6, 8), root slot 2 is a 1 GiB identity
 leaf that carries the supervisor code, and slot 1 is a device identity leaf for
 the completion write.
 
@@ -54,7 +55,7 @@ from config import RVY_TAG_TABLE_BYTES
 from testrig import atomics, cmo, mmu
 
 BASE = 0x8000_0000
-# The end of cached memory: RVY's tag table takes the top of DDR.
+# The internal tag table reserves the top 8 MiB of DDR.
 END = BASE + (1 << 30) - RVY_TAG_TABLE_BYTES
 PAGE = 4096
 LINE = 32  # bytes of one walker request

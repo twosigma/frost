@@ -32,6 +32,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
 from cocotb_tests.integration import rva23_walk_events as ev
+from config import RVY_TAG_TABLE
 
 BENCH = (
     Path(__file__).resolve().parents[1]
@@ -56,7 +57,11 @@ def test_images_cover_every_level_end_and_client() -> None:
     for case in ALL:
         assert case.pte == (ev.FIRST_PTE if case.end == "first" else ev.LAST_PTE)
         assert case.table + 8 * case.index == case.pte
-    assert ev.FIRST_PTE == 0x80000000 and ev.LAST_PTE == 0xBFFFFFF8
+        assert case.index == (0 if case.end == "first" else 511)
+    assert ev.FIRST_PTE == 0x8000_0000
+    assert ev.END == (0xBF80_0000 if RVY_TAG_TABLE else 0xC000_0000)
+    assert ev.LAST_PAGE == ev.END - 4096
+    assert ev.LAST_PTE == (0xBF7F_FFF8 if RVY_TAG_TABLE else 0xBFFF_FFF8)
     kinds = Counter((c.kind, c.exchange, c.change) for c in ev.controls())
     assert kinds == {
         ("publish", True, True): 2,
