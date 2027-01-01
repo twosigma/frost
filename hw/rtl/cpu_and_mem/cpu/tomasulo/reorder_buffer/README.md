@@ -46,6 +46,12 @@ two. Single-bit state (`valid`, `done`, `exception`, the replay flag, and the
 branch flags) stays in flip-flops, so reset and flushes can clear any set of
 entries at once.
 
+The head pointer advances by the number of instructions retiring together
+and holds across a full flush. The core uses the same incrementer and
+enable to supply separate head tags to store-conditional tracking, the
+multiply and divide unit, load ordering, data translation and vector. Other users
+keep the primary tag.
+
 The value field has eight copies with identical writes and different read
 addresses: head, head+1, and six dispatch done-repair reads (three sources
 per slot). With `SharedLinkBank=0` (the module default), each copy has four

@@ -45,6 +45,7 @@ module rob_occupancy_formal (
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_alloc_tag_2,
     input logic [riscv_pkg::ReorderBufferTagWidth:0] i_head_ptr,
+    input logic i_head_tags_match,
     input logic [riscv_pkg::ReorderBufferTagWidth:0] i_tail_ptr,
     input logic [riscv_pkg::ReorderBufferDepth-1:0] i_live,
     input logic [riscv_pkg::ReorderBufferDepth-1:0] i_head_mask,
@@ -102,6 +103,7 @@ module rob_occupancy_formal (
       // The occupancy bound, and what it needs to be inductive.
       p_occupancy : assert (occupancy <= CountWidth'(Depth));
       p_live_in_window : assert ((i_live & ~window) == '0);
+      p_head_tags : assert (i_head_tags_match);
       i_head_onehot : assert (i_head_mask == (Depth'(1) << head));
       i_head_next_onehot : assert (i_head_next_mask == (Depth'(1) << TagWidth'(head + 1'b1)));
       // The internal flags state the occupancy.
@@ -201,6 +203,7 @@ bind reorder_buffer rob_occupancy_formal occupancy_check (
     .i_alloc_tag(o_alloc_resp.alloc_tag),
     .i_alloc_tag_2(o_alloc_resp_2.alloc_tag),
     .i_head_ptr(head_ptr),
+    .i_head_tags_match(o_head_tag == {HEAD_TAG_COPIES{head_idx}}),
     .i_tail_ptr(tail_ptr),
     .i_live(o_entry_valid),
     .i_head_mask(head_clear_mask),

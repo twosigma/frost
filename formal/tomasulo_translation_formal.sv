@@ -18,6 +18,7 @@
 // request and its matching response separately for the coverage goals.
 module tomasulo_translation_formal (
     input logic i_clk,
+    input logic head_tags_match,
     input logic i_rst_n,
     input logic i_translation_active,
     input logic accepted,
@@ -58,6 +59,8 @@ module tomasulo_translation_formal (
                i_walk_resp.pbmt == 0 && i_walk_resp.fault_kind != riscv_pkg::DFAULT_MISALIGN;
   always_ff @(posedge i_clk) begin
     if (!started) assume (!i_rst_n);
+    // The ROB is free here. rob_occupancy proves its head tag copies.
+    if (started) assume (head_tags_match);
     started <= 1;
     if (!i_rst_n) begin
       cold <= 1;
@@ -109,6 +112,7 @@ endmodule
 
 bind tomasulo_wrapper tomasulo_translation_formal transfer (
     .i_clk,
+    .head_tags_match(head_tags == {HeadTagCopies{head_tag}}),
     .i_rst_n,
     .i_translation_active,
     .accepted(o_walk_req_valid && i_walk_req_ready),

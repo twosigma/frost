@@ -467,8 +467,9 @@ module tomasulo_coherent_cut_test_harness #(
       .i_lq_mem_read_id(DIRECT_CACHE_READS ? cache_read_id : i_lq_mem_read_id),
       .i_lq_mem_read_is_cached(DIRECT_CACHE_READS || i_lq_mem_read_is_cached),
       // The fixture supplies the vector memory table independently and does
-      // not consume the vector-config in-flight flag.
+      // not consume the vector-config in-flight flag or the vector head tag.
       .o_vcfg_in_flight(),
+      .o_vector_head_tag(),
       .i_vmt(i_vmt),
       .i_vmem_quiet(1'b1),
       .i_atomic_start_hold(1'b0),

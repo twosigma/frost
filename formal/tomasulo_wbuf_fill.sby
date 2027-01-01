@@ -37,7 +37,7 @@ read_verilog -sv tomasulo_wrapper.sv
 chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 -set MEM_RESPONSE_ERRORS 1 -set L0_CACHE_DEPTH 8 -set PERF_COUNTERS 0 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
 rename -top tomasulo_wrapper
-# The wrapper's other blocks leave their outputs free. cdb_arbiter.sv is read
+# Other outputs are free except for matching ROB head tags. cdb_arbiter.sv is read
 # only for the types of its two modules.
 delete t:*cdb_arbiter t:coherent_atomic_select t:commit_bus_pipeline t:dispatch_rs_router t:dmmu t:fp_shim t:fu_cdb_adapter t:int_alu_shim t:int_muldiv_shim t:lq_coherence_port t:mem_wakeup_merge t:register_alias_table t:reorder_buffer t:reservation_station t:sc_pending_unit t:sdp_dist_ram t:sq_early_addr_pipeline t:tomasulo_perf_counters
 search: delete t:store_queue
@@ -56,9 +56,9 @@ search: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_fill_edge* %d
 chformal -assume -remove t:$check r:FLAVOR=assume %i c:*f_fill_* %d
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_fill_* %d
 prove: select -assert-count 12 t:$check r:FLAVOR=assert %i
-prove: select -assert-count 3 t:$check r:FLAVOR=assume %i
+prove: select -assert-count 4 t:$check r:FLAVOR=assume %i
 search: select -assert-count 2 t:$check r:FLAVOR=assert %i
-search: select -assert-count 4 t:$check r:FLAVOR=assume %i
+search: select -assert-count 5 t:$check r:FLAVOR=assume %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 setattr -unset keep */w:* */c:*
 setundef -undriven -anyseq
