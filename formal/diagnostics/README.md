@@ -29,7 +29,7 @@ no safety result. Run the matching safety task separately.
 | `store_walk_clients` | `vec_unit_prepare:store_walk_bmc` | Which clients request and use port 4? Can they contend, delay a walk or see invalidation under the certified bindings? |
 | `head_grant` | `vec_head_mmu:run_hold_prove` | Can the second index lose its grant across a head mismatch and regain it after rematch? The two-element cover driver leaves the grant free. |
 | `head_cancellation` | `vec_head_prepare:prepare_bmc` | Can a cancelled walk reply late, a reply meet invalidation, or an uncached fallback obtain the port? |
-| `vmu_data` | `vec_vmu_ctx:route_bmc`, `route_v512_bmc`, `ctx_fast_bmc`, `err_fast_bmc` | Can a changed nonzero byte reach a store, including after an overwrite? Can a grant stall and recover, or a load fail while its store waits? |
+| `vmu_data:route_long_bmc` | `vmu_forwarding:overwrite_program_bmc` | Do the same 41 route assertions hold for 24 frames without the fixed program and service schedule? |
 | `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Which owner conflicts are impossible under the queue bindings? |
 | `array_lane` | `coherence_array_equiv:coh_array_equiv_bmc` and its BRAM, UltraRAM and hit-port data jobs | Can a held hit after a partial write actually enable data comparison? The enabled jobs choose a trace-constant byte and require a distinct written neighbor. |
 | `pd_operands:backing_bmc` | `pd_backing_redirect:bmc` | Can slot 1's predecoded bits 24 through 20 disagree with the instruction without `a_slot1_rs2`? |
@@ -44,30 +44,22 @@ and queue split. A count mismatch stops preparation before the solver can
 produce a counterexample. Run `test_local_diagnostic_property_counts` in
 `tests/test_run_formal.py` to compare the scripts without running a solver.
 
-The VMU route witnesses ask separately for the forwarding trigger and the
-correct byte on the store bus. The byte and wide-byte witnesses use ordered
-loads. The denied-read and error witnesses match the explicitly selected
-`ctx_fast_bmc` and `err_fast_bmc` models. The overwrite case watches load 1 and store 2
-and tracks an earlier write of the same byte by load 0. This keeps the
-no-intervening-writer contract intact. Use `overwrite_cover` at depth 16 and
-pair `overwrite_long_cover` with `route_long_bmc` at depth 24. The longer
-cover asks for three full, aligned v8 spans and byte zero to reduce the
-search. Its safety companion keeps the full range of routing inputs.
-The separate `overwrite_program_cover` and `overwrite_program_bmc` replay
-the same v8 goal for 36 cycles with eager service, a different store page
-and no competing readers. They leave the initial byte, response data and
-write hold release times free. The 41 route checks include the identity
-of the older writer when both loads own the same register.
+Run the [forwarding witnesses](../vmu_forwarding.sby) for byte delivery,
+denial, error and overwrite. The first load writes byte zero of v8,
+the second load overwrites that byte and the dependent store must
+forward the second value. The trigger and delivery goals both require
+successive writers 0 and 1, followed by store 2. The initial byte and
+returned data remain free. The 36-frame overwrite program uses eager
+service, a different page for the store and no competing readers.
 
-The registered [`vmu_forwarding`](../vmu_forwarding.sby) program now
-reaches both overwrite goals by step 18. It uses the same commands and
-watched byte as `overwrite_long_cover`, with additional scheduling
-restrictions only. Each trace is also an example for the 24-frame goal.
-The historical times below describe the original direct searches.
-The scheduled pair leaves the unrestricted `route_long_bmc` open.
-That search runs for 24 frames with early loads, fast turnaround and
-stride spans enabled. The 16-frame `vec_vmu_ctx:route_bmc` uses ordered
-loads with all three options off.
+The program reaches both goals at step 14. This trace fits both
+the 16-frame and 24-frame windows. Every program assumption selects
+an allowed input of the unrestricted search. Both searches and six
+duplicate `vmu_data` tasks in the historical table have been retired.
+Only `route_long_bmc` remains local. It enables early loads, fast
+turnaround and stride spans. Commands, service and other readers
+remain free. The 16-frame `vec_vmu_ctx:route_bmc` uses ordered loads
+with all three options off.
 
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact
@@ -117,12 +109,6 @@ and `pd_id_slot2_redirect_formal.u_pd_stage.p_slot2_early_rs2_matches_instructio
 for `pd_source_bmc`, and
 `load_queue._witness_.check_assert_load_queue_sv_1621_22631` for
 `lq_identity:bmc`.
-
-The free VMU overwrite cover exhausts steps 0 through 15 without either
-goal. The depth-24 cover reaches the query for step 22 before the external
-limit. ABC last reports frame 13 in the depth-24 safety run. Both results
-remain open. Step 24 of the directed program is outside both search
-bounds.
 
 The table records direct SBY wall seconds and container `memory.peak` in
 bytes, one task per pinned container on 2026-12-21. The step is the last
@@ -230,8 +216,8 @@ of the fence, branch and recovery checks.
 Run the safety files from `formal/` in the image, for example
 `sby -f -d /tmp/claim standalone/store_wbuf_claim.sby claim_bmc`.
 For the witness column use `./scripts/frost.py formal --target <target>
---task <task>` from the repository root. The two `_free` targets require
-explicit selection. Timeouts leave the corresponding question open.
+--task <task>` from the repository root. The `nic_dma_equal_free` target
+requires explicit selection. Timeouts leave the corresponding question open.
 
 | Standalone file | Safety task | Witness target and task | Depth |
 | --- | --- | --- | ---: |
@@ -240,14 +226,19 @@ explicit selection. Timeouts leave the corresponding question open.
 | `vec_hold_reuse` | `vhold_lq_bmc` | `vec_hold_reuse:vhold_lq_cover` | 16 |
 | `vec_hold_reuse` | `vhold_sq_bmc` | `vec_hold_reuse:vhold_sq_cover` | 16 |
 | `vec_hold_reuse` | `vhold_sq_cursor_bmc` | `vec_hold_reuse:vhold_sq_cursor_cover` | 16 |
-| `fv118` | `fv118_bmc` | `fv118_free:fv118_free_cover` | 320 |
+| `fv118` | `fv118_bmc` | `fv118:fv118_cover` | 320 |
 | `nic_dma_equal` | `equal_bmc` | `nic_dma_equal_free:equal_free_cover` | 96 |
 
 The first five searches share the safety inputs. The mask-pair witness
-also maps RAM for replay. The last two preserve the standalone reads and
-assumption counts, leaving rollback and reply timing or DMA traffic free.
-The original `fv118_cover` and `equal_cover` jobs retain their directed
-schedules. A hit on either schedule cannot establish bounded safety.
+also maps RAM for replay. The last search leaves the DMA traffic free.
+The separate `equal_cover` uses a directed schedule.
+
+For the four VMT goals, `fv118_cover` drives `resolve_branch` from
+`pub` and `reply` from the previous `pending`. The standalone model
+can choose these values on every edge. Both models check the same
+four events through 320 frames under the same idle-engine premise.
+The witnesses establish reachability. Safety under arbitrary stalls
+and rollback timing remains a separate standalone check.
 
 ### DMA peer backpressure
 

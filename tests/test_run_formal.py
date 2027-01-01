@@ -7117,11 +7117,6 @@ LOCAL_FORMAL_TARGETS.extend(
             tasks=("cover",),
         ),
         FormalTarget(
-            "diagnostics/fv118_free.sby",
-            "VMT ownership witnesses with free rollback and response timing",
-            tasks=("fv118_free_cover",),
-        ),
-        FormalTarget(
             "nic_dma_hold.sby",
             "Late DMA cover queries after a full peer hold with free traffic",
             tasks=("hold_cover",),
@@ -7163,18 +7158,8 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "diagnostics/vmu_data.sby",
-            "Live byte routing, overwrite, grant delay and store wait at and beyond the safety bounds",
-            tasks=(
-                "byte_cover",
-                "wide_byte_cover",
-                "denied_cover",
-                "overwrite_cover",
-                "overwrite_long_cover",
-                "route_long_bmc",
-                "overwrite_program_cover",
-                "overwrite_program_bmc",
-                "error_wait_cover",
-            ),
+            "All 41 VMU routing checks through frame 23 with free service and competing readers",
+            tasks=("route_long_bmc",),
         ),
         FormalTarget(
             "diagnostics/fp_owners.sby",
@@ -7424,7 +7409,6 @@ SBY_TASKS = [
     ),
     ("cover_d20", "Reach the trap scenarios within the 20-frame safety bound"),
     ("hold_cover", "Reach DMA peer backpressure after a 64-cycle conflict"),
-    ("fv118_free_cover", "Reach VMT reuse and release without the directed schedule"),
     (
         "equal_free_cover",
         "Reach equal-address DMA transactions without the directed schedule",
@@ -11574,8 +11558,7 @@ SBY_TASKS = [
     ("byte_cover", "A new nonzero byte routed through the VMU."),
     ("wide_byte_cover", "The two-command 512-bit route with a changed byte."),
     ("denied_cover", "A denied VMU read followed by service."),
-    ("overwrite_cover", "Two loads to the watched byte followed by a dependent store."),
-    ("route_long_bmc", "All route checks at the extended overwrite search depth."),
+    ("route_long_bmc", "All route checks through frame 23 without a fixed program."),
     (
         "overwrite_program_cover",
         "Two aligned loads and a store with eager service and free data.",
@@ -11584,10 +11567,6 @@ SBY_TASKS = [
     (
         "exclusions_prove",
         "Five excluded FP owner conflicts under the queue bindings.",
-    ),
-    (
-        "overwrite_long_cover",
-        "Search past the route bound for a dependent store after two loads.",
     ),
     ("error_wait_cover", "A line error while the dependent store waits."),
     (
@@ -12935,13 +12914,10 @@ SBY_TASKS = [
     ("bf16_minima_bmc", "BF16 minima bounded checks"),
     ("bf16_minima_cover", "BF16 minima reachability"),
     ("bf16_minima_prove", "BF16 minima induction"),
-    ("bf16_missing_both_bmc", "BF16 missing both bounded checks"),
     ("bf16_missing_both_cover", "BF16 missing both reachability"),
     ("bf16_missing_both_prove", "BF16 missing both induction"),
-    ("bf16_missing_c_bmc", "BF16 missing c bounded checks"),
     ("bf16_missing_c_cover", "BF16 missing c reachability"),
     ("bf16_missing_c_prove", "BF16 missing c induction"),
-    ("bf16_missing_s_bmc", "BF16 missing s bounded checks"),
     ("bf16_missing_s_cover", "BF16 missing s reachability"),
     ("bf16_missing_s_prove", "BF16 missing s induction"),
     ("bf16_ordinary_bmc", "BF16 ordinary bounded checks"),
@@ -13393,40 +13369,28 @@ LOCAL_FORMAL_TARGETS.extend(
             "bf16_decode_equiv.sby",
             "BF16 masks, state, restart bounds, both dispatch paths and precise retirement",
             tasks=(
-                "bf16_absent_bmc",
                 "bf16_absent_prove",
                 "bf16_absent_cover",
-                "bf16_zero_bmc",
                 "bf16_zero_prove",
                 "bf16_zero_cover",
-                "bf16_scalar_bmc",
                 "bf16_scalar_prove",
                 "bf16_scalar_cover",
-                "bf16_convert_bmc",
                 "bf16_convert_prove",
                 "bf16_convert_cover",
-                "bf16_minima_bmc",
                 "bf16_minima_prove",
                 "bf16_minima_cover",
-                "bf16_full_bmc",
                 "bf16_full_prove",
                 "bf16_full_cover",
-                "bf16_half_off_bmc",
                 "bf16_half_off_prove",
                 "bf16_half_off_cover",
-                "bf16_convert_half_off_bmc",
                 "bf16_convert_half_off_prove",
                 "bf16_convert_half_off_cover",
-                "bf16_implicit_half_bmc",
                 "bf16_implicit_half_prove",
                 "bf16_implicit_half_cover",
-                "bf16_missing_s_bmc",
                 "bf16_missing_s_prove",
                 "bf16_missing_s_cover",
-                "bf16_missing_c_bmc",
                 "bf16_missing_c_prove",
                 "bf16_missing_c_cover",
-                "bf16_missing_both_bmc",
                 "bf16_missing_both_prove",
                 "bf16_missing_both_cover",
                 "bf16_local_bmc",
@@ -15582,7 +15546,7 @@ def test_local_safety_companions() -> None:
         safety = sby_config.source(directory / f"standalone/{target}.sby").task(
             f"{task}_bmc"
         )
-        if target in {"fv118", "nic_dma_equal"}:
+        if target == "nic_dma_equal":
             witness_dir = diagnostics
             witness_name = f"{target}_free"
             assert local[witness_name] == (f"{task}_free_cover",)
@@ -15610,7 +15574,13 @@ def test_local_safety_companions() -> None:
             # The mask-pair cover maps the pipeline RAM for witness replay.
             index = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
             commands[index:index] = [["memory_map", "-keepdc"], ["opt", "-keepdc"]]
-        assert witness.commands(witness_dir) == commands, task
+        replay = witness.commands(witness_dir)
+        if task == "fv118":
+            # The directed schedule makes a specific choice of the two
+            # free inputs. No other change to the model is needed.
+            assert "-DFV118_WITNESS" not in commands[0]
+            replay[0].remove("-DFV118_WITNESS")
+        assert replay == commands, task
         if task in {"claim", "vhold_sq", "vhold_sq_cursor"}:
             check = "claim_bmc_d8" if task == "claim" else f"{task}_bmc_d11"
             bounded = sby_config.source(directory / f"{target}.sby").task(check)
@@ -15693,33 +15663,52 @@ def test_in_contract_diagnostic_models() -> None:
         "fp_owners": {"exclusions_prove"},
         "lq_identity": {"bmc"},
         "pd_operands": {"backing_bmc", "pd_source_bmc"},
-        "vmu_data": {"overwrite_cover", "overwrite_long_cover", "route_long_bmc"},
+        "vmu_data": {"route_long_bmc"},
     }
     for name, probes in local_only.items():
         assert probes <= set(local[name])
 
-    for target, diagnostic in (
-        ("bridge_requests", "bridge_address"),
-        ("vmu_forwarding", "vmu_data"),
-    ):
-        ci = sby_config.source(directory / f"{target}.sby")
-        original = sby_config.source(diagnostics / f"{diagnostic}.sby")
-        assert not local_only[diagnostic].intersection(ci.tasks)
-        for task in ci.tasks:
-            cfg = ci.task(task)
-            reference = original.task(task)
-            assert cfg.options == reference.options
-            assert cfg.engines == reference.engines
-            assert {k: (directory / v).resolve() for k, v in cfg.files.items()} == {
-                k: (diagnostics / v).resolve() for k, v in reference.files.items()
-            }
-            commands = cfg.commands(directory)
-            assert commands == reference.commands(diagnostics)
-            assert all(
-                cmd[:3] == ["chformal", "-cover", "-remove"]
-                for cmd in commands
-                if cmd[0] == "chformal"
-            )
+    target, diagnostic = "bridge_requests", "bridge_address"
+    ci = sby_config.source(directory / f"{target}.sby")
+    original = sby_config.source(diagnostics / f"{diagnostic}.sby")
+    assert not local_only[diagnostic].intersection(ci.tasks)
+    for task in ci.tasks:
+        cfg = ci.task(task)
+        reference = original.task(task)
+        assert cfg.options == reference.options
+        assert cfg.engines == reference.engines
+        assert {k: (directory / v).resolve() for k, v in cfg.files.items()} == {
+            k: (diagnostics / v).resolve() for k, v in reference.files.items()
+        }
+        commands = cfg.commands(directory)
+        assert commands == reference.commands(diagnostics)
+        assert all(
+            cmd[:3] == ["chformal", "-cover", "-remove"]
+            for cmd in commands
+            if cmd[0] == "chformal"
+        )
+
+
+def test_vmu_unrestricted_route() -> None:
+    """Check the same path with free service and without the store program."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = directory / "diagnostics"
+    ci = sby_config.source(directory / "vmu_forwarding.sby")
+    diagnostic = sby_config.source(local / "vmu_data.sby")
+    assert set(diagnostic.tasks) == {"route_long_bmc"}
+    route = diagnostic.task("route_long_bmc")
+    program = ci.task("overwrite_program_bmc")
+    assert route.options["mode"] == program.options["mode"] == "bmc"
+    assert route.options["depth"] == "24" and program.options["depth"] == "36"
+    assert {k: (local / v).resolve() for k, v in route.files.items()} == {
+        k: (directory / v).resolve() for k, v in program.files.items()
+    }
+    commands = program.commands(directory)
+    commands[0].remove("-DVEC_VMU_OVERWRITE_PROGRAM")
+    assert route.commands(local) == commands
+    cover = ci.task("overwrite_program_cover").commands(directory)
+    assert "-DVEC_VMU_OVERWRITE_WITNESS" in cover[0]
+    assert "select -assert-count 2 t:$check r:FLAVOR=cover %i".split() in cover
 
 
 def test_vmu_write_reachability() -> None:
@@ -15751,7 +15740,6 @@ def test_vector_witness_inputs() -> None:
         "-DVEC_FP_OWNER_WITNESS",
         "-DVEC_VMU_DATA_WITNESS",
         "-DVEC_VMU_OVERWRITE_WITNESS",
-        "-DVEC_VMU_LONG_WITNESS",
     }
     for target, task, companion, bmc in (
         ("fp_store_gather", "gather_cover", "vec_fp_mem_overlap", "queue_bmc"),
@@ -16238,17 +16226,18 @@ def test_live_service_inputs() -> None:
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
     source = sby_config.source(directory / "fp_forward_live.sby")
     proof, reach = source.task("prove"), source.task("cover")
-    bounded = sby_config.source(
-        directory / "investigations" / "fp_forward_service_live.sby"
-    )
-    original = bounded.task("service_live_bmc")
     assert proof.options["mode"] == "prove" and reach.options["depth"] == "48"
-    assert proof.files == original.files == reach.files
-    assert proof.commands(directory) == original.commands(directory)
-    assert "-DFP_SERVICE_SEQUENCE" not in proof.commands(directory)[0]
+    assert proof.files == reach.files
+    commands = proof.commands(directory)
+    assert "-DFP_SERVICE_SEQUENCE" not in commands[0]
+    for kind, count in (("assert", 19), ("cover", 6), ("assume", 0)):
+        assert (
+            f"select -assert-count {count} t:$check r:FLAVOR={kind} %i".split()
+            in commands
+        )
     replay = reach.commands(directory)
     replay[0].remove("-DFP_SERVICE_SEQUENCE")
-    assert replay == bounded.task("service_live_cover").commands(directory)
+    assert replay == commands + [["memory_map", "-keepdc"], ["opt", "-keepdc"]]
 
 
 @pytest.mark.parametrize(

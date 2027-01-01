@@ -3256,12 +3256,9 @@ twin write in `Update` and both readbacks. The 400-frame `edges_pending_bmc`
 checks both zero installs at the array handshake regardless of phase,
 verifies the readbacks and requires completion by cycle 380.
 
-In the standalone diagnostic
-[`edges_pending_cover`](investigations/coherence_grant_timing.sby),
-`c38_zero_lo` requires the lower store grant to write in `Update`. The
-later `Update` write at that address serves a read, so the goal is
-unreached on this schedule. This bounded result does not rule out a
-lower store install in `Update` under mixed traffic.
+The lower-sector store never reaches `Update` on this schedule.
+The later `Update` write at that address serves a read. This bounded
+result leaves the question open under mixed traffic.
 
 The L1D forwarding tasks use a 32-bit controller or a 56-bit controller
 with a parallel 64-bit read selector. The 64-bit path accepts the same
@@ -3272,30 +3269,20 @@ The bounded and inductive ABC tasks that specify `aigsmt boolector` use
 the image's Boolector to reconstruct failing witnesses and identify the
 assertion. The option takes effect only after an ABC failure.
 
-Two local bounded-safety configurations use `abc bmc3 -g` with
-`aigsmt boolector` and pass without changing assertions, assumptions,
-covers, or frame depths:
-
-- [`rs_fold_delivery_bmc`](investigations/rs_fold_delivery.sby) checks
-  204 model assertions over frames 0–9 (7 `p_fold_*` deferred slot-two
-  delivery assertions plus both-slot delivery checks and the direct
-  pre-issue tag identity check under `RS_PRETAG_LOCAL_PROOF`).
-  The 9 source assumptions in the station's fold harness cover reset,
-  partial-flush dispatch suppression, capacity limits and slot-1 intent.
-  The generated clock constraint brings the ABC count to 10.
-  Because frame 0 resets the rows and slot 1 takes the lowest free row,
-  the two slot-1 fallback checks on `indexed_delivery_1` and
-  `indexed_delivery_2` for `repair_slot1_target_q[15]` can first become
-  enabled at frame 10, outside the 10-frame bound. A separate depth-12
-  `smtbmc boolector` witness run under the same 9 assumptions reached both
-  row-15 enables with matching fallback values at step 10.
-- [`service_live_bmc`](investigations/fp_forward_service_live.sby) checks
-  19 assertions over frames 0–47 with zero source assumptions (1 ABC
-  constraint for the generated clock constraint). The unrestricted local
-  search remains available. All six `service_live_cover` goals have
-  witnesses in the 48-frame CI companion below.
-
-Both original bounded checks remain outside CI.
+The local [`rs_fold_delivery_bmc`](investigations/rs_fold_delivery.sby)
+uses `abc bmc3 -g` with `aigsmt boolector`. It checks
+204 model assertions over frames 0–9 (7 `p_fold_*` deferred slot-two
+delivery assertions plus both-slot delivery checks and the direct
+pre-issue tag identity check under `RS_PRETAG_LOCAL_PROOF`).
+The 9 source assumptions in the station's fold harness cover reset,
+partial-flush dispatch suppression, capacity limits and slot-1 intent.
+The generated clock constraint brings the ABC count to 10.
+Because frame 0 resets the rows and slot 1 takes the lowest free row,
+the two slot-1 fallback checks on `indexed_delivery_1` and
+`indexed_delivery_2` for `repair_slot1_target_q[15]` can first become
+enabled at frame 10, outside the 10-frame bound. A separate depth-12
+`smtbmc boolector` witness run under the same 9 assumptions reached both
+row-15 enables with matching fallback values at step 10.
 
 [`fp_forward_live`](fp_forward_live.sby) proves all 19 assertions by
 induction with free launches, competitors, flushes and abstract FP data.
@@ -3322,7 +3309,7 @@ bounds in place when promoting a companion into its registered target.
 | Review | Configuration | Tasks outside CI |
 | --- | --- | --- |
 | F035, F049 | [`core_restore_wfi`](investigations/core_restore_wfi.sby) | `core_restore_wfi_bmc`, `core_restore_wfi_cover` |
-| F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `edges_pending_cover`, `pending_skew_bmc`, `pending_skew_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc` |
+| F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `pending_skew_bmc`, `pending_skew_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc` |
 | F039 | [`coherence_grant_line_history`](investigations/coherence_grant_line_history.sby) | `line_train_cover`, `line_put_cover`, `line_twin_cover`, `line_sc_cover`, `line64_history_bmc`, `line32_train_cover`, `line32_put_cover`, `line32_sc_cover`, `line32_history_bmc` |
 | F039 | [`coherence_grant_stall`](investigations/coherence_grant_stall.sby) | `stall_bmc` |
 | F040 | [`coherence_l1d_pressure`](investigations/coherence_l1d_pressure.sby) | `fv040_untied_bmc`, `fv040_path1_bmc`, `fv040_path1_cover`, `fv040_path6_bmc`, `fv040_path6_cover`, `fv040_single_bmc`, `fv040_single_cover`, `fv040_stream_bmc`, `fv040_stream_cover` |
@@ -3335,7 +3322,6 @@ bounds in place when promoting a companion into its registered target.
 | F045 | [`vec_csr_ring`](investigations/vec_csr_ring.sby) | `fp_ring_bmc` |
 | F045 | [`vec_csr_mix`](investigations/vec_csr_mix.sby) | `csr_mix_bmc`, `csr_mix_cover` |
 | F048 | [`fp_restore`](investigations/fp_restore.sby) | `fp_restore_bmc`, `fp_restore_cover` |
-| F048 | [`fp_forward_service_live`](investigations/fp_forward_service_live.sby) | `service_live_bmc`, `service_live_cover` |
 | F054 | [`vec_fp_stream_real`](investigations/vec_fp_stream_real.sby) | `f16_due_bmc`, `f16_due_cover`, `sum_due_bmc`, `sum_due_cover` |
 | F059 | [`fetch_accepted`](investigations/fetch_accepted.sby) | `fetch_window_base_bmc`, `fetch_window_direct_bmc`, `fetch_window_direct_cover`, `fetch_accepted_fetch_error_ownership_base_bmc`, `fetch_accepted_fetch_error_ownership_direct_bmc`, `fetch_accepted_fetch_shadow_capture_base_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_bmc`, `fetch_accepted_fetch_shadow_capture_victim1_bmc`, `fetch_accepted_fetch_shadow_capture_direct_bmc`, `fetch_accepted_fetch_shadow_capture_pair_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_bmc` |
 | F063 | [`fp_issue_reuse`](investigations/fp_issue_reuse.sby) | `fp_issue_reuse_bmc`, `fp_issue_reuse_cover` |
@@ -4429,7 +4415,7 @@ to check the cluster's four sources at the home interface. Its
 | `vec_vrf_read_arbiter` | The depth-3 control task proves one-owner grants, retention through synchronous capture, retired-store priority and equivalence to the original recurrence after reset. It also proves that all ten pairs of readers return identical data for equal addresses on the preceding edge. This check uses one byte of the production five-reader, two-writer VRF with arbitrary addresses, writes and initial storage. It also checks all 25 ordered reader pairs on consecutive edges when the first edge does not write the addressed byte. The control task guards 15 assertions and 3 covers. At VLEN 128/256/512, depth-12 BMC checks a granted port's captured byte against an independent model with a symbolic byte index (4 assertions and 6 covers retained). The depth-8 cover tasks include both instances (15 assertions and 7 covers), reaching consecutive store captures from different registers and all five readers agreeing with an earlier read of a nonzero unwritten byte. No request or response fairness is assumed. The VLEN-128/256 data BMC tasks allow 600 seconds and VLEN-512 allows 1,320 seconds with the bit-level engine. Control, coverage and the capture-grant-theft mutation run alongside them in the parallel `test-formal` matrix. Head component proofs assume a read grant. The grant proof and head, VMU and composed unit benches check contention and stalled reads. |
 | `vec_vmt` | The production completion merger and memory table against a ghost reorder buffer: pre-edge-free allocation, delayed flush cleanup, retirement winning over cleanup, fixed ranges, exact quiet/full, and allocation generations. Independent head and memory producers capture an index, sequence and generation token at retirement and may return it once, after an arbitrary delay or on that edge. The proof checks that every retained token stays live and retired with its captured generation, that each completed bit owns that live entry, and that simultaneous producers name distinct owners; it does not assume the completed entry is live. All 12 ordered producer pairs, completion plus commit plus flush, each entry's generation wrap, and a flush that keeps two retired entries are covered. The unchanged head/VMU proofs and unit checks cover producer service; this composition assumes their completion contract. 14 frames, exactly 39 assertions and 27 covers, 1,800 seconds per task. The dropped-memory-completion mutation must fail `p_completion_mask` and emit a witness within 180 seconds |
 | `vec_vmt_wrap` | `vmt_bmc` and `cover` keep all 39 assertions and the legal-token premise at depth 14. A fourth allocation of slot zero wraps the generation. Its retired owner holds a matching memory token, consumes it and leaves the slot and both tokens clear. |
-| `fv118` | `fv118_bmc` and `fv118_cover` follow six owners of slot zero at VLEN 128 through 320 frames. A directed ROB history, modeled translations and delayed line replies drive the real vector head, descriptor queue, VMU, completion merger, table and scalar hold logic. Only the arithmetic engine is abstracted as idle. Publication coincides with a younger rollback, a fault discards the prefix, and a different-page restart reuses its slot. A stride load returns through the head. The fourth owner completes after generation wrap and two more owners revisit earlier generations. Completion is checked against the owner at launch, acceptance, request and response. `fv118_cover` selects rollback at publication and stalls each reply for one cycle. The standalone BMC and the local `fv118_free:fv118_free_cover` search leave both inputs free. |
+| `fv118` | `fv118_bmc` and `fv118_cover` follow six owners of slot zero at VLEN 128 through 320 frames. A directed ROB history, modeled translations and delayed line replies drive the real vector head, descriptor queue, VMU, completion merger, table and scalar hold logic. Only the arithmetic engine is abstracted as idle. Publication coincides with a younger rollback, a fault discards the prefix, and a different-page restart reuses its slot. A stride load returns through the head. The fourth owner completes after generation wrap and two more owners revisit earlier generations. Completion is checked against the owner at launch, acceptance, request and response. `fv118_cover` selects rollback at publication and stalls each reply for one cycle. The standalone BMC leaves both inputs free. The four cover traces are legal under these broader inputs. |
 | `sq_repair_mmio` | The own-answer repair's two MMIO flags, formed beside their adders, equal MMIO classification of the full base-plus-immediate sum, including overflow |
 | `store_queue` | Live-count consistency, write prerequisites (committed, address and data valid), in-flight bounds (up to two overlapping cached plain writes, never shared with uncached, SC, `cbo.zero`, Zicbom or MMIO writes), the `o_coherent_write_more` and `o_coherent_next_same` hints, forwarding (including an independent capture-time reference checking that `u_sq_data_fwd` delivers the pre-edge winning payload and byte shift on the consume cycle), and that committed stores survive a partial flush. The nine-step `rvy_bmc` task also checks that the shifted low dword and unshifted upper bits come from the same winning row, that a write carries its entry's capability mark, and that a capability write invalidates the L0 block. A cached cbo.zero entry leaves as one write at its block base, marked for the L1D and for a block-wide L0 invalidation, and that write completes it. An uncached entry's beat count belongs to the drain cursor's unsent zero entry; each zero beat writes eight zero bytes with every strobe inside the entry's block, and only the eighth beat completes the entry. A Zicbom entry supplies its underlying physical DDR address to load forwarding and the vector range check. The native frontend check verifies an independent address predicate and enable for each store-queue slot. It issues no scalar data beat; it is released only as the committed drain cursor when not vector-held over its 64-byte block, with no write in flight or on the bus and no sent entry left, and frees on the next cycle; covers reach overlapping cached writes, a Zicbom entry freeing and a flush or inval block pulse. Formal builds of `store_queue` use a linear forwarding selector in place of the shipped fixed-priority newest pick; `sq_forwarding_unit:tree_equiv` proves the shipped pick equivalent to that linear selector through `read_slang`. Assumes, among other input rules, no allocation while the post-flush tail pullback is pending or while the registered full flags are set (which `dispatch_admission` proves of dispatch), and no combinational commit pulse during a flush. `bmc_trusted` and `cover_trusted` build the queue as the core does (`TRUST_DISPATCH_VALID`, `CACHE_NORMAL_MEMORY`, `PRECISE_UNCACHED`, `CMO_HOME`): allocation relies on dispatch for room, and the proof checks that the registered full flags never understate the live window and that the trusted enables equal the room-checked ones; a cover reaches a precise uncached store's completion. For precise uncached stores they assume the core's rule from a launch until the queue reports completion: the ROB head tag and the device shield stay, no full flush arrives, no partial flush kills the store, and an SC with a success permit or in flight is never discarded as failed. These five input premises are checked in simulation only by `p_uncached_head_holds`, `p_uncached_shield_holds`, `p_uncached_no_flush`, `p_uncached_not_killed` and `p_sc_discard_not_permitted`. The dispatch proof in `tomasulo_pullback` addresses the separate allocation restriction during tail rebuild. `bmc`, `bmc_trusted`, `bmc_cover`, and `bmc_trusted_cover` run 14 cycles (steps 0–13), with `bmc` and `bmc_trusted` using `abc bmc3` and `-keepdc` memory mapping, while `cover` and `cover_trusted` retain their 20-cycle cover depth; the 31 covers reach a full queue, a partial flush meeting committed entries in slots 14 and 15, a fully dead window (`cover_dead_window_collapse_antecedent`), and a wrapped forwarding winner inside the 14-cycle BMC bound |
 | `store_wbuf` | Committed-store retention and per-byte drain order, newest-value forwarding, a matching load during absorption, pending coverage, drain credit and completion ownership. `bmc` checks depth 14 with ABC `bmc3`. For depth 20, `bmc_deep` uses ABC `dc2` and the CaDiCaL backend of `bmc3` on the same model. The 23 assertions use one symbolic byte and an independent count of router writes awaiting in-order completion. The environment assumes SQ credit, allows arbitrary response delay after launch and excludes pass-through writes. The 11 scenarios in `cover` (depth 24) include two unanswered writes, simultaneous completion and refill, a late final response and an SQ cursor overriding gathering and load priority. `scan_bmc` checks one edge from any buffer state: the winning entry, match, forward, wait, forwarded bytes and `o_fill_veto` equal a byte-by-byte walk of the entries and the absorbed write (six assertions, no assumptions). `scan_cover` (depth 10) reaches a load that passes an undrained entry holding other bytes of its dword, an older entry forwarding past a younger one, a partial entry that makes the load wait, a forward beside an absorbed neighbor and a veto between a drain and its done. With RVY, `rvy_bmc` (depth 14) and `rvy_cover` (depth 24) free capability stores and loads and add four assertions on the symbolic byte's granule: its tag in memory equals the last absorbed write's once no entry holds it, a capability forward carries that tag, and the drain shapes of capability and scalar writes; three covers reach a tagged capability drain, a tagged forward and a lane cleared by a scalar merge. `rvy_scan_bmc` and `rvy_scan_cover` check the scan with `FROST_RVY=1`, over a granule for a capability load or store: eight assertions, including the tag of a forward and the data and mask of any byte after one update, and three assumptions on the shapes of those accesses. The `tomasulo_wrapper_wbuf` cocotb test covers integration, and the `tomasulo_wbuf` and `tomasulo_wbuf_fill` formal targets check the buffer composed in the wrapper. |
@@ -6922,6 +6908,9 @@ and reset. Its covers include a full pipeline and a switch from a
 single-precision operation to conversion. `bf16_lane_timing` retains
 the focused proof and cover for local use.
 The full decode matrix and baseline-executor comparison are local targets.
+Each of the twelve decoder profiles uses four-step induction and an
+eight-frame cover on the same inputs. Local and registered dispatch
+retain their separate one-frame checks.
 Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
 `./scripts/frost.py formal --target bf16_off_equiv`. Each task list gives
 the profiles, engines and depths. SBY has

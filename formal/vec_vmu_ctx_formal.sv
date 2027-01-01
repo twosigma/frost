@@ -1172,7 +1172,7 @@ module vec_vmu_ctx_formal #(
 `endif
 
 `ifdef VEC_VMU_OVERWRITE_PROGRAM
-  // Longer replay for the same aligned v8 goal. Issue two loads and a
+  // Replay an aligned v8 overwrite. Issue two loads and a
   // store to a different page, returning each request as soon as it is
   // outstanding. Do not constrain the initial cell, response or store data.
   always_comb begin
@@ -1186,7 +1186,7 @@ module vec_vmu_ctx_formal #(
 `endif
 
 `ifdef VEC_VMU_DATA_WITNESS
-  // Keep the safety inputs, including arbitrary competing readers and data.
+  // The observations leave each companion's safety inputs intact.
   // Watch the last writer of the actual byte, not just a command's register.
 `ifdef VEC_VMU_ROUTE_PROOF
   logic [7:0] old_byte_q;
@@ -1198,14 +1198,10 @@ module vec_vmu_ctx_formal #(
   // Watch the second load. The first precedes the watched pair, so
   // no change to the no-intervening-writer premise is needed.
   wire two_loads = overwritten_q && f_wk == 1 && f_ws == 2;
-`ifdef VEC_VMU_LONG_WITNESS
-  // Focus only the longer goal on three single-register spans at v8.
-  // The response data, arbitration and request timing remain symbolic.
+  // Watch byte zero of three single-register spans at v8. The overwrite
+  // program fixes the schedule and leaves the response data symbolic.
   wire selected_pair = two_loads && f_vd == '0 && f_wv == '0 &&
       f_shape == '0 && f_off == '0 && (&f_span) && (&f_mask);
-`else
-  wire selected_pair = two_loads;
-`endif
 `else
   wire selected_pair = f_ws_early_q;
 `endif
