@@ -208,7 +208,9 @@ class DmaPath:
                 assert ident in accepted and s["occupied"] & (1 << ident)
                 assert s["w_debt"] == 1 if ident == 0 else s["r_busy"] & 1
                 if ident == 8:
-                    assert int(self.ingress.pick_data.value) & 0xFF == 0x39
+                    # The response will read the selected grant slot after this edge.
+                    slot = int(self.ingress.pick_slot.value)
+                    assert int(self.ingress.data_q[slot].value) & 0xFF == 0x39
                 return ident
             if offered:
                 accepted.append(s["offer_id"])

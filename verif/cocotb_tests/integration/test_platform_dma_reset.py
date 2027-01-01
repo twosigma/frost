@@ -470,7 +470,9 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
                 )
                 assert int(ingress.pick_id.value) == ident
                 if not write:
-                    assert int(ingress.pick_data.value) & 0xFF == 0x39
+                    # The response will read the selected grant slot after this edge.
+                    slot = int(ingress.pick_slot.value)
+                    assert int(ingress.data_q[slot].value) & 0xFF == 0x39
                 if pulse_ps == 10000:
                     await FallingEdge(core_clk)
                     await Timer(1, unit="ps")

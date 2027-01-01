@@ -1174,12 +1174,13 @@ the head immediately uses the captured packet on D. If D stalls, the
 slot supplies the same bits on the following clocks. The register uses
 the reserved slot's credit. It adds neither a credit nor a cycle before D.
 
-On a hart response the client registers the selected slot alongside the
-ID, error and valid bits. The selected grant data stay stable through the
-response edge. Only a slot in Sent can take new data, and the selected slot
-must be in HaveGrant or WaitRelease at selection. This keeps the same
-response cycles for both the vector unit and the misaligned-access engine.
-The SoC DMA port still registers the complete response data.
+Each slot in Sent samples the grant data while the ingress checks the
+identity. Only the matching grant moves the slot into HaveGrant, so
+the final sample stays fixed through the response. Both the hart line
+client and the DMA port register the selected slot with the ID, error
+and valid bits. Each doubleword uses its own copy of that selection.
+Only HaveGrant and WaitRelease can supply a response, so the selected
+data cannot change on the selection edge.
 
 Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
