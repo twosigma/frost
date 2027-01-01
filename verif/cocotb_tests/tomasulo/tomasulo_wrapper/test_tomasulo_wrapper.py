@@ -311,7 +311,10 @@ def sext_word_to_xlen(word: int) -> int:
 
 
 def initialize_rvy_inputs(dut: Any) -> None:
-    """Default the extra wrapper inputs before an integer or capability test."""
+    """Zero the wrapper's RVY inputs when the testbench drives them."""
+    # The coherent cut harness ties these inputs low inside the DUT.
+    if dut._name == "tomasulo_coherent_cut_test_harness":
+        return
     if RVY:
         for pin in (
             "i_rvy_asr_denied",
