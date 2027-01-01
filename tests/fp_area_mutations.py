@@ -31,6 +31,7 @@ import formal_process
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN_TIMEOUT_S = 2500
 
 
 @dataclass(frozen=True)
@@ -942,7 +943,7 @@ def run(mutation: Mutation, folder: Path) -> None:
                 cwd=proof.parent,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=2500,
+                timeout=RUN_TIMEOUT_S,
                 check=False,
             )
         text = log.read_text()

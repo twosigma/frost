@@ -615,6 +615,7 @@ _ALLOWED_WORKFLOW_WORDS = frozenset(
         "test_probe_launch_mutations",
         "test_rvy_cap_mutation",
         "test_vec_fp_512",
+        "test_vec_fp_lane_mutations",
         "test_vec_fp_mem_overlap_mutations",
         "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask",
         "test_vec_fp_options_mutations",

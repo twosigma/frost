@@ -1,0 +1,8 @@
+{
+  "tests/test_vec_fp_lane_mutations.py::test_lane_rejects_fault[adjacent-flags]": {
+    "seconds": 87.462,
+    "source": "local-vector-lane-inputs",
+    "memory_peak_bytes": 3583520768,
+    "memory_source": "local-vector-lane-inputs"
+  }
+}

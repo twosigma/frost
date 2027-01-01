@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_owners_v256_bf16_alloc_prove]": {
+    "seconds": 303.951,
+    "source": "local-bf16-ownership",
+    "memory_peak_bytes": 3583520768,
+    "memory_source": "local-bf16-ownership"
+  }
+}

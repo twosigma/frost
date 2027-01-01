@@ -354,7 +354,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     },
     ("bf16_walk_v256", "bf16_stress_cover"): 2670,
     ("bf16_owners_v256", "bf16_ports_bmc"): 1110,
-    ("bf16_owners_v256", "bf16_ports_prove"): 630,
+    ("bf16_owners_v256", "bf16_ports_prove"): 930,
     ("bf16_owners_v256", "bf16_alloc_prove"): 1230,
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
@@ -6554,6 +6554,8 @@ FORMAL_TARGETS = [
             "caller128_r0_cover",
             "caller128_r1_prove",
             "caller128_r1_cover",
+            "caller128_fp16sum_r0_prove",
+            "caller128_fp16sum_r1_prove",
             "int_exec128_prove",
             "crypto_exec128_prove",
             "engine128_prove",
@@ -6574,10 +6576,6 @@ FORMAL_TARGETS = [
             "crypto_exec512_prove",
             "engine512_prove",
             "engine512_cover",
-        ),
-        local_tasks=(
-            "caller128_fp16sum_r0_prove",
-            "caller128_fp16sum_r1_prove",
         ),
     ),
     FormalTarget(
@@ -6814,14 +6812,14 @@ FORMAL_TARGETS = [
             "bf16_stress_bmc",
             "bf16_stress_prove",
             "bf16_stress_cover",
+            "bf16_ports_prove",
+            "bf16_alloc_prove",
         ),
         local_tasks=(
             "bf16_ordinary_bmc",
             "bf16_ordinary_prove",
             "bf16_ordinary_cover",
             "bf16_ports_bmc",
-            "bf16_ports_prove",
-            "bf16_alloc_prove",
             "bf16_ports_cover",
         ),
     ),
@@ -16752,6 +16750,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bf16_stress_bmc",
             "bf16_stress_prove",
             "bf16_stress_cover",
+            "bf16_ports_prove",
+            "bf16_alloc_prove",
         ],
         "vec_pair_bf16": [
             "pair_first_cover",
@@ -16762,7 +16762,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             f"{lane}_{mode}"
             for lane in ("widener", "general", "specialized")
             for mode in ("prove", "cover")
-        ],
+        ]
+        + ["caller128_fp16sum_r0_prove", "caller128_fp16sum_r1_prove"],
         "vec_fixed_mul_div_equiv": [
             f"w{width}_{mode}" for width in (8, 16, 32, 64) for mode in ("bmc", "cover")
         ]
@@ -19843,7 +19844,7 @@ def test_bf16_timeout_reporting() -> None:
                 expected["bf16_stress_cover"] = 2640
             if target.name == "bf16_owners_v256":
                 expected["bf16_ports_bmc"] = 1080
-                expected["bf16_ports_prove"] = 600
+                expected["bf16_ports_prove"] = 900
                 expected["bf16_alloc_prove"] = 1200
             assert limits == expected
             for task in target.tasks:
@@ -35063,7 +35064,10 @@ def test_vector_memory_measured_allowances() -> None:
         }
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
-    connected.add(("bf16_owners_v256", "bf16_alloc_prove"))
+    connected |= {
+        ("bf16_owners_v256", "bf16_ports_bmc"),
+        ("bf16_owners_v256", "bf16_ports_cover"),
+    }
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
     connected |= {
         ("zvvm_off_equiv", f"zvvm_vhead_{task}")
@@ -35109,7 +35113,6 @@ def test_vector_memory_measured_allowances() -> None:
         for target, profile in (
             ("bf16_decode_equiv", "retire"),
             ("bf16_decode_equiv", "retire_off"),
-            ("bf16_owners_v256", "ports"),
         )
         for mode in ("bmc", "prove", "cover")
     }

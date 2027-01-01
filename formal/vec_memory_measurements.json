@@ -1340,6 +1340,18 @@
       "source": "local-bf16-read-ahead"
     },
     {
+      "target": "bf16_owners_v256",
+      "task": "bf16_ports_prove",
+      "seconds": 266.271,
+      "source": "local-bf16-ownership"
+    },
+    {
+      "target": "bf16_owners_v256",
+      "task": "bf16_alloc_prove",
+      "seconds": 303.951,
+      "source": "local-bf16-ownership"
+    },
+    {
       "target": "vec_pair_bf16",
       "task": "pair_first_cover",
       "seconds": 258.9,

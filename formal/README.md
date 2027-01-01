@@ -5446,9 +5446,9 @@ and VLEN 512 through its CLI task. Separate stride tasks enable spans.
 Every CI task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
 `vec_unit.sv` is recorded in `vec_memory_measurements.json`. The fast guard
 requires its allowance to be at least 2.2 times its recorded duration and
-agrees with the runner's backstop. The audit separately pins the nine local
-BF16 retirement and port tasks and checks their backstops. Of the BF16
-partitions, only those read the full CPU files staged for their targets. The
+agrees with the runner's backstop. The audit separately pins the eight local
+BF16 retirement and port tasks and checks their backstops. The connected
+port and allocation proofs are in the CI measurements. The
 local tasks of `vec_fp_roll_unit`, `vec_fp_roll_csr`, `vec_pair_walk` and
 the two BF16 pair orderings also read these files. The local tile covers,
 the local VLEN 512 tile decode and walk proofs, and the head comparisons
@@ -6646,7 +6646,7 @@ element launches immediately, it checks that the lane takes the seed
 as its other operand.
 Later reads, collapse operands, launch completeness, enabled data and
 accrued flags still need an independent transaction reference. Separate
-local VLEN 128 tasks select the FP16 sum control path.
+hosted VLEN 128 tasks select the FP16 sum control path at both VRF latencies.
 
 CI groups the VLEN 256 and 512 caller proofs and covers in
 `Core and vector serial 5` with two workers. The one-frame induction
@@ -6826,7 +6826,8 @@ including an exact 1/1 quotient for the mixed-format ready check. The scalar eng
 integer writeback and crypto probes use directed inputs. In addition to
 the AES issue interlock, `aes-early-data` checks the selected operand
 by suppressing a live match on the two-clock path. Widening probes
-reuse the lane cover sequence. The `adjacent-flags`, `adjacent-merge`,
+reuse the lane cover sequence. CI runs all six lane replays, including
+`wide-b` and `wide-nv`, through `test_vec_fp_lane_mutations.py`. The `adjacent-flags`, `adjacent-merge`,
 `adjacent-width` and `adjacent-hold` replays require the same two live
 selector entries. They move invalid in either direction, use the next
 width to box the add or hold stale data through the add. Each checks
@@ -6905,7 +6906,9 @@ These are qualification targets. Collect passing time and peak-memory records be
 Core and vector serial 3 runs `bf16_walk_v256` and both `vec_pair_bf16`
 covers. Vector and floating-point 5 runs `bf16_owners_v256`. Both the
 walk and owner checks have `rolling` and `stress` profiles with a bounded
-check, an induction and a real-lane cover. The CPU port checks stay local.
+check, an induction and a real-lane cover. CI also runs the connected
+`bf16_ports_prove` and `bf16_alloc_prove` tasks. The connected startup
+and cover searches stay local.
 
 At VLEN 256, `bf16_ports_bmc` checks all 30 allocation, retirement and
 port assertions for 6 frames from initial reset with the cache response
@@ -6945,7 +6948,7 @@ Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
 the profiles, engines and depths. SBY has
 2,400 seconds per BF16 task by default. The stress cover of
 `bf16_walk_v256` allows 2,640 seconds in SBY. The local CPU port BMC
-allows 1,080 seconds. The port and allocation proofs allow 600 and
+allows 1,080 seconds. The port and allocation proofs allow 900 and
 1,200 seconds respectively. The runner allows 30 more seconds for
 engine shutdown and the final status and timing summary (`bf16_lane_timing`
 uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for
