@@ -449,8 +449,8 @@ Use an explicit target and task to run the other configurations.
 | `vec_fp_roll_double` | 160 | The local `double_bmc` and `original_double_bmc` walks check native FP64 group positions, retained operands, and partial tails. The first checks cancellation and refill. The second checks the launch count and skipping empty masked pairs across register boundaries. |
 | `vec_fp_roll_lanes` | 24, 128, 160 | Real arithmetic lane readiness, latency changes, exclusion, fixed exact products and an iterative divide |
 | `vec_fp_handoff` | 24, 160, 192 | Two registered owners, early finish, transfer debt, returned exceptions and slot reuse |
-| `vec_fp_roll_unit` | 16, 160, 256 | Allocation, retired arithmetic, selected FP ports, redirects and speculative reservation removal in the vector unit |
-| `vec_fp_roll_csr` | 16, 192, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status, including BF16 matrix completion. The rolling inductions run in CI with two and four lanes. |
+| `vec_fp_roll_unit` | 2, 160, 256 | Allocation, retired arithmetic, selected FP ports, redirects and speculative reservation removal in the vector unit |
+| `vec_fp_roll_csr` | 16, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status, including BF16 matrix completion. The rolling inductions run in CI with two and four lanes. |
 | `vec_fp_roll_sum` | 16, 160, 256 | Accumulator feedback and original group boundary reads. `long_cover` searches 3,072 clocks for the 128-term FP16 sum and next acceptance. |
 
 `vec_fp_roll_csr:prove` and `lanes2_prove` follow the matrix class and flag-writing format
@@ -493,6 +493,16 @@ SoftFloat and the separate Spike transcript. A cover task alone establishes
 reachability only. The connected tasks have explicit local timeouts
 separate from the measured CI memory jobs.
 
+The four `vec_fp_roll_unit` inductions check queue occupancy and issue
+with two or four lanes, with and without read-ahead. The first two
+commits can push only at clocks 4 and 5. Neither widening instruction
+can join a packed dot. The proof bounds the tail, relates the pointers
+to the count and checks the pairing bits in both slots after insertion.
+This rules out a spurious joined issue that could bypass the usual
+FP ready check in an arbitrary induction state. The proof checks these
+facts alongside the original seven assertions at depth two. It has no
+input assumptions and allows another reset on any clock.
+
 The first committed widening instruction starts at clock 5 after reset
 and writes 48 elements. The second writes 40. A two-lane beat writes
 eight bytes, a four-lane beat sixteen. This gives 44 or 22 writes.
@@ -521,7 +531,12 @@ checks use the same harness in safety and reachability runs. The
 zero-data checks exercise the assertions on this concrete input image.
 They give no guarantee about other arithmetic values or initial images.
 
-The CPU CSR target checks retirement at the boundary of a ready ROB
+The CPU CSR target uses induction for all four combinations of lane
+count and read-ahead. Each checks the same 16 assertions with three
+assumptions at every step, including the first 192 clocks. The separate
+384-clock searches keep the arbitration logic needed for witnesses.
+
+Retirement is checked at the boundary of a ready ROB
 head. A symbolic allocation provides the matching instruction, class,
 tag and fault to the vector unit before the head can retire. Tags
 alternate to separate successive commits. The head can represent OP-V,

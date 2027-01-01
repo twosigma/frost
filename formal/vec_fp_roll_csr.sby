@@ -1,40 +1,29 @@
 [tasks]
 prove rolling prove_mode four_rolling
-bmc rolling bmc_mode four_rolling
 cover rolling cover_mode four_rolling
 original_prove original prove_mode four_original
-original_bmc original bmc_mode four_original
 original_cover original cover_mode four_original
 lanes2_prove rolling prove_mode two_rolling
-lanes2_bmc rolling bmc_mode two_rolling
 lanes2_cover rolling cover_mode two_rolling
 lanes2_original_prove original prove_mode two_original
-lanes2_original_bmc original bmc_mode two_original
 lanes2_original_cover original cover_mode two_original
 
 [options]
 prove_mode: mode prove
-bmc_mode: mode bmc
-bmc_mode: vcd_sim on
 cover_mode: mode cover
 prove: depth 16
-bmc: depth 192
 cover: depth 384
 original_prove: depth 16
-original_bmc: depth 192
 original_cover: depth 384
 lanes2_prove: depth 16
-lanes2_bmc: depth 192
 lanes2_cover: depth 384
 lanes2_original_prove: depth 16
-lanes2_original_bmc: depth 192
 lanes2_original_cover: depth 384
 timeout 3600
 cover_mode: vcd off
 
 [engines]
 prove_mode: smtbmc --nopresat boolector -- --noincr
-bmc_mode: abc bmc3
 cover_mode: smtbmc --nopresat boolector
 
 [script]
