@@ -62,8 +62,19 @@ module frost_fetch_owner (
   assign response_live = i_fetch_valid[provider_q[0]] && i_fetch_valid[provider_q[1]] &&
       !split_retarget_q && !i_fatal;
   assign owner_live_ok = (provider_q[0] == i_provider_sel[0]) && ((^provider_q) == i_split_hint);
-  assign o_instruction_valid = owner_live_ok && response_live;
-  assign o_f1_bypass = response_live && !(^provider_q) && !owner_live_ok;
+
+  // Provider readiness includes the current invalidation. Determine which
+  // deliveries the owner allows in parallel with the two provider checks.
+  // A split needs both responses and is never eligible for the F1 bypass.
+  logic [2:0] live_ok;
+  logic [1:0] owed_ok;
+  assign live_ok[0] = !split_retarget_q && !i_fatal && owner_live_ok && (provider_q == 2'b00);
+  assign live_ok[1] = !split_retarget_q && !i_fatal && owner_live_ok && (provider_q == 2'b11);
+  assign live_ok[2] = !split_retarget_q && !i_fatal && owner_live_ok && (^provider_q);
+  assign owed_ok[0] = !split_retarget_q && !i_fatal && !owner_live_ok && (provider_q == 2'b00);
+  assign owed_ok[1] = !split_retarget_q && !i_fatal && !owner_live_ok && (provider_q == 2'b11);
+  assign o_instruction_valid = |(live_ok[1:0] & i_fetch_valid) || (live_ok[2] && &i_fetch_valid);
+  assign o_f1_bypass = |(owed_ok & i_fetch_valid);
   // The same window, launched under a single owner, remains owed after this edge.
   assign owner_hold = i_f1_owner_wait && !(^provider_q) && !split_owed_q && !response_live;
 
