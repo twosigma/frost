@@ -14,7 +14,7 @@
 
 """Keep the RVY directed lanes equal to the suite's manifest and references.
 
-The RVY hybrid CI job's lanes and time limits are checked here as well.
+The lanes and time limits for both RVY configurations are checked here too.
 """
 
 import importlib.util
@@ -1043,7 +1043,7 @@ def test_gitattributes_pins_lf_for_recorded_inputs() -> None:
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-# Each RVY build job: its budget fixture and the Verilator defines of its
+# The sharded RVY job, its budget fixture and the Verilator defines of its
 # build (tests/test_run_cocotb.py, rvy_design_profile).
 RVY_CI_JOBS = {
     "test-rvy-hybrid": (
@@ -1064,7 +1064,7 @@ def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
     return list(test["strategy"]["matrix"]["shard"])
 
 
-# Program lanes allowed in the RVY CI jobs (compiled with stock GCC).
+# Program lanes allowed in the sharded RVY job (compiled with stock GCC).
 RVY_CI_PROGRAM_LANES = {
     "test-rvy-hybrid": frozenset({"memerr_test", "rvy_inva_jump"}),
 }
@@ -1456,3 +1456,109 @@ def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
         if cfg.hybrid_incompatible_reason.strip()
     }
     assert hybrid_lanes.isdisjoint(marked), sorted(hybrid_lanes & marked)
+
+
+def test_rvy_off_job() -> None:
+    """Run the two tops, lint, generic synthesis read and ten benches in one job."""
+    import yaml
+
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["test-rvy-off"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert job["runs-on"] == "ubuntu-26.04"
+    assert "strategy" not in job
+    assert job["env"] == {
+        "FROST_SKIP_SUBMODULE_INIT": "1",
+        "FROST_RVY": "0",
+        "FROST_COCOTB_MEM_CONFIG": "bram",
+        "FROST_VERILATOR_THREADS": "1",
+    }
+    checkout, load, check = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert load["uses"] == "./.github/actions/load-image"
+    assert load["with"] == {
+        "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+        "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+    }
+    assert (
+        check["run"]
+        == "./scripts/frost.py --image frost-dev:latest run bash tests/ci_rvy_off.sh"
+    )
+    for step in job["steps"]:
+        assert not {"if", "continue-on-error", "env"} & step.keys()
+
+    script = (ROOT / "tests/ci_rvy_off.sh").read_text()
+    assert "set -euo pipefail" in script and 'test "${FROST_RVY:-}" = 0' in script
+    assert "define+FROST_RVY" not in script and "-DFROST_RVY" not in script
+    assert "step clean make -C tests clean" in script
+    for top in ("frost", "cpu_top"):
+        assert (
+            f"step slang-{top} python3 -B tests/slang_frontend.py --top {top}\n"
+            in script
+        )
+    assert (
+        "step lint verilator --lint-only -Wno-UNOPTFLAT -Wno-MODDUP --top-module frost -f hw/rtl/frost.f\n"
+        in script
+    )
+    assert "step yosys python3 -B -" in script
+    assert (
+        'YosysRunner().run_synthesis(synth_command="synth -run begin:begin", capture_output=False).check_returncode()'
+        in script
+    )
+    assert 'make clean\n    ./test_run_cocotb.py "$1"' in script
+    assert (
+        'for name in "${benches[@]}"; do\n    step "$name" bench "$name"\ndone'
+        in script
+    )
+    benches = script.split("benches=(\n", 1)[1].split(")", 1)[0].split()
+    expected = ["clean", "slang-frost", "slang-cpu_top", "lint", "yosys", *benches]
+    budgets = json.loads((ROOT / "tests/fixtures/ci_rvy_off_budgets.json").read_text())
+    measured = budgets["measured_seconds"]
+    assert len(set(expected)) == len(expected) == 15
+    assert set(measured) == set(expected)
+    assert all(type(t) is int and t > 0 for t in measured.values())
+    assert (
+        budgets["allowance_multiplier"] >= 2.2
+        and budgets["job_overhead_seconds"] >= 600
+    )
+    planned = budgets["job_overhead_seconds"] + sum(
+        ceil(t * budgets["allowance_multiplier"]) for t in measured.values()
+    )
+    assert planned < job["timeout-minutes"] * 60 * 80 // 100
+
+
+def test_rvy_off_script_stops_on_failure(tmp_path: Path) -> None:
+    """A failing simulation must stop the job even when later tests would pass."""
+    import subprocess
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for tool in ("mktemp", "rm"):
+        binary = shutil.which(tool)
+        assert binary
+        (fake_bin / tool).symlink_to(binary)
+    for tool in ("clang", "verilator", "git", "python3", "make"):
+        (fake_bin / tool).symlink_to("/bin/true")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    runner = tests / "test_run_cocotb.py"
+    runner.write_text(
+        "#!/bin/bash\n"
+        "[[ $FROST_RVY == 0 && -d $FROST_COCOTB_LOCAL_CACHE ]] || exit 2\n"
+        'echo "ran $1"\n'
+        "if [[ $1 == id_stage ]]; then exit 71; fi\n"
+    )
+    runner.chmod(0o755)
+    run = subprocess.run(
+        ["/bin/bash", str(ROOT / "tests/ci_rvy_off.sh")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": str(fake_bin), "FROST_RVY": "0", "FROST_RVY_LLVM": str(tmp_path)},
+    )
+    assert run.returncode == 71, run.stderr
+    assert re.findall("^ran (.*)$", run.stdout, re.MULTILINE) == [
+        "hello_world",
+        "csr_test",
+        "id_stage",
+    ]
+    assert not list(tests.glob(".rvy-off-*"))

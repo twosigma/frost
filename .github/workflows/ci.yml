@@ -976,9 +976,36 @@ jobs:
             tests/net10g/sim_build/synthesis/summary.json
             tests/net10g/sim_build/synthesis/synthesis.ys
 
+  test-rvy-off:
+    name: Core without RVY
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: ${{ needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 65
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_RVY: "0"
+      FROST_VERILATOR_THREADS: "1"
+      FROST_COCOTB_MEM_CONFIG: "bram"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Load Docker image
+        timeout-minutes: 30
+        uses: ./.github/actions/load-image
+        with:
+          image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
+          image_bytes: ${{ needs.build-docker.outputs.image_bytes }}
+
+      - name: Check elaboration, lint and ten simulations without RVY
+        run: ./scripts/frost.py --image frost-dev:latest run bash tests/ci_rvy_off.sh
+
   # The hybrid job lints the RVY hybrid build, runs its unit benches, and runs
-  # the jump and memory error programs with the stock compiler. Directed
-  # programs that require RVY LLVM run locally.
+  # the jump and memory error programs with the stock compiler.
   test-rvy-hybrid:
     name: RVY hybrid build (${{ matrix.shard.name }})
     permissions:

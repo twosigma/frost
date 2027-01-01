@@ -342,9 +342,10 @@ LOCAL_GROUPS = {
     "RVY vector capability faults beside interrupts and in Debug Mode, run by the hybrid RVY build job": [
         "cpu_top_vec_capability_traps"
     ],
-    "RVY directed programs, which the RVY LLVM assembles": [
+    "Capability programs on the default core, assembled by the RVY LLVM": [
         rvy_directed_lane(profile, source)
         for profile, sources in RVY_DIRECTED_PROGRAMS.items()
+        if profile != "rvy0"
         for source in sources
     ],
 }
@@ -394,6 +395,7 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
         "test-cocotb-extended": models + f"({extended})",
         "test-service-captures": opt_in + "service_captures && " + full,
         "test-required": full,
+        "test-rvy-off": full,
     }
     for name, condition in guards.items():
         job = jobs[name]
@@ -568,10 +570,28 @@ def _assert_registry_owners(jobs: dict[str, Any], ordinary: Counter[str]) -> Non
     weekly = [r["cases"] for r in ci_verilator.weekly_job_matrix()["include"]]
     assert set(weekly).intersection(_extended_cases()) == {"rv64ssvnapot_ddr"}
     weekly.remove("rv64ssvnapot_ddr")
+    # Six ordinary owners also run on the core without RVY. The four CSR
+    # probes have their only CI owner there.
+    script = Path(__file__).with_name("ci_rvy_off.sh").read_text()
+    off_names = script.split("benches=(\n", 1)[1].split(")", 1)[0].split()
+    repeats_off = [
+        "hello_world",
+        "csr_test",
+        "id_stage",
+        "reorder_buffer",
+        "debug_module",
+        "coherence_store_buffer",
+    ]
+    probes = [
+        rvy_directed_lane("rvy0", source) for source in RVY_DIRECTED_PROGRAMS["rvy0"]
+    ]
+    assert len(probes) == 4 and off_names == [*repeats_off, *probes]
+    assert Counter(repeats_off) <= ordinary
     owners = ordinary + Counter(
         [
             *boundary,
             *captures,
+            *probes,
             "rvfi_dii",
             *_extended_cases(),
             *weekly,
