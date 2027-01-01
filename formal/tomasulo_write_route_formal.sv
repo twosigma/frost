@@ -16,7 +16,8 @@
 
 // A fence at an empty boundary can switch a short store stream to the
 // direct path. Check the two paths at the actual router pins for arbitrary
-// SQ and ROB behavior. The history bits are for witnesses only.
+// ROB behavior and SQ packets with matching registered copies. The history
+// bits are for witnesses only.
 module tomasulo_write_route_formal #(
     localparam int unsigned Bits = riscv_pkg::XLEN + riscv_pkg::MemDataBits +
         riscv_pkg::MemStrbBits + $bits(
@@ -33,6 +34,7 @@ module tomasulo_write_route_formal #(
     input logic pass,
     input logic buffer_en,
     input logic sq_en,
+    input logic sq_copies_match,
     input logic gather,
     input logic port_en,
     input logic fence,
@@ -48,7 +50,9 @@ module tomasulo_write_route_formal #(
   logic started = 0;
   logic [2:0] stage;
   always_ff @(posedge i_clk) begin
+    // The SQ is a black box here. The fill proof checks the real outputs.
     if (!started) assume (!i_rst_n);
+    if (started) assume (sq_copies_match);
     started <= 1;
     if (started && i_rst_n) begin
       p_empty : assert (empty == !valid);
@@ -84,6 +88,8 @@ bind tomasulo_wrapper tomasulo_write_route_formal write_route (
     .pass(gen_store_wbuf.u_wbuf.pass),
     .buffer_en(gen_store_wbuf.unused_wbuf_en),
     .sq_en(sq_wr_en),
+    .sq_copies_match({sq_route_en, sq_route_cached, sq_route_sector} ==
+                     {sq_wr_en, sq_wr_is_cached, sq_wr_addr[riscv_pkg::XLEN-1:5]}),
     .gather(sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio),
     .port_en(o_sq_mem_write_en),
     .fence(gen_store_wbuf.fence),

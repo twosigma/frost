@@ -6,8 +6,8 @@ cover search
 [options]
 # prove holds by induction from reset under assumptions on the load queue's
 # staged address class. The search tasks start from reset and reach a launch, a
-# drain and a response. They leave the store queue's outputs free apart from its
-# cached flag, so a failing trace is an abstract counterexample that the store
+# drain and a response. They constrain only the cached flag and agreement
+# of the write port copies. A failing trace is a counterexample that the store
 # queue may be unable to produce.
 prove: mode prove
 prove: depth 2
@@ -25,7 +25,7 @@ smtbmc boolector
 # dword never fills the L0. The real load queue, L0 and write buffer run with
 # the wrapper's wiring between them. Every other block, and each stored load
 # payload and L0 row, is free. The proof keeps the store queue, whose write
-# port feeds the buffer. The search tasks assume that port's cached flag.
+# port feeds the buffer. Search assumes its cached flag and matching copies.
 read -define WBUF_FILL_VETO_PROOF
 search: read -define WBUF_FILL_FREE_SQ
 read -formal -sv -D SYNTHESIS -D FROST_YOSYS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
