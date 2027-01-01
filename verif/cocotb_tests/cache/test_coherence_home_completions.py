@@ -72,7 +72,9 @@ class Completions(Bench):
             await self.tick()
         raise AssertionError(f"{signal} did not progress")
 
-    def request(self, q: int, address: int, op: int = 0) -> int:
+    def request(
+        self, q: int, address: int, op: int = 0, *, mask: int = 0, data: int = 0
+    ) -> int:
         """Encode an immutable request identity."""
         return pack(
             (4, op),
@@ -80,11 +82,11 @@ class Completions(Bench):
             (self.p, address),
             (5, 0),
             (3, 3),
-            (32, 0),
+            (32, mask),
             (1, 0),
             (1, 0),
             (1, 0),
-            (256, 0),
+            (256, data),
             (CTAG_BITS, 0),
         )
 
@@ -426,6 +428,41 @@ async def predecessor_release_and_slot_reuse_do_not_alias(dut: Any) -> None:
         await b.grant(item, data)
         await b.complete(item)
         await b.release(item)
+
+
+@cocotb.test()
+async def stalled_dispatch_keeps_each_doubleword_and_mask(dut: Any) -> None:
+    """Overlap four headers and payloads, then hold each selected row."""
+    b = Completions(dut)
+    await b.reset()
+    late = bool(int(dut.D_DATA_LATE.value))
+    expected: dict[int, tuple[int, int]] = {}
+    previous = (0, 0)
+    for index in range(4):
+        q = pack((2, 2), (2, 3), (4, index), (1, 0))
+        mask = 0x80402010 >> index
+        data = int.from_bytes(bytes(range(index * 32, index * 32 + 32)), "little")
+        expected[q] = (mask, data)
+        sent_mask, sent_data = previous if late else expected[q]
+        packet = b.request(
+            q, 0x80000000 + 64 * index, 8, mask=sent_mask, data=sent_data
+        )
+        await b.set(i_d_valid=1, i_d=packet)
+        assert b.get("o_d_ready")
+        await b.tick()
+        previous = expected[q]
+    await b.set(i_d_valid=0, i_d=b.request(0, 0, mask=previous[0], data=previous[1]))
+    await b.tick()
+
+    while expected:
+        await b.wait("o_work_valid")
+        work = b.get("o_work")
+        fields = unpack(work, (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
+        assert (fields[5], fields[9]) == expected.pop(fields[1])
+        await b.set(i_d=0)
+        await b.tick(3)
+        assert b.get("o_work_valid") and b.get("o_work") == work
+        await b.dispatch()
 
 
 @cocotb.test()
@@ -850,15 +887,17 @@ async def direct_d_select_shortcuts_unblocked_demand(dut: Any) -> None:
     await b.complete(cmo)
     await b.release(cmo)
 
-    # An unblocked DMAWrite selects directly when FAST_TAG_LAUNCH=1 and sets o_work_no_spec.
+    # A DMA write can bypass the table only if its bytes arrive with the header.
+    late = bool(int(dut.D_DATA_LATE.value))
     dma_q = pack((2, 2), (2, 3), (4, 1), (1, 0))
     await b.set(i_d_valid=1, i_d=b.request(dma_q, 0x80000300, op=8))
     assert b.get("o_d_ready")
-    assert direct_select() == int(fast)
+    assert direct_select() == int(fast and not late)
     await b.tick()
     await b.set(i_d_valid=0)
+    assert b.get("o_work_valid") == int(fast and not late)
+    await b.wait("o_work_valid")
     if fast:
-        assert b.get("o_work_valid") == 1
         assert b.get("o_work_cmo") == 0
         assert b.get("o_work_no_spec") == 1
         assert b.get("o_work_prefetch") == 0

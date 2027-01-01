@@ -1633,7 +1633,7 @@ def test_vec_fp_sum_beat_ram(lanes: int, tmp_path: Path) -> None:
 
 @pytest.mark.synthesis
 def test_completion_dispatch_storage() -> None:
-    """Keep one indexed read of the delayed data and mask at dispatch."""
+    """Read one dispatch row in four single-read, single-write doubleword banks."""
     lib = "hw/rtl/lib/cache"
     _evaluate_module(
         "read_verilog",
@@ -1643,8 +1643,8 @@ def test_completion_dispatch_storage() -> None:
         [],
         [
             "memory_collect",
-            "select -assert-count 1 coherence_home_completions/t:$mem_v2 "
-            "a:ram_style=distributed %i r:WIDTH=288 %i r:SIZE=32 %i "
+            "select -assert-count 4 coherence_home_completions/t:$mem_v2 "
+            "a:ram_style=distributed %i r:WIDTH=72 %i r:SIZE=32 %i "
             "r:RD_PORTS=1 %i r:WR_PORTS=1 %i",
         ],
     )

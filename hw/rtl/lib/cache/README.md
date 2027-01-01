@@ -1289,6 +1289,9 @@ following edge. This works even when the fast port presents the next
 header. Dispatch reads one row of distributed RAM. A direct demand can
 be selected before that write. If the slot was idle on both preceding
 edges, a shared sample supplies the same early value as the endpoint.
+Each doubleword and its eight mask bits use a local copy of the selected
+slot to read their bank and select the early sample. All copies load
+with the work slot and hold while work waits for an engine.
 A DMA write always waits for its own data. Tags travel with the header.
 The parallel waiter records keep their full interface. The home uses
 only their identity, address and opcode, so synthesis can remove the

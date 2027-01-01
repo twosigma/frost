@@ -265,7 +265,8 @@ module coherence_home_completions #(
   (* keep = "true" *) logic [SLOTS-1:0] work_park_enable;
   logic [SLOTS-1:0] work_park_prior;
   logic [SLOTS-1:0] work_eligible;
-  logic [SlotBits-1:0] work_slot_q, work_pick;
+  logic [SlotBits-1:0] work_slot_q, work_pick, work_slot_in;
+  logic work_slot_load;
   // Work rotates over positions: one per main slot, then one for all the
   // prefetch slots. The prefetch position offers prefetch_work_slot_q, an
   // eligible prefetch slot registered from the previous cycle, so every
@@ -665,33 +666,57 @@ module coherence_home_completions #(
   if (D_DATA_LATE) begin : gen_work_data
     // A single header can be admitted per edge. Its data follows on i_d
     // one cycle later, even when the fast port supplies the next header.
-    // The table reads just one payload for dispatch. The parallel waiter
+    // The table reads one payload in four parts for dispatch. The parallel waiter
     // outputs still show the full endpoint records for standalone users.
-    (* ram_style = "distributed" *) logic [287:0] payload_q[1<<SlotBits];
     logic [SlotBits-1:0] accepted_slot_q;
     logic [SLOTS-1:0] idle_q, shared_q;
     logic [287:0] shared_data_q;
     coh_d_t selected;
-    // A four-way pick fits one six-input LUT. Read the flags in
-    // parallel groups before choosing the common sample or stored row.
+    // Each doubleword and its byte mask choose between the same stored
+    // row and early sample. Give each group a copy of the dispatch index
+    // so its sample select drives only those 72 bits.
     localparam int unsigned Groups = (SLOTS + 3) / 4;
-    logic use_sample;
-    if (SLOTS <= 4) begin : gen_one_group
-      assign use_sample = shared_q[work_slot_q];
-    end else begin : gen_groups
-      (* keep = "true" *) logic [Groups-1:0] candidates;
-      for (genvar g = 0; g < Groups; g++) begin : gen_group
-        wire [3:0] flags = 4'(shared_q >> (4 * g));
-        assign candidates[g] = flags[work_slot_q[1:0]];
-      end
-      assign use_sample = candidates[work_slot_q[SlotBits-1:2]];
+    wire [287:0] outgoing;
+    (* dont_touch = "true" *) logic [4*SlotBits-1:0] sample_slot_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) sample_slot_q <= '0;
+      else if (work_slot_load) sample_slot_q <= {4{work_slot_in}};
     end
+    for (genvar word = 0; word < 4; word++) begin : gen_sample_word
+      wire [SlotBits-1:0] index = sample_slot_q[word*SlotBits+:SlotBits];
+      // One logical row, partitioned so the read address and sample
+      // selection both stay with the same 64 data and eight mask bits.
+      (* ram_style = "distributed" *) logic [71:0] payload_q[1<<SlotBits];
+      always_ff @(posedge i_clk) begin
+        if (request_accepted_q)
+          payload_q[accepted_slot_q] <= {incoming.mask[word*8+:8], incoming.wdata[word*64+:64]};
+      end
+      wire [71:0] stored = payload_q[index];
+      logic use_sample;
+      if (SLOTS <= 4) begin : gen_one_group
+        assign use_sample = shared_q[index];
+      end else begin : gen_groups
+        (* keep = "true" *) logic [Groups-1:0] candidates;
+        for (genvar g = 0; g < Groups; g++) begin : gen_group
+          wire [3:0] flags = 4'(shared_q >> (4 * g));
+          assign candidates[g] = flags[index[1:0]];
+        end
+        assign use_sample = candidates[index[SlotBits-1:2]];
+      end
+      assign outgoing[word*64+:64] = use_sample ? shared_data_q[word*64+:64] : stored[63:0];
+      assign outgoing[256+word*8+:8] = use_sample ?
+          shared_data_q[256+word*8+:8] : stored[71:64];
+    end
+`ifndef SYNTHESIS
+    always @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst)
+        p_sample_slot : assert (sample_slot_q == {4{work_slot_q}});
+`endif
     always_ff @(posedge i_clk) begin
       accepted_slot_q <= FAST_D && !i_d_valid ? main_free_index : free_slot_index;
-      if (request_accepted_q) payload_q[accepted_slot_q] <= {incoming.mask, incoming.wdata};
       // Endpoints sample data one edge after each idle cycle. For a slot
       // still idle on the sampling edge this is a common bus sample. For
-      // a slot that took a header it is the indexed write above. Preserve
+      // a slot that took a header it is the indexed writes above. Preserve
       // even the early sample seen on a direct non-write dispatch.
       idle_q <= ~live;
       shared_q <= idle_q & ~live;
@@ -699,7 +724,7 @@ module coherence_home_completions #(
     end
     always_comb begin
       selected = work[work_slot_q];
-      {selected.mask, selected.wdata} = use_sample ? shared_data_q : payload_q[work_slot_q];
+      {selected.mask, selected.wdata} = outgoing;
     end
     assign o_work = selected;
   end else begin : gen_work_with_data
@@ -1378,6 +1403,9 @@ module coherence_home_completions #(
     assign direct_d_ready_pre = !work_selected_q && !work_found && free_buffer && i_d_valid &&
         !incoming_prefetch && !incoming_late_data;
     assign direct_d_select = direct_d_ready_pre && o_d_ready && accepted_clear_if_hold;
+    assign work_slot_load = work_selected_from_table || direct_d_select || accept_fast;
+    assign work_slot_in = work_found ? work_pick : FAST_D && !i_d_valid ? main_free_index :
+        free_slot_index;
 
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -1409,9 +1437,8 @@ module coherence_home_completions #(
             (direct_d_ready_pre && o_d_ready && accepted_clear_if_hold) || accept_fast;
         // A fast request is admitted only while i_d presents nothing, into the
         // lowest free main slot.
-        if (work_selected_from_table || direct_d_select || accept_fast) begin
-          work_slot_q   <= work_found ? work_pick : FAST_D && !i_d_valid ? main_free_index :
-              free_slot_index;
+        if (work_slot_load) begin
+          work_slot_q   <= work_slot_in;
           work_buffer_q <= free_buffer_index;
         end
         if (accept_work) begin
@@ -1486,6 +1513,8 @@ module coherence_home_completions #(
       end
     end
   end else begin : gen_base_state
+    assign work_slot_load = !work_selected_q && work_found && free_buffer;
+    assign work_slot_in   = work_pick;
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
         parked_q <= '0;
@@ -1512,9 +1541,9 @@ module coherence_home_completions #(
         for (int index = 0; index < Buffers; index++) buffer_q[index] <= '0;
       end else begin
         parked_q <= parked_next;
-        if (!work_selected_q && work_found && free_buffer) begin
+        if (work_slot_load) begin
           work_selected_q <= 1'b1;
-          work_slot_q <= work_pick;
+          work_slot_q <= work_slot_in;
           work_buffer_q <= free_buffer_index;
         end
         if (work_selected_q && parked_q[work_slot_q]) work_selected_q <= 1'b0;
