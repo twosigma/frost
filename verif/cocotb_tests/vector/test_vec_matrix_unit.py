@@ -1290,12 +1290,15 @@ async def _check_tile_matrix_memorder(dut: Any, profile: ZvvmProfile) -> None:
     # overwriting the final two accumulator registers (WAW) at all three widths.
     p1b_ops: list[dict[str, Any]] = []
     op2 = "vqmmacc.vv" if profile.integer else "vfwmmacc.vv"
-    p1b_ops.append({"kind": "matrix", "insn": matrix_word(op2, c_hi, 0, 4)})
-    if profile.integer:
-        int_gemm(regs, vlen, lmul, 4, vl, False, False, 0, 4, c_hi)
-        exp_flags2 = 0
-    else:
-        exp_flags2 = bf16_gemm(regs, vlen, lmul, vl, 0, 0, 4, c_hi)
+    exp_flags2 = 0
+    # The integer product at VLEN 128 is as short as the load's way to the memory
+    # unit. Issue two: the second waits for the first, and the load overlaps it.
+    for _ in range(2 if profile.integer else 1):
+        p1b_ops.append({"kind": "matrix", "insn": matrix_word(op2, c_hi, 0, 4)})
+        if profile.integer:
+            int_gemm(regs, vlen, lmul, 4, vl, False, False, 0, 4, c_hi)
+        else:
+            exp_flags2 = bf16_gemm(regs, vlen, lmul, vl, 0, 0, 4, c_hi)
 
     p1b_ops.append(
         {
