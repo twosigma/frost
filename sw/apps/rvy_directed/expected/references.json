@@ -1838,6 +1838,113 @@
       "source_sha256": "dec47e6b85770ee59c45d8d6bfccdc8eff9c542f062442b6153ca1aabee63263",
       "vlen": null
     },
+    "hybridcap:tests/purecap/capsoak.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/capsoak.c": "0d129f9dc6a153dc14efbd18c2bff7a4eac6feddbb379146a8f67c8cf609502e"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capsoak: random accesses against a model",
+        "checks": 2,
+        "lines": 4,
+        "path": "expected/hybridcap/capsoak.console",
+        "provenance": "reference_model",
+        "sha256": "f9c55271f589730230f4cc3b382ca3b4fbf2dd8159e63b8b1400b21fcbd9739f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capsoak.S",
+      "source_sha256": "43f26a26a7a7d44a25e93bdcd7e2ff46b6319d095efecfb1853042478b7f842f",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/capsoak_sv39.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/capsoak_sv39.c": "8f6f59617b63acfa4a0aad639c56c8e7d570c9c76c720d3866a47b1c1c290c57"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "capsoak_sv39: random accesses against a model, S-mode under Sv39",
+        "checks": 3,
+        "lines": 5,
+        "path": "expected/hybridcap/capsoak_sv39.console",
+        "provenance": "reference_model",
+        "sha256": "aae1faa3ae64c8d09937a1489a3ec875179a7bfed3e518b5587693da02070757",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/capsoak_sv39.S",
+      "source_sha256": "635e023d41921c3109837f0497c13fb01193192a6464e6191f4c3b158dc02f98",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/cbo.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "cbo: cache-block operations, authority and tags",
+        "checks": 127,
+        "lines": 129,
+        "path": "expected/hybridcap/cbo.console",
+        "provenance": "reference_model",
+        "sha256": "99a4e18278e4f06af8eb67137ee7ba47dda6b762372317a0d9acb5684c28c237",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/cbo.S",
+      "source_sha256": "0ef72d4a2acf6e476f7c8d60b4c4b1019fd75d13130563aa537eec31eb7784d0",
+      "vlen": null
+    },
     "hybridcap:tests/purecap/copypair.S": {
       "build_flags": {
         "abi": "l64pc128",
@@ -1871,6 +1978,41 @@
       "ruled_console": null,
       "source": "tests/purecap/copypair.S",
       "source_sha256": "537a52b75e0fa77453a3498b4fcca4af50df2ad60311160c03f3cb9980e90c13",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/csrcap.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "csrcap: capability CSRs and envcfg.Y in capability pointer mode",
+        "checks": 65,
+        "lines": 67,
+        "path": "expected/hybridcap/csrcap.console",
+        "provenance": "reference_model",
+        "sha256": "e20adb5651e9fa2423da076f33d603c5c1006556162eb1fd0a4c741262b442b6",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/csrcap.S",
+      "source_sha256": "2660dbd3807acefaee01a750b400633207dc1a54cfab0441fbedb03a1a627ee9",
       "vlen": null
     },
     "hybridcap:tests/purecap/devcap.S": {
@@ -1951,6 +2093,41 @@
       "source_sha256": "b371ac043cecfbdb2d28b187f5a7569c66239669ec916a4f3947d05d57f965f0",
       "vlen": null
     },
+    "hybridcap:tests/purecap/misaligned.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "misaligned: engine accesses, tags and authority",
+        "checks": 118,
+        "lines": 120,
+        "path": "expected/hybridcap/misaligned.console",
+        "provenance": "reference_model",
+        "sha256": "4f2392a1e63c2bb6b5f3588bdef55f3a7c44139589a82a6cfd4e932317c5ce7f",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/misaligned.S",
+      "source_sha256": "3b9bd40a67da8755eacfe12a32665456bb376d506382f94fe0a9c268abf5effb",
+      "vlen": null
+    },
     "hybridcap:tests/purecap/pairsoak.S": {
       "build_flags": {
         "abi": "l64pc128",
@@ -2021,6 +2198,41 @@
       "source_sha256": "eb102bd1f618ccca95ea7eef0cbdf2ea0c5d656f4df9c56bb46beef5024d1975",
       "vlen": null
     },
+    "hybridcap:tests/purecap/reset.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "reset: capability state after entry",
+        "checks": 26,
+        "lines": 28,
+        "path": "expected/hybridcap/reset.console",
+        "provenance": "reference_model",
+        "sha256": "6ec38c1842f0a60657298df10d4a674167c84e7dd8840ab5b29c6d0e09317539",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/reset.S",
+      "source_sha256": "9a0e705eea0e460b822089fd5d5cd6a25e5af6e82410e0cfec31c2e33dd8f8d7",
+      "vlen": null
+    },
     "hybridcap:tests/purecap/rvc.S": {
       "build_flags": {
         "abi": "l64pc128",
@@ -2054,6 +2266,41 @@
       "ruled_console": null,
       "source": "tests/purecap/rvc.S",
       "source_sha256": "0ff2bc52da8811b98df3acf3bc90a9039acd5750a189b8355af698776844d106",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/stateen_tidc.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "stateen_tidc: mstateen0.TIDC and sstateen0.TIDC gate stidc and utidc",
+        "checks": 36,
+        "lines": 38,
+        "path": "expected/hybridcap/stateen_tidc.console",
+        "provenance": "reference_model",
+        "sha256": "eb2a916beed8a6eadbaf41db3fc51b0597703bab438e0e69d6d37edb01d1af03",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/stateen_tidc.S",
+      "source_sha256": "e0c40a645a119c443685269b16bef195c59d236b2dc6ab6b5d1bb310178e3a26",
       "vlen": null
     },
     "hybridcap:tests/purecap/svyrg_base.S": {
@@ -2198,6 +2445,78 @@
       "ruled_console": null,
       "source": "tests/purecap/svyrg_store.S",
       "source_sha256": "c7856eb11a1aa9fa2c17975796d1d0fb4cca2d23160faac91953c49d482d09d7",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/tagrt.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/tagmem.inc": "590a8c8fa20762b4800c2feea715dfaf3782660ad9bd9faa1364856bfdc84841"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tagrt: capability tags through DDR and back",
+        "checks": 9,
+        "lines": 11,
+        "path": "expected/hybridcap/tagrt.console",
+        "provenance": "reference_model",
+        "sha256": "3b0edd77d4570992bf4b2c5d7119cb80f18de2d3ff222b32500d68446c360738",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tagrt.S",
+      "source_sha256": "d03021606c6c51c966f32013474e3b1ddd168629b1e17baef5de0c8d5922672c",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/tagsoak.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/purecap/tagmem.inc": "590a8c8fa20762b4800c2feea715dfaf3782660ad9bd9faa1364856bfdc84841"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "tagsoak: seeded capability tags through DDR and back",
+        "checks": 5,
+        "lines": 9,
+        "path": "expected/hybridcap/tagsoak.console",
+        "provenance": "reference_model",
+        "sha256": "e46b12617a49b45ee01eaec13ad7dc1ced050d6fb37c1547fcc3ebf8a2b536c9",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/tagsoak.S",
+      "source_sha256": "c0e808d77414cabff6cfcdb895dd937488f11574423a43a5b06e040d35091046",
       "vlen": null
     },
     "hybridcap:tests/purecap/traps.S": {
@@ -2408,6 +2727,41 @@
       "ruled_console": null,
       "source": "tests/purecap/yhi.S",
       "source_sha256": "98321912fa67596670b0e66c907c16a1be5aa4a4763dbe5a762fd984b5041067",
+      "vlen": null
+    },
+    "hybridcap:tests/purecap/yinspect.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "yinspect: YTAGR YPERMR YTYPER YBASER YTOPR YLENR",
+        "checks": 35,
+        "lines": 37,
+        "path": "expected/hybridcap/yinspect.console",
+        "provenance": "reference_model",
+        "sha256": "070d1fb2a60fc8f3ed02c713ab6b57bd606ec8b07ec660cdb02c7d8232cae830",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/purecap/yinspect.S",
+      "source_sha256": "93589f651854393a4b6aaa4bb4670b5b420954ef4d78acf1127cb389536cfdde",
       "vlen": null
     },
     "hybridcap:tests/purecap/ypermc.S": {
@@ -3101,6 +3455,43 @@
       "source_sha256": "8726d1f801a924775f156b39399c00ff36c1c46004770de146e2dd45c1d25163",
       "vlen": 256
     },
+    "hybridcap:tests/vector/vec_unit_v128.S": {
+      "build_flags": {
+        "abi": "l64pc128",
+        "arch": "rv64ymac_zicsr_zifencei_zylg_zyhybrid",
+        "asflags": "-march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static \\",
+        "cflags": "-O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables",
+        "ldflags": "-nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld",
+        "pdef": "-DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY"
+      },
+      "elf_sha256": null,
+      "hardware_profile": "hybrid",
+      "includes_sha256": {
+        "rvy_test.h": "630047fb57b95371c781825f02744635d1877e024fc6bae7e52dd2d8dba3ad8c",
+        "tests/vector/vec.inc": "c71a21c30d637ab23e3386509f13d532e90a9d377a294883576b1182160f4cae",
+        "tests/vector/vec_unit.inc": "e609735200a19e73fc89d8f40637509633dd6acd6e72ee28f3b68f21228c1df6"
+      },
+      "instruction_count": null,
+      "linker_script": "link_rvy_directed.ld",
+      "linker_script_sha256": "7ed5dd39c72dd2422d83c2c5e203a993711ee89f0b5cff0991560d2665536f93",
+      "makefile_sha256": "2f81397ddbec8b772b8c8c387c44dd18a2a87f48e91ae83be5564fc8b9f0ae1e",
+      "model_rev": null,
+      "profile": "hybridcap",
+      "provenance": "reference_model",
+      "reference": {
+        "banner": "vec_unit_v128: unit-stride loads and stores",
+        "checks": 177,
+        "lines": 179,
+        "path": "expected/hybridcap/vec_unit_v128.console",
+        "provenance": "reference_model",
+        "sha256": "d9e43afcb32fd7b520ac06acc98a827c1d015f091a961c2a489181b424cd97ef",
+        "verdict": "<<PASS>>"
+      },
+      "ruled_console": null,
+      "source": "tests/vector/vec_unit_v128.S",
+      "source_sha256": "1a4e4f612554ca0407216990155fe8c185eef989e7ed15c03a327da6c58942b0",
+      "vlen": 128
+    },
     "hybridcap:tests/vector/vec_whole.S": {
       "build_flags": {
         "abi": "l64pc128",
@@ -3635,7 +4026,7 @@
       },
       "ruled_console": null,
       "source": "tests/purecap/csrcap.S",
-      "source_sha256": "188ffd1d52f030646fb0e3a6d0ec1d6266be200359dee6b9f96bed26e8637393",
+      "source_sha256": "2660dbd3807acefaee01a750b400633207dc1a54cfab0441fbedb03a1a627ee9",
       "vlen": null
     },
     "purecap:tests/purecap/devcap.S": {
@@ -3853,7 +4244,7 @@
       },
       "ruled_console": null,
       "source": "tests/purecap/reset.S",
-      "source_sha256": "8c94cf3f42252688fef130e8d60333b321b7094a337517423f420b1345818090",
+      "source_sha256": "9a0e705eea0e460b822089fd5d5cd6a25e5af6e82410e0cfec31c2e33dd8f8d7",
       "vlen": null
     },
     "purecap:tests/purecap/rvc.S": {
@@ -4384,7 +4775,7 @@
       },
       "ruled_console": null,
       "source": "tests/purecap/yinspect.S",
-      "source_sha256": "6ea32b284624922cadbab757a0ef36ca20f016e29535240905ba874dc6676846",
+      "source_sha256": "93589f651854393a4b6aaa4bb4670b5b420954ef4d78acf1127cb389536cfdde",
       "vlen": null
     },
     "purecap:tests/purecap/ypermc.S": {

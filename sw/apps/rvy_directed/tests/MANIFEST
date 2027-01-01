@@ -3,10 +3,7 @@
 # The RVY directed programs and the build profiles each runs on.
 #   <source>  <profiles>  [RULED  CONSOLE[=<profiles>]]
 # Profiles: rvy0 (no RVY), purecap, hybrid, and hybridcap (a purecap program
-# on the hybrid build, entered through a switch to capability pointer mode;
-# the three purecap programs that check purecap-only state are left out, as
-# are the tag round-trip programs tagrt and tagsoak and the random-access
-# programs capsoak and capsoak_sv39, which test memory, not the pointer mode).
+# on the hybrid build, entered through a switch to capability pointer mode).
 # Every program is referenced on Sail profiles with Zicbom, Zicboz and
 # misaligned accesses supported, as FROST implements them. The RVY reference
 # profiles use the local extensions.Zicbom.inval_as_flush setting. In every
@@ -40,13 +37,13 @@ tests/purecap/capatomic.S            purecap,hybridcap
 tests/purecap/capatomic_lowram.S     purecap,hybridcap  RULED  CONSOLE
 tests/purecap/capmem.S               purecap,hybridcap
 tests/purecap/copypair.S            purecap,hybridcap
-tests/purecap/csrcap.S               purecap
-tests/purecap/stateen_tidc.S         purecap
+tests/purecap/csrcap.S               purecap,hybridcap
+tests/purecap/stateen_tidc.S         purecap,hybridcap
 tests/purecap/devcap.S               purecap,hybridcap  RULED  CONSOLE
 tests/purecap/jumps.S                purecap,hybridcap
 tests/purecap/pairsoak.S            purecap,hybridcap
 tests/purecap/pte.S                  purecap,hybridcap
-tests/purecap/reset.S                purecap
+tests/purecap/reset.S                purecap,hybridcap
 tests/purecap/rvc.S                  purecap,hybridcap
 tests/purecap/traps.S                purecap,hybridcap
 tests/purecap/tvec.S                 purecap,hybridcap
@@ -54,7 +51,7 @@ tests/purecap/xepc.S                 purecap,hybridcap
 tests/purecap/yaddr.S                purecap,hybridcap
 tests/purecap/ybounds.S              purecap,hybridcap
 tests/purecap/yhi.S                  purecap,hybridcap
-tests/purecap/yinspect.S             purecap
+tests/purecap/yinspect.S             purecap,hybridcap
 tests/purecap/ypermc.S               purecap,hybridcap
 tests/purecap/yseal.S                purecap,hybridcap
 tests/purecap/zylg.S                 purecap,hybridcap
@@ -101,12 +98,12 @@ tests/purecap/svyrg_order.S          purecap,hybridcap
 tests/purecap/svyrg_load.S           purecap,hybridcap
 tests/purecap/svyrg_base.S           purecap,hybridcap
 tests/hybrid/h_svyrg_int.S           hybrid
-tests/purecap/tagrt.S                purecap
-tests/purecap/tagsoak.S              purecap
-tests/purecap/capsoak.S              purecap
-tests/purecap/capsoak_sv39.S         purecap
-tests/purecap/cbo.S                  purecap
-tests/purecap/misaligned.S           purecap
+tests/purecap/tagrt.S                purecap,hybridcap
+tests/purecap/tagsoak.S              purecap,hybridcap
+tests/purecap/capsoak.S              purecap,hybridcap
+tests/purecap/capsoak_sv39.S         purecap,hybridcap
+tests/purecap/cbo.S                  purecap,hybridcap
+tests/purecap/misaligned.S           purecap,hybridcap
 tests/vector/vec_unit.S              purecap,hybridcap
 tests/vector/vec_whole.S             purecap,hybridcap
 tests/vector/vec_stride.S            purecap,hybridcap
@@ -125,7 +122,7 @@ tests/vector/vec_prep.S              purecap,hybridcap
 tests/vector/vec_reuse.S             purecap,hybridcap
 tests/vector/vec_sweep.S             purecap,hybridcap
 tests/vector/vec_tile.S              purecap,hybridcap
-tests/vector/vec_unit_v128.S         purecap
+tests/vector/vec_unit_v128.S         purecap,hybridcap
 tests/vector/h_vec_ddc.S             hybrid
 tests/vector/h_vec_misaligned.S      hybrid  RULED  CONSOLE
 tests/vector/h_vec_modesw.S          hybrid

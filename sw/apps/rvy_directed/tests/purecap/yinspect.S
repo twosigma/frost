@@ -83,6 +83,22 @@
     CHECK_EQ "reserved bit: length 0", s0, 0
     ypermr  s0, s2
     CHECK_EQ "reserved bit: no perms", s0, PERM_NONE
+#ifdef RVY_HYBRID_ENTRY
+    // P is valid for an executable capability, even when its tag is clear.
+    li      s3, META_ROOT_I
+    yhiw    s2, zero, s3
+    ypermr  s0, s2
+    CHECK_EQ "integer-pointer root perms", s0, PERM_ROOT
+    ylenr   s0, s2
+    CHECK_EQ "integer-pointer root length saturates", s0, -1
+    // P must be zero on a non-executable capability.
+    li      s3, META_ROOT_I & ~((1 << 48) | (1 << 49))
+    yhiw    s2, zero, s3
+    ypermr  s0, s2
+    CHECK_EQ "P without X: no perms", s0, PERM_NONE
+    ylenr   s0, s2
+    CHECK_EQ "P without X: length 0", s0, 0
+#else
     // Malformed: the pointer-mode bit, reserved without Zyhybrid.
     li      s3, META_ROOT_I
     yhiw    s2, zero, s3
@@ -90,6 +106,7 @@
     CHECK_EQ "P bit without Zyhybrid: no perms", s0, PERM_NONE
     ylenr   s0, s2
     CHECK_EQ "P bit without Zyhybrid: length 0", s0, 0
+#endif
     // Malformed permissions: ASR without X (AP bit 49 without bit 48).
     li      s3, 0xf01ee80000000000
     yhiw    s2, zero, s3

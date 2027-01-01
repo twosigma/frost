@@ -1,0 +1,28 @@
+reset: capability state after entry
+  PASS: mtvec tag
+  PASS: mtvec metadata: root with P = 1
+  PASS: PCC metadata is the root
+  PASS: PCC tag
+  PASS: mepc tag
+  PASS: mepc metadata: root with P = 1
+  PASS: stvec tag
+  PASS: stvec metadata: root with P = 1
+  PASS: sepc tag
+  PASS: sepc metadata: root with P = 1
+  PASS: mscratch tag
+  PASS: sscratch tag
+  PASS: mtidc tag
+  PASS: stidc tag
+  PASS: utidc tag
+  PASS: s1 tag
+  PASS: s1 metadata
+  PASS: s2 tag
+  PASS: s3 tag
+  PASS: a4 tag
+  PASS: a5 tag
+  PASS: t3 tag
+  PASS: t6 tag
+  PASS: menvcfg
+  PASS: senvcfg
+  PASS: medeleg
+<<PASS>>
