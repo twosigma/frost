@@ -798,7 +798,9 @@ top-level and cache counter blocks. See the
   flush and reuse of younger MEM_RS rows and ROB tags.
   `tomasulo_issue_default` checks FP buffer capture, refill and held FP
   packets. `tomasulo_issue_split` checks fault addresses across FENCE tag
-  reuse and load selection on release from an SC hold.
+  reuse and load selection on release from an SC hold. With RVY the test
+  supplies a tagged root capability at each memory address so that the
+  requests reach the memory queues.
   `tomasulo_load_wakeup` covers integer, multiply, and memory wakeup, both
   integer issue ports, operand capture, lane contention, stalls, recovery, and
   tag reuse through retirement wraparound. `tomasulo_cl_product_wakeup` covers

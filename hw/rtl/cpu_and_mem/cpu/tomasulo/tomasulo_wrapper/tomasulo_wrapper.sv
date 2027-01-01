@@ -2489,24 +2489,58 @@ module tomasulo_wrapper #(
   // while also holding it for a duplicate delivery.
   // Stores that complete at issue mark the ROB done through the direct port.
   riscv_pkg::fu_complete_t mem_fu_to_adapter;
-  // Form each age independently, then qualify selected sources before the
-  // final valid reduction. The adapter checks surviving tags in simulation.
-  (* keep = "true" *) logic mem_store_fault_younger;
-  (* keep = "true" *) logic mem_sc_younger;
-  (* keep = "true" *) logic mem_uncached_store_younger;
-  (* keep = "true" *) logic mem_lq_younger;
+
+  // For five-bit ROB tags, compare the low three bits in one LUT. The
+  // upper two bits of each tag and that tie-breaker fit in the next LUT.
+  localparam int unsigned MemTagBits = riscv_pkg::ReorderBufferTagWidth;
+  localparam int unsigned MemLoBits  = (MemTagBits + 1) / 2;
+  function automatic logic mem_tag_lt(input logic [MemTagBits-1:MemLoBits] a_hi,
+                                      input logic [MemTagBits-1:MemLoBits] b_hi,
+                                      input logic low_lt);
+    mem_tag_lt = (a_hi < b_hi) || ((a_hi == b_hi) && low_lt);
+  endfunction
+
+  // Keep all three comparisons parallel. As in is_younger, crossing the
+  // head reverses numeric order. Leave the XOR free to combine with the
+  // flush enable and the selected source's valid bit.
+  logic [MemTagBits-1:0] mem_source_tag[4];
+  (* keep = "true" *) logic mem_flush_low_lt;
+  (* keep = "true" *) logic mem_flush_before_head;
+  (* keep = "true" *) logic [3:0] mem_before_head;
+  (* keep = "true" *) logic [3:0] mem_after_flush;
+  logic [3:0] mem_younger;
   (* keep = "true" *) logic [3:0] mem_source_valid;
   (* keep = "true" *) logic [3:0] mem_source_live;
   logic mem_live_valid;
   riscv_pkg::fu_complete_t mem_filtered_to_adapter;
-  assign mem_store_fault_younger = is_younger(
-      store_misalign_fu_complete_reg.tag, i_flush_tag, head_tag
+  assign mem_source_tag[0] = store_misalign_fu_complete_reg.tag;
+  assign mem_source_tag[1] = sc_fu_complete_reg.tag;
+  assign mem_source_tag[2] = uncached_store_complete.tag;
+  assign mem_source_tag[3] = lq_fu_complete.tag;
+
+  assign mem_flush_low_lt = i_flush_tag[MemLoBits-1:0] < head_tag[MemLoBits-1:0];
+  assign mem_flush_before_head = mem_tag_lt(
+      i_flush_tag[MemTagBits-1:MemLoBits], head_tag[MemTagBits-1:MemLoBits], mem_flush_low_lt
   );
-  assign mem_sc_younger = is_younger(sc_fu_complete_reg.tag, i_flush_tag, head_tag);
-  assign mem_uncached_store_younger = is_younger(
-      uncached_store_complete.tag, i_flush_tag, head_tag
-  );
-  assign mem_lq_younger = is_younger(lq_fu_complete.tag, i_flush_tag, head_tag);
+  for (genvar i = 0; i < 4; i++) begin : gen_mem_age
+    wire [MemTagBits-1:0] tag = mem_source_tag[i];
+    (* keep = "true" *) logic before_head_low;
+    (* keep = "true" *) logic after_flush_low;
+    assign before_head_low = tag[MemLoBits-1:0] < head_tag[MemLoBits-1:0];
+    assign after_flush_low = i_flush_tag[MemLoBits-1:0] < tag[MemLoBits-1:0];
+    assign mem_before_head[i] = mem_tag_lt(
+        tag[MemTagBits-1:MemLoBits], head_tag[MemTagBits-1:MemLoBits], before_head_low
+    );
+    assign mem_after_flush[i] = mem_tag_lt(
+        i_flush_tag[MemTagBits-1:MemLoBits], tag[MemTagBits-1:MemLoBits], after_flush_low
+    );
+  end
+  assign mem_younger = mem_after_flush ^ mem_before_head ^ {4{mem_flush_before_head}};
+
+  // Bus fault capture checks both sources even when they lose priority.
+  wire mem_uncached_store_younger = mem_younger[2];
+  wire mem_lq_younger = mem_younger[3];
+
   // Choose sources using their original valid bits, even when the chosen
   // source is squashed. Qualification must never fall through to another source.
   assign mem_source_valid[0] = store_misalign_fu_complete_reg.valid;
@@ -2515,12 +2549,7 @@ module tomasulo_wrapper #(
       uncached_store_complete.valid;
   assign mem_source_valid[3] = !store_misalign_fu_complete_reg.valid && !sc_valid_adapter_q &&
       !uncached_store_complete.valid && lq_fu_complete.valid;
-  assign mem_source_live[0] = mem_source_valid[0] &&
-      !(speculative_flush_en && mem_store_fault_younger);
-  assign mem_source_live[1] = mem_source_valid[1] && !(speculative_flush_en && mem_sc_younger);
-  assign mem_source_live[2] = mem_source_valid[2] &&
-      !(speculative_flush_en && mem_uncached_store_younger);
-  assign mem_source_live[3] = mem_source_valid[3] && !(speculative_flush_en && mem_lq_younger);
+  assign mem_source_live = mem_source_valid & ~({4{speculative_flush_en}} & mem_younger);
 `ifdef FROST_XILINX_PRIMS
   (* dont_touch = "true" *) LUT4 #(
       .INIT(16'hfffe)

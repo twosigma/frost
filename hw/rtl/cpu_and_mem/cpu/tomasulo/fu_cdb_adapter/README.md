@@ -67,10 +67,15 @@ out-of-order arrivals compact without dropping an older surviving result.
 
 The ALU2 (`DEPTH=2`) and MEM adapters set `INPUT_YOUNGER_PRECOMPUTED`.
 ALU2's input tag follows the late choice between INT RS ports 0 and 1, so the
-wrapper compares both ports' stage-2 tags and selects the result. MEM qualifies
-each source against the partial flush before its final valid reduction,
-preserving the original priority: store fault, SC, uncached store, then LQ. A
-squashed higher priority source prevents a lower source from taking its place.
+wrapper compares both ports' stage-2 tags and selects the result.
+
+MEM selects the store fault, SC, uncached store or LQ in that order, using
+their original valid bits. In parallel it compares each source tag with
+the flush tag and the ROB head, and the flush tag with the head. Each
+comparison uses the low bits to break a tie in the high bits. If exactly
+one tag is below the head, the circular order reverses the numeric order.
+MEM applies that correction while qualifying the selected source against
+a partial flush. A squashed winner still blocks lower-priority sources.
 MEM drives the age port to zero because every remaining valid input is not
 younger during a partial flush. The packet's payload and the raw diagnostic
 packet keep their original values.
@@ -168,7 +173,10 @@ instance in place, including the ALU2 instance with
 adapter, vector unit and wrapper equal to the extended-subtraction definition for all tag,
 flush-tag and head values, without assumptions about which tags are live.
 It also checks the vector unit's older-entry predicate against its original
-wrapped-distance comparison for every entry, selected tag and head.
+wrapped-distance comparison for every entry, selected tag and head. For MEM
+it checks qualification against the raw priority mux followed by a wrapped
+distance comparison. It checks the LQ and uncached-store fault ages even
+when a different source wins.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
