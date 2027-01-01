@@ -827,7 +827,7 @@ module dmmu (
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
   // RVY: the leaf's CHERI cause and tag-clear request, selected with the leaf.
-  // The full clear decision is the reference for the S2 split below.
+  // The complete decisions are references for the S2 split below.
   riscv_pkg::ypte_fault_e resolve_y_fault;
   logic resolve_y_clear;
   if (riscv_pkg::RVY) begin : gen_rvy_resolve
@@ -1421,7 +1421,19 @@ module dmmu (
   // RVY: S2's CHERI cause and tag-clear request. A bypassed op is not
   // capability-width and has neither.
   if (riscv_pkg::RVY) begin : gen_rvy_s2
-    riscv_pkg::ypte_fault_e s2_y_fault_q;
+    // A DTLB store refusal has priority over all other leaf checks.
+    // A stale load requires permission here so a permission fault
+    // keeps its ordinary page cause. A physical fault has priority
+    // over a stale read and produces an access fault. Use the S2
+    // page verdict below to apply that rule without decoding the
+    // physical page again.
+    wire miss_store = s1c_hit ? (s1c_y_fault == riscv_pkg::YPTE_FAULT_STORE) :
+        (walk_resp_for_s1 && walk_y_fault == riscv_pkg::YPTE_FAULT_STORE);
+    wire miss_load = s1c_hit ? (s1c_y_fault == riscv_pkg::YPTE_FAULT_LOAD) :
+        (walk_resp_for_s1 && walk_y_fault == riscv_pkg::YPTE_FAULT_LOAD);
+    wire leaf_store = tlb_hit[0] ? tlb_y_store : miss_store;
+    wire leaf_load = tlb_hit[0] ? (tlb_perm_ok[0] && tlb_y_load) : miss_load;
+    logic s2_y_store_q, s2_y_load_q;
     // Select the page's rule alongside its fault, independent of which
     // fault wins. S2 qualifies it with the registered verdict. A killed
     // packet or a bypass leaves the clear bit low.
@@ -1432,10 +1444,15 @@ module dmmu (
     ));
     logic s2_y_clear_q;
     always_ff @(posedge i_clk) begin
-      s2_y_fault_q <= s1_move ? resolve_y_fault : riscv_pkg::YPTE_FAULT_NONE;
+      // A noncanonical or refused VA faults before the leaf check.
+      // Kills and bypasses already clear s2_fault_q through s1_move.
+      s2_y_store_q <= !s1_invalid && leaf_store;
+      s2_y_load_q  <= !s1_invalid && leaf_load;
       s2_y_clear_q <= s1_move && s1_y.cap && clear_rule;
     end
-    assign o_iss_out_y_fault = s2_y_fault_q;
+    assign o_iss_out_y_fault = s2_fault_q != riscv_pkg::DFAULT_PAGE ?
+        riscv_pkg::YPTE_FAULT_NONE : s2_y_store_q ? riscv_pkg::YPTE_FAULT_STORE :
+        s2_y_load_q ? riscv_pkg::YPTE_FAULT_LOAD : riscv_pkg::YPTE_FAULT_NONE;
     assign o_iss_out_y_load_clear = s2_y_clear_q && s2_fault_q == riscv_pkg::DFAULT_NONE;
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -2351,6 +2368,8 @@ module dmmu (
       // the MMU: it takes no bypass, asks for no walk while in S1, and leaves
       // S2 marked refused, as a fault, with its virtual address.
       if (f_capture_past_valid) begin
+        p_rvy_cause_capture :
+        assert (o_iss_out_y_fault == $past(s1_move ? resolve_y_fault : riscv_pkg::YPTE_FAULT_NONE));
         if (i_iss_cheri) p_rvy_refused_no_bypass : assert (!iss_can_bypass);
         if (i_iss_range_pending) p_rvy_wait_no_bypass : assert (!iss_can_bypass);
         p_rvy_walk_exact :

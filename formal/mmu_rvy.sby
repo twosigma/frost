@@ -55,8 +55,8 @@ smtbmc boolector
 #     not marked as a capability access meets no capability rule.
 #   dmmu_capture: the registered packets, bypass and look-ahead of
 #     dmmu_capture.sby with capability ops present. The final bounds
-#     decision gates the walk and the registered clear agrees with the
-#     selected leaf after fault priority.
+#     decision gates the walk. The registered CHERI cause and tag
+#     clear agree with the selected leaf after fault priority.
 ptw: read -formal -sv -D FROST_RVY=1 riscv_pkg.sv
 ptw: read -formal -sv -D FROST_RVY=1 ptw.sv
 ptw: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
@@ -90,9 +90,9 @@ dmmu_capture: setundef -undriven -anyseq
 dmmu_capture: opt
 dmmu_capture: prep -top dmmu
 # RVY: each task's assert and cover counts after its script.
-dmmu_capture_cover: select -assert-count 29 t:$check r:FLAVOR=assert %i
+dmmu_capture_cover: select -assert-count 30 t:$check r:FLAVOR=assert %i
 dmmu_capture_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
-dmmu_capture_prove: select -assert-count 29 t:$check r:FLAVOR=assert %i
+dmmu_capture_prove: select -assert-count 30 t:$check r:FLAVOR=assert %i
 dmmu_capture_prove: select -assert-count 11 t:$check r:FLAVOR=cover %i
 dmmu_leaf_bmc: select -assert-count 23 t:$check r:FLAVOR=assert %i
 l2tlb_bmc: select -assert-count 14 t:$check r:FLAVOR=assert %i
