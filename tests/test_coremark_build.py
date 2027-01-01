@@ -32,6 +32,7 @@ def _make_environment() -> dict[str, str]:
     overrides = {
         "APP_TUNE_FLAGS",
         "FROST_DDR_STACK_BYTES",
+        "FROST_PURECAP",
         "GNUMAKEFLAGS",
         "ITERATIONS",
         "MAKEFILES",
@@ -52,7 +53,10 @@ def _make_environment() -> dict[str, str]:
 def _options(*variables: str) -> list[str]:
     result = subprocess.run(
         ["make", "-s", "-f", "Makefile", "-f", "-", *variables, "show-options"],
-        input="show-options:\n\t@echo $(LDFLAGS) $(APP_TUNE_FLAGS) '$(COREMARK_MEM_LOCATION)'\n",
+        input=(
+            "show-options:\n\t@echo $(LDFLAGS) $(APP_TUNE_FLAGS) "
+            "$(filter -DHAS_C99=%,$(EXTRA_CFLAGS)) '$(COREMARK_MEM_LOCATION)'\n"
+        ),
         cwd=APP,
         env=_make_environment(),
         check=True,
@@ -94,6 +98,25 @@ def test_compiler_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         assert options[:3] == default[:3]
 
 
+@pytest.mark.parametrize("plain", ["0", "1"])
+def test_capability_port(plain: str) -> None:
+    """Check both freestanding command lines without invoking the compiler."""
+    options = _options(
+        "FROST_PURECAP=1", "FROST_RVY_LLVM=/unused", f"COREMARK_PLAIN={plain}"
+    )
+    assert {"-mabi=l64pc128d", "-DHAS_C99=0", "-Wl,--wrap=core_list_init"} <= set(
+        options
+    )
+    assert "-lgcc" not in options
+    assert not any(
+        flag.startswith(("-mtune", "-fbranch", "--param", "-fira", "-fselective"))
+        for flag in options
+    )
+    integer = _options(f"COREMARK_PLAIN={plain}")
+    assert "-DHAS_C99=0" not in integer
+    assert "-Wl,--wrap=core_list_init" not in integer
+
+
 def test_stack_placement(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only an explicit request moves the scalar stack to DDR."""
     monkeypatch.setenv("MEM_CONFIG", "ddr")
@@ -113,6 +136,10 @@ def test_stack_placement(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("variables", "diagnostic"),
     [
+        (
+            ("FROST_PURECAP=1", "COREMARK_PGO=1"),
+            "The GCC profile requires the integer compiler",
+        ),
         (("COREMARK_PLAIN=2",), "COREMARK_PLAIN must be 0 or 1"),
         (
             ("COREMARK_PLAIN=1", "COREMARK_PGO=1"),

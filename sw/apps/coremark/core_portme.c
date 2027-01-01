@@ -40,6 +40,23 @@ Original Author: Shay Gal-on
 #include "tomasulo_profile.h"
 #endif
 
+#ifdef __CHERI_PURE_CAPABILITY__
+/* The list initializer budgets 16 bytes per pair of pointers. Two
+ * capabilities need 32 bytes. Give the list its own aligned storage so
+ * that it cannot overwrite the matrix. Keep the original size argument
+ * and node count. This single-context port runs all three algorithms. */
+_Static_assert(MULTITHREAD == 1, "The static list requires a single context");
+extern list_head *__real_core_list_init(ee_u32 size, list_head *memblock, ee_s16 seed);
+
+list_head *__wrap_core_list_init(ee_u32 size, list_head *memblock, ee_s16 seed)
+{
+    enum { ITEMS = (TOTAL_DATA_SIZE) / NUM_ALGORITHMS / (16 + sizeof(list_data)) };
+    static _Alignas(list_head) ee_u8 list[ITEMS * (sizeof(list_head) + sizeof(list_data))];
+    (void) memblock;
+    return __real_core_list_init(size, (list_head *) list, seed);
+}
+#endif
+
 #if VALIDATION_RUN
 volatile ee_s32 seed1_volatile = 0x3415;
 volatile ee_s32 seed2_volatile = 0x3415;

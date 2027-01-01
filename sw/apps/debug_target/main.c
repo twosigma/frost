@@ -30,11 +30,17 @@
  * labels through the ELF symbol table. Nothing here depends on the debugger
  * except the two flag writes, so the program also runs without one: it prints
  * the start banner and then spins in phase M forever.
+ *
+ * A debugger borrowing registers from the capability executable must
+ * restore their tags and metadata as well as their addresses. The M-mode
+ * loop can hold pointers to both flag and counter across a halt.
  */
 
 #include <stdint.h>
 
 #include "csr.h"
+#include "ptr_asm.h"
+#include "trap.h"
 #include "uart.h"
 
 /* target.S */
@@ -58,7 +64,7 @@ volatile uint64_t table[8] = {0x1000000000000001ULL,
 /* Called from trap_entry (target.S) with a0 = mcause, a1 = mepc; returns the
  * mepc to resume at. Only ecall from U (8) and M (11) are expected; anything
  * else is a test failure. */
-uint64_t trap_dispatch(uint64_t mcause, uint64_t mepc)
+void *trap_dispatch(uint64_t mcause, void *mepc)
 {
     if (mcause == 8 || mcause == 11) {
         ecall_count++;
@@ -66,11 +72,11 @@ uint64_t trap_dispatch(uint64_t mcause, uint64_t mepc)
             uart_puts("debug_target: <<PASS>>\n");
             park_forever();
         }
-        return mepc + 4;
+        return (char *) mepc + 4;
     }
     uart_printf("debug_target: unexpected trap mcause=%lx mepc=%lx\n",
                 (unsigned long) mcause,
-                (unsigned long) mepc);
+                (unsigned long) (uintptr_t) mepc);
     uart_puts("<<FAIL>>\n");
     park_forever();
     return mepc;
@@ -78,7 +84,7 @@ uint64_t trap_dispatch(uint64_t mcause, uint64_t mepc)
 
 int main(void)
 {
-    csr_write(mtvec, (uintptr_t) trap_entry);
+    set_trap_handler(trap_entry);
     /* A volatile read keeps `table` referenced (gc-sections would otherwise
      * drop the section only the debugger reads). */
     counter = table[0] & 0;
@@ -95,7 +101,7 @@ int main(void)
     uint64_t mstatus = csr_read(mstatus);
     mstatus &= ~(3ULL << 11); /* MPP = U */
     csr_write(mstatus, mstatus);
-    csr_write(mepc, (uintptr_t) u_loop);
+    csr_write_ptr(mepc, frost_code_here(u_loop));
     __asm__ volatile("mret");
     park_forever();
     return 0;
