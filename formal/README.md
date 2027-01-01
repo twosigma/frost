@@ -2872,13 +2872,17 @@ python3 tests/test_run_formal.py --target rvy_sail_ref_hybrid
 
 ### Primitive twins
 
-The grouped operand-selection models leave 150 unconstrained cells in each
-indexed RS model and 264 in each issue-tag-bank model after opening undefined
-values. The combined counts are 312 and 543. The restructured models leave
-33,854 indexed comparison points, 46,852 portable bank points and 51,492
-primitive bank points. The guards retain these complete model counts. Register,
-initializer, port and free-state checks remain intact; no architectural output,
-state register or assumption is excluded.
+The grouped operand-selection models leave 158 unconstrained cells in each
+indexed RS model and 280 in each issue-tag-bank model after opening undefined
+values. The combined counts are 328 and 575. The restructured models leave
+35,126 indexed comparison points, 48,225 portable bank points and 52,865
+primitive bank points. The two station comparisons check exact counts of free
+cells and minimum counts of comparison points. Each new lowest-index group
+lookup adds an unreachable default that the proof leaves free. For these D-row
+models the change in named comparison bits is 142 − 16D. The previous lower
+bounds were below the parent counts. Register, initializer, port and free-state
+checks remain intact; no architectural output, state register or assumption is
+excluded.
 
 
 The FPGA build defines `FROST_XILINX_PRIMS`, which selects Xilinx LUT, MUXF,
