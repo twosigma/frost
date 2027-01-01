@@ -461,7 +461,9 @@ module rvy_fabric_drain (
       p_inv_owed3_src :
       assert (!owed_q[3] || (fabric.master.stale_q[34] && !old_ar34_q) ||
           (fabric.master.pending_q[34] && fetch_ar_q));
-      p_inv_held : assert (!fabric.master.response_held_q);
+      p_inv_choice :
+      assert (fabric.master.select_b == (fabric.master.b_valid_q &&
+          (!fabric.master.r_valid_q || fabric.master.prefer_b_q)));
       if (!rst && !old_ar34_q && ar_fire && arid == 6'd34)
         p_fetch_ar_once : assert (fetch_sent_q && !fetch_ar_q);
       if (!rst && fetch_resp_valid)
