@@ -862,8 +862,8 @@ def test_ordinary_uses_the_slowest_kept_run_with_tolerance(
 def test_singleton_record_round_trip_keeps_only_the_existing_evidence(
     tmp_path: Path,
 ) -> None:
-    """The published singleton remains readable without manufacturing runs."""
-    path = REPO_ROOT / cm.BASELINE
+    """A singleton record remains readable without manufacturing runs."""
+    path = _reference().write(tmp_path / "singleton.json", success=True)
     record = cm.Record.read(path)
     assert record.repetitions is None and record.image_sha256 is None
     output = record.write(tmp_path / "scores.json", success=True)

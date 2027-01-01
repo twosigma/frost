@@ -5,7 +5,7 @@
 FROST is an open-source RISC-V processor and system-on-chip for FPGAs, written
 in SystemVerilog. Its single core executes instructions out of order, up to two
 per cycle.
-It reaches **7.10 [CoreMark®/MHz](#coremark)** on bare metal from DDR with the
+It reaches **7.09 [CoreMark®/MHz](#coremark)** on bare metal from DDR with the
 MMU off (tuned flags and a CoreMark branch profile), and **6.41** on Debian
 Linux.
 
@@ -50,16 +50,17 @@ The X3 configuration.
 
 ## CoreMark®
 
-The best of the 13 scores is 7.10 CoreMark/MHz. Each is a single-threaded
+The best of the 13 scores is 7.09 CoreMark/MHz. Each is a single-threaded
 CoreMark® 1.0 run of at least ten seconds on the X3, compiled with GCC 16.2.0,
-and each program passed CoreMark's validation run.
+and each program passed CoreMark's validation run. The hardware was built with
+[RVY](#rvy-cheri), and the programs use integer pointers.
 
 | CoreMark/MHz | Tuned flags and a CoreMark profile | Tuned flags, no profile | Plain `-O3` | Plain `-O3`, compressed instructions |
 | --- | ---: | ---: | ---: | ---: |
-| Bare metal, DDR with the MMU off | 7.10 | 6.53 | 6.11 | - |
-| Bare metal, on-chip memory | 6.92 | 6.10 | 5.84 | - |
-| Bare metal, DDR with the MMU on | 6.56 | 6.22 | 5.83 | - |
-| Debian Linux | 6.41 | 6.06 | 5.63 | 5.73 |
+| Bare metal, DDR with the MMU off | 7.09 | 6.53 | 6.11 | - |
+| Bare metal, on-chip memory | 6.92 | 6.10 | 5.83 | - |
+| Bare metal, DDR with the MMU on | 6.60 | 6.22 | 5.82 | - |
+| Debian Linux | 6.41 | 6.06 | 5.63 | 5.72 |
 
 The [CoreMark guide](sw/apps/coremark/README.md#benchmark-results) has the flags
 and the full reporting lines.

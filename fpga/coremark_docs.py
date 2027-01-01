@@ -207,7 +207,8 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
         f"The best of the {len(ranked)} scores is {ranked[0].coremark_per_mhz:.2f} "
         "CoreMark/MHz. Each is a single-threaded CoreMark® 1.0 run of at least ten "
         f"seconds on the X3, compiled with GCC {gcc}, and each program passed "
-        "CoreMark's validation run.",
+        "CoreMark's validation run. The hardware was built with [RVY](#rvy-cheri), "
+        "and the programs use integer pointers.",
         79,
         break_long_words=False,
         break_on_hyphens=False,
