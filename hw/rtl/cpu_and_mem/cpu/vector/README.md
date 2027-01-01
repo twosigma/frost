@@ -1513,6 +1513,10 @@ with the same six-cycle lane latency.
 quotient-length skipping and early exits over the 64-bit extended operand
 interface driven by a four-lane pool in `vec_int_exec`.
 
+Before checking a group, the divider records which slice of `v0` to use and
+which elements are in range. It uses the incoming mask for the first group and
+a saved copy for later groups. It skips empty groups in the check cycle.
+
 The pool snapshots active elements into a pending mask. Groups of four
 find their first pending element in parallel. The lowest nonempty group
 supplies a one-hot selection for both operands. A launch clears that bit

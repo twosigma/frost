@@ -71,7 +71,7 @@ integer: cutpoint w:*.gen_int.dut.fx_result w:*.gen_int.dut.fx_sat w:*.gen_int.d
 # Division, compression and the mask unit cannot be
 # launched by the selected operations. Check the invariant even with
 # arbitrary payload enables and divider outcomes on those paths.
-integer: cutpoint w:*.gen_int.dut.div_snap_pending w:*.gen_int.dut.div_run_done w:*.gen_int.dut.cp_full w:*.gen_int.dut.cp_next_be w:*.gen_int.dut.ms_wb_byte_be
+integer: cutpoint w:*.gen_int.dut.div_live w:*.gen_int.dut.div_run_done w:*.gen_int.dut.cp_full w:*.gen_int.dut.cp_next_be w:*.gen_int.dut.ms_wb_byte_be
 integer: setattr -unset keep
 integer: opt_clean -purge
 # The large cover generates witnesses from the uncut unit. Prune

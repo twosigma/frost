@@ -28,7 +28,7 @@ delete -output vec_int_exec/w:*
 # divider readiness decision. Neither schedules a product or
 # reduction. Keep the real masks and completions for witnesses.
 prove_tasks: cutpoint w:fx_be_q w:sl_s1_wbe_q w:ga_sc_wbe w:ga_wb_act w:cp_next_be w:cp_full
-prove_tasks: cutpoint w:ms_wb_byte_be w:div_snap_pending w:div_run_done
+prove_tasks: cutpoint w:ms_wb_byte_be w:div_live w:div_run_done
 setattr -unset keep
 opt_clean -purge
 prep -top vec_int_exec -flatten
