@@ -206,6 +206,23 @@ def _check_guide_options(row: Measurement) -> None:
             raise ValueError(f"{row.variant} differs from the guide's tuning flags")
 
 
+def _clock_note(record: Record) -> str:
+    """State the clocks of a record that did not use the X3 defaults."""
+    target = BOARD_CONFIG["x3"]["clock_freq"]
+    ddr = ddr_clock_mhz("x3")
+    if record.same_clocks(target / 1e6, ddr):
+        return ""
+    if record.same_clocks((target // 2) / 1e6, ddr):
+        return (
+            f" The CPU ran at half of its {target / 1e6:.0f} MHz target clock, "
+            "where DDR is faster relative to the core."
+        )
+    return (
+        f" The CPU clock was {record.cpu_mhz:.2f} MHz and the DDR4 clock "
+        f"{record.ddr_mhz:.2f} MHz."
+    )
+
+
 def documents(record: Record, root: Path) -> dict[Path, str]:
     """Render the front page's headline and grid, and the guide's full results."""
     record.check_complete()
@@ -221,7 +238,7 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
         "CoreMark/MHz. Each is a single-threaded CoreMark® 1.0 run of at least ten "
         f"seconds on the X3, compiled with GCC {gcc}, and each program passed "
         "CoreMark's validation run. The hardware was built with [RVY](#rvy-cheri), "
-        "and the programs use integer pointers.",
+        f"and the programs use integer pointers.{_clock_note(record)}",
         79,
         break_long_words=False,
         break_on_hyphens=False,

@@ -87,7 +87,6 @@ What remains:
   register capability paths.
 - Follow version 0.9.11 of the specification.
 - Add a software revoker.
-- Run the simulations and CI with RVY by default, as the board builds do.
 
 RVY software is expected to use the
 [profile strings](verif/README.md#profile-strings) with `_zyhybrid_zylg` appended,

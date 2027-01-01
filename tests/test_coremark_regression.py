@@ -2151,7 +2151,8 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
 def test_publish_reference_settings(divider: int) -> None:
     """Follow the CPU divider and an explicit iteration count in a replacement record."""
     run = _reference()
-    hz = hw.board_clock_freq("x3", {})[0] // divider
+    target = hw.board_clock_freq("x3", {})[0]
+    hz = target // divider
     run.cpu_mhz = hz / 1e6
     run.measurements = [
         replace(
@@ -2167,6 +2168,15 @@ def test_publish_reference_settings(divider: int) -> None:
     guide = docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
     assert "The X3 record uses 31,000." in guide
     assert "Use 31,000 iterations per data set." in guide
+    front = " ".join(docs[REPO_ROOT / "README.md"].split())
+    clocks = {
+        1: "",
+        2: f" The CPU ran at half of its {target / 1e6:.0f} MHz target clock, where "
+        "DDR is faster relative to the core.",
+        3: f" The CPU clock was {hz / 1e6:.2f} MHz and the DDR4 clock "
+        f"{run.ddr_mhz:.2f} MHz.",
+    }[divider]
+    assert f"the programs use integer pointers.{clocks} | CoreMark/MHz |" in front
     if divider == 1:
         assert "Leave `FROST_CPU_CLK_HZ` unset." in guide
         assert "only the on-chip" not in guide
