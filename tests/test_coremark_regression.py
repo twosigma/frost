@@ -41,6 +41,7 @@ from test_coremark_sweep import report
 REPO_ROOT = Path(__file__).resolve().parents[1]
 hw = importlib.import_module("fpga.hw_regression")
 HZ = hw.board_clock_freq("vcu118", {})[0]
+IMAGE_DIGEST = "a" * 64
 
 
 def _posix(
@@ -304,7 +305,7 @@ def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Feed the CLI checked build stamps, UART reports and a single login."""
+    """Feed the CLI checked build stamps, UART reports and Debian logins."""
     state = SimpleNamespace(
         events=[],
         bad="",
@@ -312,6 +313,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ticks_by_run={},
         wrong_program_at=None,
         same_checkout=False,
+        baseline_record=None,
     )
     root = SimpleNamespace(dtb=None, export=tmp_path)
     state.now = 0.0
@@ -485,9 +487,10 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         board: str = "x3",
         default_path: bool = False,
         explicit_baseline: bool = True,
+        image_digest: str | None = IMAGE_DIGEST,
     ) -> int:
         state.events.clear()
-        ref = _reference(board)
+        ref = state.baseline_record or _reference(board)
         if state.same_checkout:
             ref.commit = "f" * 40
             bare = {"sw.txt": hashlib.sha256(b"program").hexdigest()}
@@ -521,6 +524,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 str(tmp_path),
                 *([] if default_path else ["--coremark-json", str(state.path)]),
                 *(["--coremark-baseline", str(baseline)] if explicit_baseline else []),
+                *(["--coremark-image-sha256", image_digest] if image_digest else []),
                 *args,
             ],
         )
@@ -532,14 +536,14 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
 @pytest.mark.parametrize("explicit_baseline", [False, True], ids=["json", "baseline"])
-def test_record_repeats_pairs_in_order(
+def test_record_repeats_the_whole_table_in_order(
     rig: SimpleNamespace,
     tmp_path: Path,
     board: str,
     explicit_baseline: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Either explicit option runs 78 measurements with a shared Debian boot."""
+    """Either explicit option runs three full rounds with the same program loads."""
     assert (
         rig.run(
             default_path=explicit_baseline,
@@ -548,8 +552,8 @@ def test_record_repeats_pairs_in_order(
         )
         == 0
     )
-    events = [f"{v}-{s}" for v in cm.VARIANTS for _ in range(3) for s in CRCS]
-    assert rig.events == events[:54] + ["boot"] + events[54:] + ["ecc"]
+    events = [f"{v}-{s}" for v in cm.VARIANTS for s in CRCS]
+    assert rig.events == (events[:18] + ["boot"] + events[18:]) * 3 + ["ecc"]
     path = (
         tmp_path / cm.BASELINE.with_name(f"coremark-results-{board}.json")
         if explicit_baseline
@@ -559,9 +563,20 @@ def test_record_repeats_pairs_in_order(
     assert result.board == board and len(result.measurements) == 26
     assert result.repetitions is not None
     assert list(result.repetitions) == list(cm.VARIANTS)
-    assert all(len(repeats.runs) == 3 for repeats in result.repetitions.values())
+    assert result.image_sha256 == IMAGE_DIGEST
+    for variant, repeats in result.repetitions.items():
+        assert len(repeats.runs) == 3
+        for number, pair in enumerate(repeats.runs, 1):
+            assert set(pair) == set(CRCS)
+            for m in pair.values():
+                assert m.round == number and m.image_sha256 == IMAGE_DIGEST
+                assert m.sha256
+                assert m.ticks == (
+                    10_000 if variant.startswith("linux-") else 2_000_000_000
+                )
     assert result.commit == "f" * 40
     output = capsys.readouterr().out
+    assert "RESULT " + board + " linux_boot-round-3: PASS" in output
     assert f"CoreMark checkout is at FROST revision {result.commit}." in output
     assert f"The measured reference uses {_reference(board).commit}." in output
     assert result.table() in output
@@ -585,6 +600,7 @@ def test_default_full_regression_takes_one_pair_per_variant(
         tmp_path / cm.BASELINE.with_name(f"coremark-results-{board}.json")
     )
     assert len(result.measurements) == 26 and result.repetitions is None
+    assert result.image_sha256 is None
     output = capsys.readouterr().out
     assert "tolerance 0.5%" in output and "tolerance 1%" in output
 
@@ -641,7 +657,7 @@ def test_record_repeats_gate_the_median_and_program(
         current = cm.Record.read(rig.path)
         assert current.measurements[0].ticks == ticks[2]
         assert current.measurements[1].ticks == validation[2]
-        assert "CoreMark median performance is run 3/3" in output
+        assert "CoreMark bram-pgo median performance is round 3/3" in output
         data = json.loads(rig.path.read_text())
         evidence = data["repetitions"]["bram-pgo"]
         assert [r["performance"]["ticks"] for r in evidence["runs"]] == list(ticks)
@@ -659,6 +675,210 @@ def test_record_repeats_gate_the_median_and_program(
         with pytest.raises(ValueError, match="record disagrees with the selected run"):
             cm.Record.read(rig.path)
     assert rig.events.count(event) == (1 if wrong_run == 1 else 3)
+
+
+@pytest.mark.parametrize(
+    ("new_ticks", "fails"),
+    [
+        ((2_003_000_000, 2_015_000_000, 2_016_000_000), False),
+        ((2_009_000_000, 2_017_000_000, 2_018_000_000), True),
+    ],
+    ids=["two-speeds", "loss-below-slowest"],
+)
+def test_record_compares_median_to_slowest_kept_run(
+    rig: SimpleNamespace,
+    new_ticks: tuple[int, ...],
+    fails: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The slowest retained score sets the floor when it is already lower."""
+    event = "bram-pgo-performance"
+    rig.ticks_by_run[event] = (2_000_000_000, 2_002_000_000, 2_016_000_000)
+    assert rig.run("coremark") == 0
+    rig.baseline_record = cm.Record.read(rig.path)
+    original = rig.path.read_bytes()
+    capsys.readouterr()
+    rig.ticks_by_run[event] = new_ticks
+    assert rig.run("coremark") == int(fails)
+    summary = capsys.readouterr().out.split("SUMMARY")[1]
+    assert "selected round 2" in summary
+    assert "slowest kept baseline round 3" in summary and "tolerance 0.5%" in summary
+    if fails:
+        assert "coremark-bram-pgo-round-3" in summary and "regression:" in summary
+        assert all(f"round {number}=" in summary for number in range(1, 4))
+        assert "floor " in summary
+        assert rig.path.read_bytes() == original
+    else:
+        result = cm.Record.read(rig.path)
+        assert result.measurements[0].ticks == new_ticks[1]
+        assert result.measurements[1].round == result.measurements[0].round == 2
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["singleton", "retained"])
+def test_record_honors_score_tolerance(
+    rig: SimpleNamespace, kept: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An explicit allowance reaches the record comparison in either format."""
+    if kept:
+        assert rig.run("coremark") == 0
+        rig.baseline_record = cm.Record.read(rig.path)
+        capsys.readouterr()
+    rig.ticks_by_run["bram-pgo-performance"] = (2_040_000_000,) * 3
+    assert rig.run("coremark") == 1
+    capsys.readouterr()
+    assert rig.run("--score-tolerance", "5", "coremark") == 0
+    summary = capsys.readouterr().out.split("SUMMARY")[1]
+    source = "published baseline round 2" if kept else "single-run baseline"
+    assert source in summary and "tolerance 5%" in summary
+
+
+def test_record_uses_each_datasets_own_slowest_round(
+    rig: SimpleNamespace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The validation floor can come from a different reference round."""
+    performance = "bram-pgo-performance"
+    validation = "bram-pgo-validation"
+    rig.ticks_by_run[performance] = (2_002_000_000, 2_000_000_000, 2_016_000_000)
+    rig.ticks_by_run[validation] = (2_000_000_000, 2_016_000_000, 2_002_000_000)
+    assert rig.run("coremark") == 0
+    rig.baseline_record = cm.Record.read(rig.path)
+    capsys.readouterr()
+    rig.ticks_by_run[performance] = (2_007_000_000, 2_005_000_000, 2_009_000_000)
+    rig.ticks_by_run[validation] = (2_014_000_000, 2_006_000_000, 2_011_000_000)
+    assert rig.run("coremark") == 0
+    summary = capsys.readouterr().out.split("SUMMARY")[1]
+    row = next(line for line in summary.splitlines() if "bram-pgo-round-3" in line)
+    performance_note, validation_note = row.split("; ")
+    assert "slowest kept baseline round 3" in performance_note
+    assert "slowest kept baseline round 2" in validation_note
+
+
+@pytest.mark.parametrize(
+    ("bare_band", "linux_band"),
+    [((-20, 0), (-55, 5)), ((-35, 5), (-45, 35)), ((-50, 55), (-60, 30))],
+    ids=["narrow", "split", "wide"],
+)
+def test_unchanged_confirmation_with_noise(
+    rig: SimpleNamespace,
+    bare_band: tuple[int, int],
+    linux_band: tuple[int, int],
+) -> None:
+    """Exercise all rows with synthetic offsets spanning the rounded noise bands."""
+    cases = [
+        (
+            [(v, d) for v in cm.VARIANTS if not v.startswith("linux-") for d in CRCS],
+            2_040_000_000,
+            bare_band,
+        ),
+        (
+            [(v, d) for v in cm.VARIANTS if v.startswith("linux-") for d in CRCS],
+            10_200,
+            linux_band,
+        ),
+    ]
+    for rows, ticks, _ in cases:
+        for variant, dataset in rows:
+            rig.ticks_by_run[f"{variant}-{dataset}"] = tuple(
+                ticks * 10_000 // (10_000 + delta) for delta in (5, 0, -5)
+            )
+    assert rig.run("--score-tolerance", "5", "coremark") == 0
+    baseline = cm.Record.read(rig.path)
+    rig.baseline_record = baseline
+    for rows, ticks, (low, high) in cases:
+        for index, (variant, dataset) in enumerate(rows):
+            shift = low + (high - low) * index // (len(rows) - 1)
+            rig.ticks_by_run[f"{variant}-{dataset}"] = tuple(
+                ticks * 10_000 // (10_000 + shift + delta) for delta in (-5, 0, 5)
+            )
+    assert rig.run("coremark") == 0
+    observations = baseline.repetitions
+    assert observations is not None
+    assert any(
+        row.coremark_per_mhz
+        < min(
+            sample[row.dataset].coremark_per_mhz
+            for sample in observations[row.variant].runs
+        )
+        for row in cm.Record.read(rig.path).measurements
+    )
+
+
+def test_score_loss_reports_both_tick_counts_at_display_precision() -> None:
+    """Explain a real loss even when the displayed score matches the floor."""
+    baseline = _reference()
+    sample = baseline.measurements[0]
+    assert sample.ticks is not None
+    ticks = sample.ticks + 1
+    seconds = ticks / (baseline.cpu_mhz * 1e6)
+    measured = replace(
+        sample,
+        ticks=ticks,
+        seconds=seconds,
+        coremark_per_mhz=sample.iterations / seconds / baseline.cpu_mhz,
+    )
+    passed, note = baseline.compare(measured, baseline, 0)
+    assert not passed
+    assert f"measured {ticks} ticks, reference {sample.ticks} ticks" in note
+
+
+@pytest.mark.parametrize("legacy_repeats", [False, True])
+def test_ordinary_uses_the_slowest_kept_run_with_tolerance(
+    rig: SimpleNamespace,
+    legacy_repeats: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A single run allows the usual margin below either form of kept evidence."""
+    event = "bram-pgo-performance"
+    rig.ticks_by_run[event] = (2_000_000_000, 2_002_000_000, 2_016_000_000)
+    assert rig.run("coremark") == 0
+    if legacy_repeats:
+        data = json.loads(rig.path.read_text())
+        del data["image_sha256"]
+        rows = [
+            m
+            for rep in data["repetitions"].values()
+            for run in rep["runs"]
+            for m in run.values()
+        ]
+        for row in [*data["measurements"], *rows]:
+            del row["round"]
+            del row["image_sha256"]
+            if row["variant"].startswith("linux-"):
+                row["ticks"] = None
+        rig.path.write_text(json.dumps(data))
+    rig.baseline_record = cm.Record.read(rig.path)
+    capsys.readouterr()
+    kind = "run" if legacy_repeats else "round"
+    for ticks, expected in ((2_023_000_000, 0), (2_028_000_000, 1)):
+        rig.ticks_by_run[event] = (ticks,)
+        assert rig.run("--coremark-variant", "bram-pgo") == expected
+        assert rig.events == [event] + ([] if expected else ["bram-pgo-validation"])
+        summary = capsys.readouterr().out.split("SUMMARY")[1]
+        assert (
+            f"slowest kept baseline {kind} 3" in summary and "tolerance 0.5%" in summary
+        )
+
+
+def test_singleton_record_round_trip_keeps_only_the_existing_evidence(
+    tmp_path: Path,
+) -> None:
+    """The published singleton remains readable without manufacturing runs."""
+    path = REPO_ROOT / cm.BASELINE
+    record = cm.Record.read(path)
+    assert record.repetitions is None and record.image_sha256 is None
+    output = record.write(tmp_path / "scores.json", success=True)
+    assert json.loads(output.read_text()) == json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("digest", [None, "unverified"])
+def test_record_requires_programmed_image_digest(
+    rig: SimpleNamespace, digest: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Require usable identity evidence before loading any benchmark."""
+    with pytest.raises(SystemExit):
+        rig.run("coremark", image_digest=digest)
+    assert "--coremark-image-sha256" in capsys.readouterr().err
+    assert not rig.events
 
 
 @pytest.mark.parametrize(
@@ -687,6 +907,7 @@ def test_record_flags_spread_even_if_selected_pair_passes(
     path = rig.path
     if fail:
         assert f"{dataset} unstable:" in summary and f"(limit {limit}%)" in summary
+        assert "compared with fastest round" in summary and "round 3=" in summary
         assert "regression:" not in summary
         assert not path.exists()
         path = path.with_suffix(".partial.json")
@@ -699,33 +920,99 @@ def test_record_flags_spread_even_if_selected_pair_passes(
     assert evidence["spread_pct"][dataset] == pytest.approx(100 * (slow - fast) / slow)
 
 
-@pytest.mark.parametrize("fault", ["two", "four", "missing-validation"])
-def test_record_rejects_incomplete_or_extra_pairs_before_selection(
+@pytest.mark.parametrize(
+    "fault", ["missing", "repeated", "missing-final", "missing-validation"]
+)
+def test_record_rejects_incomplete_or_repeated_rounds(
     rig: SimpleNamespace,
     fault: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A schedule fault must fail the variant even when a median could be selected."""
-    real_product = hw.product
+    """Do not select and publish evidence from a malformed schedule."""
+    normal_schedule = hw._coremark_schedule
+    normal_variant = hw.run_coremark_variant
 
-    def broken_schedule(runs: range, datasets: dict[str, Any]) -> Any:
-        if fault == "two":
-            return real_product(runs[:-1], datasets)
-        if fault == "four":
-            return real_product(range(1, runs.stop + 1), datasets)
-        return (p for p in real_product(runs, datasets) if p != (1, "validation"))
+    def broken_schedule(
+        stages: list[str], *, record: bool
+    ) -> list[tuple[str, int | None]]:
+        schedule = normal_schedule(stages, record=record)
+        index = schedule.index(("coremark-bram-pgo", 2))
+        if fault == "missing":
+            schedule.pop(index)
+        if fault == "repeated":
+            schedule.insert(index, schedule[index])
+        if fault == "missing-final":
+            schedule.remove(("coremark-bram-pgo", 3))
+        return schedule
 
-    monkeypatch.setattr(hw, "product", broken_schedule)
+    def missing_report(
+        repo: Path, fd: int, variant: str, *args: Any, **kwargs: Any
+    ) -> Any:
+        with monkeypatch.context() as patch:
+            if (
+                fault == "missing-validation"
+                and variant == "bram-pgo"
+                and kwargs["round_number"] == 1
+            ):
+                patch.setattr(hw, "CRCS", {"performance": CRCS["performance"]})
+            return normal_variant(repo, fd, variant, *args, **kwargs)
+
+    monkeypatch.setattr(hw, "_coremark_schedule", broken_schedule)
+    monkeypatch.setattr(hw, "run_coremark_variant", missing_report)
     assert rig.run("coremark") == 1
-    output = capsys.readouterr().out
-    assert "coremark-bram-pgo: FAIL" in output
-    assert "expected 3 runs, each with performance and validation" in output
-    assert "median performance" not in output and not rig.path.exists()
+    captured = capsys.readouterr()
+    assert "CoreMark bram-pgo median performance" not in captured.out
+    expected = {
+        "missing": "expected CoreMark round 2 of 3, got 3",
+        "repeated": "expected CoreMark round 3 of 3, got 2",
+        "missing-final": "bram-pgo: expected 3 rounds, found 2",
+        "missing-validation": "bram-pgo round 1: expected performance and validation",
+    }
+    assert expected[fault] in captured.out + captured.err
+    assert not rig.path.exists()
     partial = json.loads(rig.path.with_suffix(".partial.json").read_text())
     runs = partial["repetitions"]["bram-pgo"]["runs"]
-    assert len(runs) == {"two": 2, "four": 4, "missing-validation": 3}[fault]
+    assert (
+        len(runs)
+        == {"missing": 1, "repeated": 2, "missing-final": 2, "missing-validation": 3}[
+            fault
+        ]
+    )
     assert ("validation" in runs[0]) == (fault != "missing-validation")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        (
+            "round",
+            None,
+            "linux-pgo performance round 1: round number or image digest differs",
+        ),
+        (
+            "round",
+            2,
+            "linux-pgo performance round 1: round number or image digest differs",
+        ),
+        (
+            "image_sha256",
+            "c" * 64,
+            "linux-pgo performance round 1: round number or image digest differs",
+        ),
+        ("ticks", 10_001, "POSIX ticks disagree"),
+    ],
+)
+def test_record_reader_checks_provenance_of_each_round(
+    rig: SimpleNamespace, field: str, value: Any, error: str
+) -> None:
+    """A non-published run must still carry valid timer and identity evidence."""
+    assert rig.run("coremark") == 0
+    data = json.loads(rig.path.read_text())
+    data["repetitions"]["linux-pgo"]["runs"][0]["performance"][field] = value
+    rig.path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=error):
+        cm.Record.read(rig.path)
 
 
 @pytest.mark.parametrize(
@@ -756,16 +1043,23 @@ def test_keep_going_protects_complete_results(
     assert ("linux-o3-validation" in rig.events) == (bad not in ("boot", "timeout"))
     output = capsys.readouterr().out
     if bad == "ddr-pgo-validation":
-        assert "coremark-ddr-pgo: FAIL" in output and "validation regression" in output
+        assert (
+            "coremark-ddr-pgo-round-3: FAIL" in output
+            and "validation regression" in output
+        )
     elif bad == "stamp":
-        assert "coremark-sv39-pgo: FAIL" in output and "build stamp" in output
+        assert "coremark-sv39-pgo-round-1: FAIL" in output and "build stamp" in output
     elif bad == "timeout":
         assert rig.events[-3:] == ["boot", "linux-pgo-performance", "ecc"]
-        assert "coremark-linux-pgo: TIMEOUT" in output and "console timed out" in output
+        assert (
+            "coremark-linux-pgo-round-1: TIMEOUT" in output
+            and "console timed out" in output
+        )
+        assert rig.events.count("boot") == 3
     elif bad == "mixed":
         assert "invalid CoreMark record" in output.splitlines()[-1]
     elif bad not in ("boot", "ecc"):
-        assert "coremark-linux-pgo:" in output and "FAIL" in output
+        assert "coremark-linux-pgo-round-1:" in output and "FAIL" in output
     assert len(list(rig.path.parent.glob("result.partial.json"))) == 1
 
 
@@ -964,7 +1258,7 @@ def test_optional_compiler_support(
     assert rig.run() == 1
     assert not rig.events
     assert "coremark-linux-pgo" in capsys.readouterr().err
-    assert rig.run("--keep-going") == 1
+    assert rig.run("--keep-going", default_path=True, explicit_baseline=False) == 1
     assert "coremark-linux-pgo: ENV_FAIL" in capsys.readouterr().out
     assert rig.events[-2:] == ["linux-o3-rvc-validation", "ecc"]
 
@@ -1270,7 +1564,7 @@ def test_output_behind_the_last_guest_reply_leaves_a_pass(
         raising=False,
     )
     assert rig.run("coremark") == 0
-    assert "coremark-linux-o3-rvc: PASS" in capsys.readouterr().out
+    assert "coremark-linux-o3-rvc-round-3: PASS" in capsys.readouterr().out
     assert queued == tail
 
 
@@ -1284,8 +1578,9 @@ def test_interrupt_preserves_finished_data(rig: SimpleNamespace) -> None:
     assert rig.path.read_bytes() == prior
     partial = json.loads(rig.path.with_name("result.partial.json").read_text())
     assert not partial["complete"]
-    assert len(partial["measurements"]) == 18
-    assert len(partial["repetitions"]["bram-pgo"]["runs"]) == 3
+    assert partial["measurements"] == []
+    pair = partial["repetitions"]["bram-pgo"]["runs"][0]
+    assert set(pair) == set(CRCS) and pair["performance"]["round"] == 1
 
 
 def test_default_destinations_and_rounded_clock(
@@ -2207,8 +2502,8 @@ def test_linux_coremark_cli_split_oops_fails_regression(
     assert rig.run("--keep-going", "coremark", "ddr_ecc") == 1
     out = capsys.readouterr().out
     assert "REGRESSION FAIL" in out
-    assert "coremark-linux-pgo: FAIL" in out
+    assert "coremark-linux-pgo-round-1: FAIL" in out
     assert hw.LINUX_FAILURE_NOTE in out
     for variant in ("linux-tuned", "linux-o3", "linux-o3-rvc"):
-        assert f"coremark-{variant}: ENV_FAIL" in out
+        assert f"coremark-{variant}-round-1: ENV_FAIL" in out
     assert rig.events[-1] == "ecc"

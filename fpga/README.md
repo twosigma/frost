@@ -852,24 +852,27 @@ environment and compiler options for each pair.
 ./fpga/hw_regression.py --board x3 --skip-coremark
 ```
 
-`coremark` selects the full table including one Debian boot and its checks.
+`coremark` selects the full table including the Debian boot and its checks.
 Use `--coremark-variant bram-pgo` for the on-chip check alone or
 `--coremark-variant linux-o3-rvc` for plain GCC optimization with compressed
 instructions under Debian. Repeat the option for more pairs. With `--keep-going`
 each failed pair appears by name in the summary and other pairs still run.
-A console timeout ends the Linux measurements because the runner can no
-longer confirm that the shell is ready. Other stages can still run.
-A failed Debian check prevents all Linux scores. `--skip-coremark` omits
+A console timeout or failed Debian check prevents further Linux measurements
+for that boot. Other stages can still run. `--skip-coremark` omits
 the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
 
 The default full regression takes one measurement per data set in 26
-timed sections. To write or confirm a record, run the full CoreMark matrix
-with an explicit `--coremark-json PATH` or `--coremark-baseline PATH`.
-A record session takes three performance and validation pairs per
-variant, for 78 timed sections. A subset takes one measurement per
-selected variant and data set.
+timed sections. To write or confirm a record, run the full matrix with an
+explicit `--coremark-json PATH` or `--coremark-baseline PATH` and supply the
+SHA-256 of the programmed image file, which the runner records but cannot
+check against the board, as `--coremark-image-sha256 SHA256`.
+A record session makes three complete rounds in table order, for 78 timed
+sections. Each round runs the bare-metal variants, boots Debian, and runs the
+Linux variants. A record loads 54 bare-metal programs and boots Debian three
+times. A subset takes one measurement per selected
+variant and data set.
 Allow additional time for compilation, loading and Debian startup. The
-Linux measurements share one boot. With a generated DTB, that boot masks
+Linux measurements share one boot per round. With a generated DTB, each boot masks
 the guest's periodic timers and scheduler services (`apt-daily`,
 `apt-daily-upgrade`, `dpkg-db-backup`, `e2scrub_all`, `fstrim`, `logrotate`,
 `systemd-tmpfiles-clean`, `cron`, `crond`, `atd`, `anacron`) via
@@ -895,24 +898,31 @@ fails the measurement. Check `FROST_CPU_CLK_HZ` if the reported and elapsed
 times disagree.
 
 In a record session, all three runs of each data set must pass the checks
-and agree on program hashes, iterations and final CRC. The runner records
-all three pairs and each data set's spread in the JSON file's `repetitions`.
-It selects the middle performance run by unrounded throughput and uses
-the validation result from the same pair.
+and agree on program digests, iterations and final CRC. The
+JSON file's `repetitions` retains the round number, timer ticks, program and
+image digests and validation evidence for each run, plus each data set's
+spread. Tick counts are CPU ticks for bare metal and POSIX milliseconds for
+Debian. The published value is the middle performance run by unrounded
+throughput, with the validation result from the same round.
 The spread is the percentage by which the slowest score falls below the
 fastest. A spread above 1% on bare metal or 2% on Debian appears as
-`unstable` in the summary and fails the record session. The published value comes
-from a complete validated performance run. Each data set keeps its
-existing per-row score floor.
+`unstable` in the summary and fails the record session.
 
 The runner prints the FROST revisions for the run and the measured reference.
-It divides iterations per second by CPU MHz and checks each selected result
-against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
-The default allowed drop is 0.5% for bare metal and 1% for Debian and
-CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a
-finite percentage from zero up to but excluding 100. Raise it for a run that
-replaces the reference after an intended change, because a missed threshold
-leaves only a partial record.
+It checks each data set against the matching entry in the
+[X3 record](../sw/apps/coremark/scores.json) or the explicit reference.
+
+| Mode | Measured result | Reference with kept runs | Single-run reference |
+| --- | --- | --- | --- |
+| Record | Middle performance run and its paired validation | The slowest kept run or the published run less the tolerance, whichever is lower | That run less the tolerance |
+| Ordinary regression or subset | One measurement per data set | Slowest kept run for each data set less the tolerance | That run less the tolerance |
+
+The default allowed drop, where one applies, is 0.5% for bare metal and 1% for
+Debian and CoreMark-PRO. `--score-tolerance PCT` overrides all of them and
+accepts a finite percentage from zero up to but excluding 100. Raise it for a
+run that replaces the reference after an intended change, because a missed
+threshold leaves only a partial record. A reference with one run per data set
+falls in the last column.
 
 On-chip RAM runs at the CPU clock, so the on-chip thresholds apply at
 any CPU clock for the same target. DDR latency in cycles depends on the
@@ -929,8 +939,7 @@ Confirming a full record against an explicit reference from the same
 revision at matching clocks also requires matching program hashes and
 iteration counts. For a subset, the runner reports program hash changes
 alongside the usual checks. When reproducing a record, retain the verified
-FPGA image digest and programming evidence alongside the benchmark logs
-to establish which image ran.
+programming evidence alongside the benchmark logs to establish which image ran.
 
 A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
 where `BOARD` is the loader target. It prints two Markdown tables, each

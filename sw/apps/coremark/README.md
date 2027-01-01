@@ -114,10 +114,11 @@ Use any entry in this table with `--coremark-variant`. Repeat the option
 to select more than one pair. Each selection runs performance and validation.
 The default full regression and subsets measure each selected data set once.
 Add `--coremark-json PATH` or `--coremark-baseline PATH` to the full matrix
-for a record session. It saves all three runs per data set and requires
-successful validation for both official data sets in every pair. The
-published score is the measured throughput of the middle performance run.
-Its validation result comes from the same numbered pair.
+for a record session and pass the programmed image digest with
+`--coremark-image-sha256 SHA256`. It measures the whole table once in each
+of three rounds and requires successful validation for both official data
+sets in every round. The published score is the measured throughput of the
+middle performance run for that build, with validation from the same round.
 
 | Environment | Tuned with profiles | Tuned without profiles | Plain GCC `-O3` |
 | --- | --- | --- | --- |
@@ -141,8 +142,9 @@ Publication also requires the ABI, code model, carry-less multiply extensions
 and default optimization settings described in the benchmark guide.
 
 The [X3 record](scores.json) gives the commit of the checkout that built
-the programs, the target, CPU and DDR clocks, compiler, flags, image hashes,
-iterations, time and CRCs. The four reference
+the programs, the target, CPU and DDR clocks, compiler, flags, program digests,
+iterations, time and CRCs. New records also retain every round, its timer
+ticks and the programmed image digest. The four reference
 CRCs cover the seed, list, matrix and state in that order. The final CRC
 also depends on the iteration count. The [runner options](../../../fpga/README.md#coremark-results)
 cover comparisons and partial records.
@@ -154,8 +156,9 @@ The full X3 command writes `sw/apps/coremark/coremark-results-x3.json` on
 success. The single-pair command writes
 `sw/apps/coremark/coremark-results-x3.partial.json` and leaves any earlier
 complete file in place. To update the reference and both README files,
-run the full matrix with an explicit `--coremark-json PATH`, confirm that
-it wrote the complete file, then run `python3 -m fpga.coremark_docs PATH`.
+run the full matrix with an explicit `--coremark-json PATH` and the image
+digest, confirm that it wrote the complete file, then run
+`python3 -m fpga.coremark_docs PATH`.
 
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation
@@ -182,8 +185,8 @@ precede the terminal `<<PASS>>` line.
 
 ## Benchmark results
 
-The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-CoreMark group at FROST revision `c2ea4375b0d8` on the X3 (Alveo X3522PV).
+The [CoreMark® 1.0 record](scores.json) covers the complete CoreMark group
+at FROST revision `c2ea4375b0d8` on the X3 (Alveo X3522PV).
 All 13 builds use the same hardware without the optional profiling
 counters, one benchmark thread and GCC 16.2.0.
 The table sorts the scores by throughput on the performance data, divided by

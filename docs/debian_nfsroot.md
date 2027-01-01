@@ -456,7 +456,9 @@ during preflight. With another GCC version than the reference's, a build
 failure skips that program in the default selection. Otherwise it is a
 failure. Use Buildroot's GCC 16.2 for these builds. After all Debian checks
 pass, the same shell runs each selected program on CPU 0 with the performance
-and validation seeds.
+and validation seeds. A record session boots Debian after the bare-metal runs
+in each of its three rounds. The published validation result comes from the
+round with the middle performance score for that build.
 Each invocation prints its SHA-256 and flags. The runner checks the
 guest digest against the installed executable, checks the reported flags,
 and requires a zero exit status, matching CRCs and at least ten seconds.

@@ -255,8 +255,8 @@ and the full reporting lines.""",
         full,
         "## Benchmark results\n\n",
         "\n\nHow it is compiled",
-        f"""The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-CoreMark group at FROST revision `{record.commit[:12]}` on the X3 (Alveo X3522PV).
+        f"""The [CoreMark® 1.0 record](scores.json) covers the complete CoreMark group
+at FROST revision `{record.commit[:12]}` on the X3 (Alveo X3522PV).
 All {len(ranked)} builds use the same hardware without the optional profiling
 counters, one benchmark thread and GCC {gcc}.
 The table sorts the scores by throughput on the performance data, divided by
