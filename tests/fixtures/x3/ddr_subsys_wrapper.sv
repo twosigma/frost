@@ -121,4 +121,8 @@ module ddr_subsys_wrapper (
       .clk(jtag_clk),
       .aresetn(jtag_aresetn)
   );
+`ifdef FROST_RVY
+  // The board's DDR guard reports a loader write until its response.
+  assign load_busy = s01.busy;
+`endif
 endmodule
