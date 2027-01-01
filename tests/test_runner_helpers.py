@@ -1963,6 +1963,27 @@ def test_calibration_test_limits_the_capture_to_one_test(
     assert "FROST_NIC_MAC_CLOCKS" not in os.environ
 
 
+def test_bf16_ownership_monitor() -> None:
+    """Bind the integrated assertions only in the matching width and profile."""
+    monitor = test_run_cocotb.REPOSITORY_ROOT / "formal/bf16_retire.sv"
+    owners = [
+        name
+        for name, cfg in test_run_cocotb.TEST_REGISTRY.items()
+        if str(monitor) in cfg.verilator_extra_args
+    ]
+    assert owners == ["vec_bf16_test_rolling_v256"]
+    config = test_run_cocotb.TEST_REGISTRY[owners[0]]
+    assert config.app_name == "vec_bf16_test"
+    assert {
+        "--assert",
+        "-GVECTOR=1",
+        "-GVLEN=256",
+        "-DFROST_VECTOR_BF16_ROLLING=1",
+        "-DFROST_VECTOR_ZVFBFWMA=1",
+    } <= set(config.verilator_extra_args)
+    assert "-DFROST_VECTOR_ZVFBFWMA=1" in dict(config.extra_env)["EXTRA_CFLAGS"].split()
+
+
 def test_real_programs_with_the_same_build_are_collected_together() -> None:
     """Each Verilator argument set is one run of the collection order."""
     arguments = [

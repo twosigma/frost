@@ -93,9 +93,11 @@ module bf16_retire (
       if (cpu_ooo.trap_pending && h.valid) begin
         assert (h.fault && cpu_ooo.rob_trap_pc == h.pc);
         assert (cpu_ooo.rob_trap_cause_remapped == (h.fetch ? (h.page ? 12 : 1) : 2));
-        if (h.fetch)
+        if (h.fetch) begin
           assert (cpu_ooo.csr_trap_value == h.pc + (h.high ? 2 : 0));
-          else assert (cpu_ooo.csr_trap_value == {32'b0, h.word});
+        end else begin
+          assert (cpu_ooo.csr_trap_value == {32'b0, h.word});
+        end
         cover (!h.fetch && h.word == 32'h4a2e90d7);
         cover (!h.fetch && h.word == 32'hee621457);
       end

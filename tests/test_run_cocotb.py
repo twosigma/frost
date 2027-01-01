@@ -2357,12 +2357,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Default vector build and firmware with no BF16 overrides"
                 if suffix == "_absent"
+                else "BF16 retirement and port assertions with randomized memory overlap"
+                if suffix == "_rolling" and width == 256
                 else f"Raw BF16 words, traps, boxes and register images ({profile.row})"
             ),
             verilator_extra_args=(
                 f"-GVECTOR={int(profile.vector)}",
                 f"-GVLEN={width}",
                 *_bf16_defines(suffix, profile),
+                *(
+                    ("--assert", str(REPOSITORY_ROOT / "formal/bf16_retire.sv"))
+                    if suffix == "_rolling" and width == 256
+                    else ()
+                ),
             ),
             extra_env=(
                 (

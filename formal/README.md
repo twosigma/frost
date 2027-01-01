@@ -6922,8 +6922,10 @@ type tracker. A fetch fault excludes arithmetic allocation. This proof
 keeps the initial reset, the decode and queue registers in the selected
 logic, and the two decoded-queue memories. Before memory mapping, it
 lets the other flip-flop outputs vary each cycle. Neither cache response
-assumption is used. The remaining 24 assertions have only the six-frame
-check in this configuration.
+assumption is used. The remaining 24 assertions have a six-frame
+formal bound in this configuration. The local Cocotb program
+`vec_bf16_test_rolling_v256` also checks all 30 assertions in simulation,
+including eight pairs of MACs interleaved with loads and stores.
 `bf16_ports_cover` searches for retirement and trap witnesses through
 192 frames.
 

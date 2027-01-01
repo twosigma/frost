@@ -157,9 +157,73 @@ static void verify(unsigned type, unsigned vl, unsigned frm, unsigned flags)
         :
         : "r"(after.q), "r"(after.q + 4 * n), "r"(after.q + 8 * n), "r"(after.q + 12 * n)
         : "memory");
-    VT_EQ(memcmp(&expected, &after, 32 * 4 * n), 0, "whole VRF image");
+    // Compare all 32 registers and report the first mismatching 64-bit word.
+    unsigned word = 0;
+    while (word < 16 * n && after.q[word] == expected.q[word])
+        ++word;
+    VT_EQ(word, 16 * n, "whole VRF image");
     VT_EQ(vt_trap_count, 0, "dump and CSR access");
 }
+
+#if A
+static uint32_t draw(uint32_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    return *state;
+}
+
+static void memory_overlap(void)
+{
+    // All operands are exact ones and twos. Use bit patterns for the
+    // expected sums so the scalar model cannot disturb floating-point flags.
+    static const uint32_t sums[] = {0, 0x3f800000, 0x40000000, 0x40400000, 0x40800000, 0x40a00000};
+    static _Alignas(64) uint16_t input[32];
+    static _Alignas(64) uint32_t first[32], second[32];
+    uint32_t rng = 0x58bf16;
+
+    for (unsigned trial = 0; trial < 8; ++trial) {
+        unsigned vl = 1 + draw(&rng) % (2 * n);
+        unsigned start = draw(&rng) % vl;
+        unsigned frm = draw(&rng) % 5;
+        before.q[0] = draw(&rng);
+        for (unsigned j = 0; j < 2 * n; j++) {
+            before.h[8 * n + j] = draw(&rng) & 1 ? 0x3f80 : 0x4000;
+            before.h[12 * n + j] = 0x3f80;
+            before.w[8 * n + j] = 0x3f800000;
+            input[j] = draw(&rng) & 1 ? 0x3f80 : 0x4000;
+            first[j] = second[j] = UINT32_MAX;
+        }
+        prepare(8, vl, start, frm);
+        // The load replaces a source still needed by the masked MAC.
+        // Each store samples a different version of the wide destination.
+        // No fence or CSR access separates the five operations.
+        __asm__ volatile(".word 0xec621457\n"          /* vfwmaccbf16.vv v8,v4,v6,v0.t */
+                         ".insn r 7,5,1,x4,%0,x0\n"    /* vle16.v v4 */
+                         ".insn r 0x27,6,1,x8,%1,x0\n" /* vse32.v v8 */
+                         ".word 0xee621457\n"          /* vfwmaccbf16.vv v8,v4,v6 */
+                         ".insn r 0x27,6,1,x8,%2,x0\n" /* vse32.v v8 */
+                         "fence rw,rw"
+                         :
+                         : "r"(input), "r"(first), "r"(second)
+                         : "memory");
+        for (unsigned j = 0; j < 2 * n; j++) {
+            unsigned sum = 1;
+            if (j >= start && ((before.q[0] >> j) & 1))
+                sum += before.h[8 * n + j] == 0x3f80 ? 1 : 2;
+            VT_EQ(first[j], j < vl ? sums[sum] : UINT32_MAX, "masked MAC store");
+            sum += input[j] == 0x3f80 ? 1 : 2;
+            VT_EQ(second[j], j < vl ? sums[sum] : UINT32_MAX, "dependent MAC store");
+            if (j < vl) {
+                expected.h[8 * n + j] = input[j];
+                expected.w[8 * n + j] = sums[sum];
+            }
+        }
+        verify(8, vl, frm, 0);
+    }
+}
+#endif
 
 static void vector_cases(void)
 {
@@ -369,6 +433,9 @@ static void vector_cases(void)
     ISSUE(0x4a461457, 0, 0);
     ISSUE(0x4a2a10d7, 0, 0);
     ISSUE(0x4a2a90d7, !FROST_VECTOR_ZVFH, 0);
+#if A
+    memory_overlap();
+#endif
 }
 #endif
 
