@@ -1518,10 +1518,6 @@ module frost_cache #(
   // Prepare each slot's ID before the winner selects it. A hit always
   // wins. An owed miss bypasses both kinds of acknowledgement.
   (* keep = "true" *) wire [UP_ID_BITS-1:0] slot_id[NUM_MSHR];
-  for (genvar slot = 0; slot < NUM_MSHR; slot++) begin : gen_slot_id
-    assign slot_id[slot] = (mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
-        mshr_waiter_id_q[slot][0] : mshr_id_q[slot];
-  end
   (* keep = "true" *) wire [2:0] ctrl_hit;
   assign ctrl_hit = rp_ctrl_valid_q & ~rp_ctrl_victim_q;
   assign o_up_resp_valid = ctrl_hit[ValidPort] || probe_ack_any || ack_nonempty || |valid_choice_q;
@@ -2090,6 +2086,60 @@ module frost_cache #(
     w_probe_slot_q <= probe_free_idx;
     w_needs_fill_q <= !(t_write_q && (&t_wstrb_q));
     w_wb_wait_q <= t_wb_match_q & wb_valid;
+  end
+
+  for (genvar slot = 0; slot < NUM_MSHR; slot++) begin : gen_slot_id
+    if (FLASH_INVALIDATE && NUM_WAITERS == 1) begin : gen_l1i
+      // The L1I has only one waiter. Keep a copy of the ID at the
+      // head of this slot, so primary completion need not select the
+      // refill row through both ID multiplexers. The copy moves with
+      // the slot, even if another response wins on the following edge.
+      logic [UP_ID_BITS-1:0] head_id_q;
+      logic [UP_ID_BITS-1:0] primary, waiter;
+      logic take_waiter;
+      always_comb begin
+        primary = mshr_id_q[slot];
+        waiter = mshr_waiter_id_q[slot][0];
+        take_waiter = mshr_write_q[slot] || mshr_resp_primary_done_q[slot];
+        // A fill or array write rewinds to the primary read.
+        if ((mshr_state_q[slot] == MS_SENT && resp_is_fill &&
+             resp_fill_slot == MshrBits'(slot)) ||
+            (mshr_state_q[slot] == MS_WRITING && mshr_write_fire &&
+             fw_sel_q == MshrBits'(slot))) take_waiter = mshr_write_q[slot];
+        if (mshr_state_q[slot] == MS_RESP && mshr_resp_fire &&
+            mshr_resp_sel == MshrBits'(slot) && mshr_has_waiter[slot]) take_waiter = 1'b1;
+        // W updates the slot last. A waiter can join with the fill.
+        if (w_valid_q && w_mshr_q == MshrBits'(slot)) begin
+          if (w_is_alloc) begin
+            primary = w_id_q;
+            take_waiter = w_write_q;
+          end
+          if (w_op_q == W_WAITER) waiter = w_id_q;
+        end
+      end
+      // The seat IDs and their selector hold across reset. Sample
+      // them on that edge too, including the ID of an idle slot.
+      always_ff @(posedge i_clk) begin
+        if (i_rst) begin
+          head_id_q <= (mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
+              mshr_waiter_id_q[slot][0] : mshr_id_q[slot];
+        end else begin
+          head_id_q <= take_waiter ? waiter : primary;
+        end
+      end
+      assign slot_id[slot] = head_id_q;
+`ifdef COH_MAINT_PRODUCTION
+      // The composed publication checks read this implementation
+      // without the simulation monitor. Check both slots there too.
+      always_ff @(posedge i_clk)
+        if (!i_rst)
+          assert (head_id_q == ((mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
+              mshr_waiter_id_q[slot][0] : mshr_id_q[slot]));
+`endif
+    end else begin : gen_seats
+      assign slot_id[slot] = (mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
+          mshr_waiter_id_q[slot][0] : mshr_id_q[slot];
+    end
   end
 
   // The seat a W-stage waiter takes: the lowest free one.
@@ -2683,6 +2733,11 @@ module frost_cache #(
       assert (o_up_resp_valid == (resp_data_now || probe_ack_any || ack_nonempty || mshr_resp_any));
       p_ctrl_choice : assert ({valid_choice_q, error_choice_q} == {2{mshr_resp_onehot_q}});
       p_ctrl_id_slot : assert (id_slot == mshr_resp_sel);
+      for (int slot = 0; slot < int'(NUM_MSHR); slot++) begin
+        p_slot_id : assert (slot_id[slot] ===
+            ((mshr_write_q[slot] || mshr_resp_primary_done_q[slot]) ?
+              mshr_waiter_id_q[slot][0] : mshr_id_q[slot]));
+      end
       p_ctrl_error : assert (o_up_resp_error == (mshr_resp_fire && mshr_error_q[mshr_resp_sel]));
       // Before the first miss even the unused ID can contain unknown bits.
       p_ctrl_id :

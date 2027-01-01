@@ -2398,7 +2398,10 @@ decision, the L2 in the write stage.
   samples the chosen miss slot and holds it until served. Response valid,
   ID and error each use their own copies of the hit and miss controls.
   Each slot prepares the ID of its primary or first waiter before the
-  chosen slot selects the ID. The arbiter retains the original controls
+  chosen slot selects the ID. In the L1I, each slot holds a registered
+  copy of that ID. It takes the primary ID on allocation and switches
+  to its single waiter when the primary is served, even if another
+  slot wins the next turn. The arbiter retains the original controls
   and determines when all copies advance. The L1s' one-cycle tags stream
   one hit per cycle. The L2's delayed tags decide one request at a time.
 - A write hit writes the strobed bytes and marks the line dirty.
