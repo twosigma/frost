@@ -423,21 +423,37 @@ async def overlapping_fp_load_war(dut: Any) -> None:
     ):
         await b.reset()
         # At VLEN 256 a register of doubles takes a single four-lane
-        # beat. Keep four beats live in the disjoint case so that the
-        # load can reach the write port before either owner retires.
-        groups = 4 if case == "disjoint" and b.vlen == 256 else 2
-        fp_type = make_vtype(64, lmul_code=2 if groups == 4 else 1)
+        # beat. Keep four beats live in the disjoint case, and widen single
+        # precision because that takes two clocks longer, so that the load
+        # can reach the write port before either owner retires. The
+        # capability check of an RVY build delays the load by one clock.
+        widen = case == "disjoint" and b.vlen == 256
+        groups = 4 if widen else 2
+        fp_type = make_vtype(32 if widen else 64, lmul_code=1)
+        first, second = (
+            (
+                enc_vfwmacc_vv(vd=16, vs1=24, vs2=8),
+                enc_vfwmacc_vv(vd=20, vs1=28, vs2=12),
+            )
+            if widen
+            else (fp0, fp1)
+        )
+        one, two, three, four = (
+            (0x3F800000, 0x40000000, 0x40400000, 0x40800000)
+            if widen
+            else (f64_one, f64_two, f64_three, f64_four)
+        )
         for base, value in (
             (4, 0),
-            (8, f64_one),
-            (24, f64_two),
+            (8, one),
+            (24, two),
             (16, 0),
-            (12, f64_three),
-            (28, f64_four),
+            (12, three),
+            (28, four),
             (20, 0),
         ):
             for reg in range(base, base + groups):
-                await b.write_vreg_splat(reg, value, sew=64)
+                await b.write_vreg_splat(reg, value, sew=32 if widen else 64)
         b.set_state(
             i_head_tag=0, i_rob_empty=0, i_vl=groups * (b.vlen // 64), i_vtype=fp_type
         )
@@ -446,14 +462,14 @@ async def overlapping_fp_load_war(dut: Any) -> None:
             i_alloc_tag=0,
             i_alloc_is_varith=1,
             i_alloc_vtype=fp_type,
-            i_alloc_insn=fp0,
+            i_alloc_insn=first,
         )
         await b.tick(
             i_alloc=1,
             i_alloc_tag=1,
             i_alloc_is_varith=1,
             i_alloc_vtype=fp_type,
-            i_alloc_insn=fp1,
+            i_alloc_insn=second,
         )
         await b.tick(
             i_alloc=1,
