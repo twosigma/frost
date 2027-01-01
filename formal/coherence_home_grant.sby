@@ -5,8 +5,12 @@ boundary32_prove proof narrow
 boundary64_prove proof wide
 boundary32_cover covers narrow
 boundary64_cover covers wide
+rvy_tags32_prove tags
+rvy_tags64_prove tags
 
 [options]
+tags: mode prove
+tags: depth 4
 range: mode prove
 range: depth 3
 proof: mode prove
@@ -16,10 +20,12 @@ covers: depth 60
 covers: vcd_sim on
 timeout 1200
 range: timeout 180
+tags: timeout 180
 covers: timeout 300
 boundary64_prove: timeout 1500
 
 [engines]
+tags: smtbmc --nopresat boolector -- --noincr
 range: smtbmc boolector
 proof: smtbmc --nopresat boolector -- --noincr
 covers: btor btormc
@@ -30,12 +36,17 @@ range64_prove: read_slang --top coherence_home_grant_formal --single-unit --no-s
 boundary32_prove: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=32 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
 boundary32_cover: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=32 -GCOVER_MODE=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
 boundary64_prove: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
+rvy_tags32_prove: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=32 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv cache_tag_merge.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
+rvy_tags64_prove: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv cache_tag_merge.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
 boundary64_cover: read_slang --top coherence_home_grant_formal --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GLINE_BYTES=64 -GCOVER_MODE=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_grant_formal.sv
 hierarchy -top coherence_home_grant_formal
 script free_undefined.ys
 prep -flatten -top coherence_home_grant_formal
 ~covers: chformal -cover -remove
 ~covers: select -assert-count 4 t:$check r:FLAVOR=assume %i
+# The RVY tag interface does not rely on the grant-class index lemmas.
+tags: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_rvy_* %d
+tags: select -assert-count 3 t:$check r:FLAVOR=assert %i
 range: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_interface_* %d
 range: select -assert-count 12 t:$check r:FLAVOR=assert %i
 proof: select -assert-count 12 c:*p_interface_* t:$check %i r:FLAVOR=assert %i
@@ -58,6 +69,7 @@ opt_clean -purge
 check -assert
 
 [files]
+../hw/rtl/lib/cache/cache_tag_merge.sv
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_seat_select.sv
 ../hw/rtl/lib/cache/coherence_work_select.sv

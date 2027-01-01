@@ -3029,6 +3029,15 @@ endmodule
       f_mem_write_beat_stg <= zero_beat_q;
     end
   end
+  // A load of the high dword has a different key from the granule
+  // address. Its store must block the single-beat exclusion shortcut
+  // for as long as the entry is live, including after issue.
+  if (riscv_pkg::RVY) begin : gen_cap_exclusion
+    always_comb
+      if (i_rst_n)
+        p_cap_blocks_exclusion : assert ((o_exclude_live & sq_is_cap & o_exclude_single) == '0);
+  end
+
   always_comb begin
     if (i_rst_n && (zero_beat_q != '0)) begin
       p_zero_beat_owns_cursor :

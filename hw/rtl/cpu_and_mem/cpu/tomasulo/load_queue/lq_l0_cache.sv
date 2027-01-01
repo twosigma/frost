@@ -811,7 +811,8 @@ module lq_l0_cache #(
     end
   end
 
-  // A cacheable fill hits on the next cycle unless invalidated or replaced.
+  // A cacheable fill leaves a matching entry unless invalidated or replaced.
+  // A capability lookup still bypasses the dword array after a fill or store.
   reg [                  XLEN-1:0] f_fill_addr_q;
   reg [riscv_pkg::MemDataBits-1:0] f_fill_data_q;
   reg                              f_fill_valid_q;
@@ -847,7 +848,8 @@ module lq_l0_cache #(
             f_fill_addr_q
         ) && i_fill_addr[(3+IndexWidth)+:TagWidth] != f_fill_addr_q[(3+IndexWidth)+:TagWidth]) &&
             !lookup_pending) begin
-      p_fill_then_hit : assert (o_lookup_hit);
+      p_fill_then_hit :
+      assert (lookup_hit_array && o_lookup_hit == !(riscv_pkg::RVY && i_lookup_cap));
       p_fill_data_preserved : assert (o_lookup_data == f_fill_data_q);
       cover_fill_then_hit : cover (o_lookup_hit && (o_lookup_data == f_fill_data_q));
     end
@@ -873,9 +875,10 @@ module lq_l0_cache #(
     if (f_past_valid && i_rst_n && f_store_valid_q && !i_flush_all &&
         i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == f_store_addr_q[riscv_pkg::PhysAddrBits-1:3] &&
         !lookup_mmio && !lookup_invalidated && !lookup_line_invalidated && !lookup_pending) begin
-      p_store_then_hit : assert (o_lookup_hit);
+      p_store_then_hit :
+      assert (lookup_hit_array && o_lookup_hit == !(riscv_pkg::RVY && i_lookup_cap));
       p_store_bytes_exact : assert (o_lookup_data == f_store_expected_q);
-      cover_partial_store_then_hit : cover ($past(!(&i_store_strb)));
+      cover_partial_store_then_hit : cover (o_lookup_hit && $past(!(&i_store_strb)));
     end
   end
 
@@ -901,7 +904,7 @@ module lq_l0_cache #(
   always @(posedge i_clk) begin
     if (i_rst_n) begin
       cover_hit : cover (o_lookup_hit);
-      cover_miss : cover (!o_lookup_hit && valid[lookup_index]);
+      cover_miss : cover (!i_lookup_cap && !o_lookup_hit && valid[lookup_index]);
       cover_fill : cover (i_fill_valid);
       cover_invalidate : cover (i_invalidate_valid && valid[inv_index]);
       cover_invalidate2 : cover (i_invalidate2_valid && valid[inv2_index]);
@@ -910,12 +913,13 @@ module lq_l0_cache #(
     if (f_past_valid && i_rst_n) begin
       cover_flush_nonempty : cover ($past(i_rst_n && i_flush_all && (|valid)) && (valid == '0));
       cover_dma_suppresses_valid_lookup :
-      cover (i_invalidate_line_valid &&
+      cover (!i_lookup_cap && i_invalidate_line_valid &&
              (i_lookup_addr[5+:(IndexWidth-2)] == i_invalidate_line_addr[5+:(IndexWidth-2)]) &&
              valid[lookup_index] && (tag_lookup_rd == lookup_tag) && !lookup_mmio && !o_lookup_hit);
       cover_invalidate_block : cover (i_invalidate_valid && i_invalidate_block && valid[inv_index]);
       cover_lookup_invalidate_block :
-      cover (i_lookup_invalidate_valid && i_lookup_invalidate_block && valid[lookup_index] &&
+      cover (!i_lookup_cap && i_lookup_invalidate_valid && i_lookup_invalidate_block &&
+             valid[lookup_index] &&
              ((lookup_inv_index >> 3) == (lookup_index >> 3)) && !o_lookup_hit);
     end
   end

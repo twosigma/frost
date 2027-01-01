@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_rvy_hybrid_flow_bmc]": {
+    "seconds": 6.974,
+    "source": "local-store-granules",
+    "parallel_workers": 3,
+    "memory_peak_bytes": 190754816,
+    "memory_source": "local-store-granules"
+  }
+}

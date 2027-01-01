@@ -1,6 +1,7 @@
 [tasks]
-bmc small
-cover small
+bmc small flow
+rvy_hybrid_flow_bmc rvy flow
+cover small flow
 cancel_prove production
 cancel_cover production
 walk_select_prove walk_select
@@ -15,6 +16,9 @@ cancel_cover: depth 16
 cancel_cover: timeout 120
 bmc: mode bmc
 bmc: depth 13
+rvy: mode bmc
+rvy: depth 13
+rvy: timeout 120
 cover: mode cover
 cover: depth 14
 walk_select_prove: mode prove
@@ -26,17 +30,18 @@ walk_select_cover: depth 8
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1 -D FROST_RVY_HYBRID=1
 ~production: read -formal -sv riscv_pkg.sv
 # Check cancellation independently at the full array size. The complete
 # local retry and hit-data model remains in l2tlb_reach.
 production: read_slang --top l2tlb --single-unit -DSYNTHESIS -DL2TLB_CANCEL_PROOF riscv_pkg.sv l2tlb.sv l2tlb_flow.sv
-small: read -formal -D L2TLB_RETRY_PROOF -sv l2tlb.sv l2tlb_flow.sv
+flow: read -formal -D L2TLB_RETRY_PROOF -sv l2tlb.sv l2tlb_flow.sv
 # A two-set, two-way array and a two-entry superpage side array reach fills,
 # evictions and every flush form within the depth.
-small: hierarchy -top l2tlb_flow
+flow: hierarchy -top l2tlb_flow
 production: hierarchy -top l2tlb
 ~walk_select: script free_undefined.ys
-small: prep -top l2tlb_flow
+flow: prep -top l2tlb_flow
 production: prep -top l2tlb -flatten
 production: select -assert-count 2 t:$check r:FLAVOR=assert %i
 production: select -assert-count 2 t:$check r:FLAVOR=assume %i
@@ -46,12 +51,14 @@ walk_select: read -formal -sv walk_request_select.sv
 walk_select: hierarchy -top walk_request_select
 walk_select: script free_undefined.ys
 walk_select: prep -top walk_request_select
+rvy: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_flow_rvy_* c:*p_rvy_resp %u %d
+rvy: select -assert-count 3 t:$check r:FLAVOR=assert %i
 small: select -assert-count 14 t:$check r:FLAVOR=assert %i
 # Require the watched fill, hit, matching flush and first retry in
 # c_retry_walk. Keep the longer global retries and the simultaneous
 # response/discard stress case in l2tlb_reach.
 small: select -assert-count 28 t:$check r:FLAVOR=cover %i
-small: chformal -cover -remove c:c_miss_after_flush c:c_discard_wait c:c_two_answers c:c_global_scan c:c_global_retry
+flow: chformal -cover -remove c:c_miss_after_flush c:c_discard_wait c:c_two_answers c:c_global_scan c:c_global_retry
 small: select -assert-count 23 t:$check r:FLAVOR=cover %i
 walk_select: select -assert-count 13 t:$check r:FLAVOR=assert %i
 walk_select: select -assert-count 6 t:$check r:FLAVOR=cover %i

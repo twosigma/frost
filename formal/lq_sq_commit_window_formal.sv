@@ -20,10 +20,12 @@
 // The ROB head passes a retiring store one cycle before the queues receive its
 // registered commit. Cached loads may probe, launch and take their verdict in
 // any cycle around that window. The program is two stores and two loads in the
-// first two dwords of one 32-byte sector, with free sizes, dword, offsets and
-// data. The loads follow the stores, or the first load precedes them and warms
-// the L0. Dispatch and store issue are fixed. Load issue, retirement (one or two
-// operations) and every memory latency are free. Each load must return the bytes
+// first two dwords of one 32-byte sector. Each store can also be an aligned
+// capability spanning both dwords. Loads are scalar. Sizes, offsets and data
+// are free within the natural alignment of each operation. The loads follow
+// the stores, or the first load precedes them and warms the L0. Dispatch and
+// store issue are fixed. Load issue, retirement (one or two operations) and
+// every memory latency are free. Each load must return the bytes
 // that program order gives it, checked through one byte of the two dwords. The
 // dword and the byte lane are symbolic.
 //
@@ -72,8 +74,14 @@ module lq_sq_commit_window_formal #(
   // Program
   // ===========================================================================
   (* anyconst *) logic [3:0][2:0] any_offset;
-  (* anyconst *) logic [3:0][1:0] op_size;
-  (* anyconst *) logic [3:0] op_dword;
+  (* anyconst *) logic [3:0][1:0] any_size;
+  (* anyconst *) logic [3:0] any_dword;
+  (* anyconst *) logic [3:0] any_cap;
+  (* anyconst *) logic [63:0] store_a_hi, store_b_hi;
+  (* anyconst *) logic store_a_tag, store_b_tag;
+  wire [3:0] op_cap = riscv_pkg::RVY ? any_cap & IsStore : '0;
+  wire [3:0] op_dword = any_dword & ~op_cap;
+  logic [3:0][1:0] op_size;
   (* anyconst *) logic [63:0] store_a_value, store_b_value;
   (* anyconst *) logic watch_dword;
   (* anyconst *) logic [2:0] watch_lane;
@@ -82,15 +90,20 @@ module lq_sq_commit_window_formal #(
   logic [3:0][2:0] op_offset;
   logic [3:0] op_covers;
   for (genvar op = 0; op < 4; op++) begin : gen_op
-    // Natural alignment.
+    // A granule uses the doubleword size code and starts at dword zero.
+    assign op_size[op]   = op_cap[op] ? riscv_pkg::MEM_SIZE_DOUBLE : any_size[op];
     assign op_offset[op] = any_offset[op] & ~(3'((4'd1 << op_size[op]) - 4'd1));
     wire [7:0] strobe = riscv_pkg::mem_strobe_for(op_size[op], op_offset[op]);
-    assign op_covers[op] = op_dword[op] == watch_dword && strobe[watch_lane];
+    assign op_covers[op] = op_cap[op] || (op_dword[op] == watch_dword && strobe[watch_lane]);
   end
   wire [2:0] store_a_byte = watch_lane - op_offset[StoreA];
   wire [2:0] store_b_byte = watch_lane - op_offset[StoreB];
-  wire [7:0] after_a = op_covers[StoreA] ? store_a_value[store_a_byte*8+:8] : initial_byte;
-  wire [7:0] after_b = op_covers[StoreB] ? store_b_value[store_b_byte*8+:8] : after_a;
+  wire [7:0] store_a_checked = op_cap[StoreA] && watch_dword ?
+      store_a_hi[watch_lane*8+:8] : store_a_value[store_a_byte*8+:8];
+  wire [7:0] store_b_checked = op_cap[StoreB] && watch_dword ?
+      store_b_hi[watch_lane*8+:8] : store_b_value[store_b_byte*8+:8];
+  wire [7:0] after_a = op_covers[StoreA] ? store_a_checked : initial_byte;
+  wire [7:0] after_b = op_covers[StoreB] ? store_b_checked : after_a;
 
   // ===========================================================================
   // Dispatch, issue and retirement
@@ -190,7 +203,9 @@ module lq_sq_commit_window_formal #(
     store_data = '0;
     store_data.valid = issue_valid_q && IsStore[issue_q];
     store_data.rob_tag = issue_tag;
-    store_data.data = issue_q == StoreA ? store_a_value : store_b_value;
+    store_data.data = issue_q == StoreA ?
+        riscv_pkg::ValW'({store_a_tag, store_a_hi, store_a_value}) :
+        riscv_pkg::ValW'({store_b_tag, store_b_hi, store_b_value});
   end
 
   // ===========================================================================
@@ -204,7 +219,8 @@ module lq_sq_commit_window_formal #(
   logic sq_wr_en, sq_wr_buffered, sq_wr_is_mmio, sq_wr_is_cached, sq_wr_sc, sq_wr_zero, sq_wr_more;
   logic sq_wr_next_same, sq_waits_drain, sq_wr_done, sq_store_ready, sq_store_pending;
   logic [XLEN-1:0] sq_wr_addr, sq_inval_addr;
-  logic [63:0] sq_wr_data;
+  logic [63:0] sq_wr_data, sq_wr_hi;
+  logic sq_wr_cap, sq_wr_ctag, check_cap;
   logic [7:0] sq_wr_strb;
   riscv_pkg::mem_size_e sq_wr_size;
   logic [TagW-1:0] sq_wr_tag;
@@ -243,6 +259,8 @@ module lq_sq_commit_window_formal #(
       .i_rst_n(!rst),
       .i_alloc(store_alloc),
       .i_alloc_2(store_alloc_2),
+      .i_alloc_cap(op_cap[StoreA]),
+      .i_alloc_cap_2(op_cap[StoreB]),
       .o_full(),
       .o_full_for_2(),
       .o_dispatch_full(),
@@ -273,11 +291,15 @@ module lq_sq_commit_window_formal #(
       .i_sq_check_addr_d(check_addr_d),
       .i_sq_check_rob_tag(check_tag),
       .i_sq_check_size(check_size),
+      .i_sq_check_cap(check_cap),
       .o_sq_all_older_addrs_known(all_older_known),
       .o_sq_forward(sq_result),
       .o_mem_write_en(sq_wr_en),
       .o_mem_write_addr(sq_wr_addr),
       .o_mem_write_data(sq_wr_data),
+      .o_mem_write_cap(sq_wr_cap),
+      .o_mem_write_hi(sq_wr_hi),
+      .o_mem_write_ctag(sq_wr_ctag),
       .o_mem_write_byte_en(sq_wr_strb),
       .o_mem_write_size(sq_wr_size),
       .o_mem_write_buffered(sq_wr_buffered),
@@ -323,8 +345,9 @@ module lq_sq_commit_window_formal #(
   logic buffer_block;
   logic [2:0] drain_index_lo;
   logic [XLEN-1:0] drain_addr, write_addr;
-  logic [63:0] write_data;
-  logic [ 7:0] write_strb;
+  logic [63:0] write_data, write_hi;
+  logic write_cap;
+  logic [7:0] write_strb;
   logic write_buffered, write_is_mmio, write_is_cached, write_sc, write_zero;
   wire gather_store = sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
   wire write_en = drain_write || (sq_wr_en && (DIRECT || !gather_store));
@@ -343,6 +366,9 @@ module lq_sq_commit_window_formal #(
       .i_sq_write_en(sq_wr_en && !DIRECT),
       .i_sq_write_addr(sq_wr_addr),
       .i_sq_write_data(sq_wr_data),
+      .i_sq_write_cap(sq_wr_cap),
+      .i_sq_write_hi(sq_wr_hi),
+      .i_sq_write_ctag(sq_wr_ctag),
       .i_sq_write_byte_en(sq_wr_strb),
       .i_sq_write_size(sq_wr_size),
       .i_sq_write_buffered(sq_wr_buffered),
@@ -362,6 +388,9 @@ module lq_sq_commit_window_formal #(
       .o_write_en(),
       .o_write_addr(write_addr),
       .o_write_data(write_data),
+      .o_write_cap(write_cap),
+      .o_write_hi(write_hi),
+      .o_write_ctag(),
       .o_write_byte_en(write_strb),
       .o_write_size(),
       .o_write_buffered(write_buffered),
@@ -377,6 +406,7 @@ module lq_sq_commit_window_formal #(
       .i_check_capture_valid(check_capture_valid),
       .i_check_addr(check_addr),
       .i_check_size(check_size),
+      .i_check_cap(check_cap),
       .o_forward(buffer_result),
       .o_fill_veto(fill_veto),
       .i_lq_launch_blocked(launch_blocked),
@@ -415,9 +445,12 @@ module lq_sq_commit_window_formal #(
   logic [7:0] memory_byte_q;
   logic [1:0] owed_q;
   wire [3:0] dword_words = {2'b0, |write_strb[7:4], |write_strb[3:0]};
-  wire [7:0] push_words = {4'b0, write_addr[3] ? dword_words << 2 : dword_words};
-  wire push_byte = write_en && write_addr[3] == watch_dword && write_strb[watch_lane];
-  wire [7:0] push_value = write_data[watch_lane*8+:8];
+  wire [7:0] push_words = write_cap ? 8'h0f :
+      {4'b0, write_addr[3] ? dword_words << 2 : dword_words};
+  wire push_byte = write_en && (write_cap || write_addr[3] == watch_dword) &&
+      write_strb[watch_lane];
+  wire [7:0] push_value = write_cap && watch_dword ?
+      write_hi[watch_lane*8+:8] : write_data[watch_lane*8+:8];
   // A record cannot drain before it is visible to the holds.
   wire record_drain = record_valid_q[0] && offer_drain;
   wire youngest = record_valid_q[1];
@@ -572,6 +605,7 @@ module lq_sq_commit_window_formal #(
       .o_sq_check_addr_d(check_addr_d),
       .o_sq_check_rob_tag(check_tag),
       .o_sq_check_size(check_size),
+      .o_sq_check_cap(check_cap),
       .i_sq_all_older_addrs_known(all_older_known),
       .i_sq_forward(forward),
       .o_mem_read_en(read_en),
@@ -630,7 +664,8 @@ module lq_sq_commit_window_formal #(
       .i_cache_drain(drain_write),
       .i_cache_drain_addr(drain_addr),
       .i_cache_invalidate_index_lo(drain_write ? drain_index_lo : sq_inval_index_lo),
-      .i_cache_invalidate_block(drain_write ? write_zero : sq_inval_block),
+      .i_cache_invalidate_block(drain_write ? (write_zero || write_cap) : sq_inval_block),
+      .i_cache_invalidate_cap(write_cap),
       .i_cache_store_data(write_data),
       .i_cache_store_strb(l0_update ? write_strb : 8'b0),
       .i_l0_hit_allowed(!(write_en && !write_buffered &&
@@ -674,6 +709,21 @@ module lq_sq_commit_window_formal #(
   // ===========================================================================
   // Checks
   // ===========================================================================
+  // Check the two registered store outputs by ROB tag, including wrap.
+  // The scalar loads below observe bytes but cannot observe a capability tag.
+`ifdef FROST_RVY
+  wire [TagW-1:0] write_distance = sq_wr_tag - TagW'(FIRST_TAG);
+  wire writing_a = write_distance == TagW'(StoreA);
+  wire writing_b = write_distance == TagW'(StoreB);
+  always_ff @(posedge i_clk)
+    if (!rst && sq_wr_en)
+      p_granule_write :
+      assert ((writing_a || writing_b) &&
+          sq_wr_cap == (writing_a ? op_cap[StoreA] : op_cap[StoreB]) &&
+          (sq_wr_cap ? {sq_wr_ctag, sq_wr_hi, sq_wr_data} ==
+           (writing_a ? {store_a_tag, store_a_hi, store_a_value} :
+            {store_b_tag, store_b_hi, store_b_value}) : !sq_wr_ctag));
+`endif
   wire [2:0] result_lane = watch_lane - op_offset[complete_op];
   wire [7:0] result_byte = lq_complete.value[result_lane*8+:8];
   wire [7:0] program_byte = WARM && complete_op == LoadA ? initial_byte : after_b;
@@ -687,6 +737,23 @@ module lq_sq_commit_window_formal #(
     end
   end
 
+  // Observe the high dword after one widest store survives a disjoint
+  // second store, then after two overlap. Keep both values distinct
+  // from the initial byte and from the low halves of granule stores.
+  wire wide_a = op_cap[StoreA] == riscv_pkg::RVY && op_covers[StoreA] &&
+      op_size[StoreA] == riscv_pkg::MEM_SIZE_DOUBLE &&
+      (!op_cap[StoreA] || after_a != store_a_value[watch_lane*8+:8]);
+  wire wide_b = op_cap[StoreB] == riscv_pkg::RVY && op_covers[StoreB] &&
+      op_size[StoreB] == riscv_pkg::MEM_SIZE_DOUBLE &&
+      (!op_cap[StoreB] || after_b != store_b_value[watch_lane*8+:8]);
+  always_ff @(posedge i_clk) begin
+    if (!rst && lq_complete.valid && complete_op == LoadB && watch_dword && wide_a &&
+        op_covers[LoadB] && result_byte == program_byte && after_a != initial_byte) begin
+      c_high_a : cover (!op_covers[StoreB]);
+      c_high_b : cover (wide_b && after_a != after_b && after_b != initial_byte);
+    end
+  end
+
   // From the first cycle in which a load's address can arrive until the cycle
   // that pushes the checked byte into an L1D record, the shortcut's inputs name
   // the store's beat: the store queue's slots of the cycle before, or the
@@ -695,8 +762,6 @@ module lq_sq_commit_window_formal #(
   logic [1:0] recorded_q, slot_names_q;
   logic [1:0] sets_name, unnamed;
   wire [1:0][1:0] store_op = {StoreB, StoreA};
-  wire [7:0] store_a_checked = store_a_value[store_a_byte*8+:8];
-  wire [7:0] store_b_checked = store_b_value[store_b_byte*8+:8];
   // A push that carries the second store's byte also records the first store.
   wire pushes_b = push_byte && op_covers[StoreB] && push_value == store_b_checked;
   wire pushes_a = push_byte && op_covers[StoreA] && push_value == store_a_checked;
@@ -706,7 +771,9 @@ module lq_sq_commit_window_formal #(
     else recorded_q <= recorded_q | {pushes_b, pushes_a || pushes_b};
   end
   for (genvar st = 0; st < 2; st++) begin : gen_named
-    wire [5:0] key = {Sector[8:4], op_dword[store_op[st]]};
+    // A capability store must be named for either choice of watched
+    // dword. Its starting address only names the lower one.
+    wire [5:0] key = {Sector[8:4], watch_dword};
     assign sets_name[st] = buffer_present_a[key[3:0]] && buffer_present_b[{key[5:4], key[2:1]}];
     always_ff @(posedge i_clk)
       slot_names_q[st] <= exclude_live[st] && (!exclude_single[st] || exclude_key[6*st+:6] == key);

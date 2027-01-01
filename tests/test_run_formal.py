@@ -807,6 +807,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_wide_cover"): 900,
     ("coherence_l1d_progress", "progress_bmc"): 5400,
     ("coherence_l1d_progress", "progress_cover"): 180,
+    ("l2tlb", "rvy_hybrid_flow_bmc"): 120,
     ("l2tlb", "cancel_prove"): 120,
     ("l2tlb", "cancel_cover"): 120,
     ("cdc_reset_hold", "prove"): 360,
@@ -928,6 +929,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_grant", "range32_prove"): 180,
     ("coherence_home_grant", "range64_prove"): 180,
     ("coherence_home_grant", "boundary32_prove"): 1200,
+    ("coherence_home_grant", "rvy_tags32_prove"): 180,
+    ("coherence_home_grant", "rvy_tags64_prove"): 180,
     ("coherence_home_grant", "boundary64_prove"): 1500,
     ("coherence_home_grant", "boundary32_cover"): 300,
     ("coherence_home_grant", "boundary64_cover"): 300,
@@ -962,6 +965,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "absorbed_cover"): 360,
     ("coherence_l1d_home", "other_cover"): 420,
     ("coherence_l1d_home", "endpoints_cover"): 420,
+    ("coherence_l1d_home", "rvy_endpoints_cover"): 900,
+    ("coherence_l1d_home", "rvy_tags_prove"): 600,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 720,
     ("backing_btb", "bmc"): 1980,
@@ -2789,7 +2794,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_home_grant.sby",
-        "Grant classes at the home boundary with separately checked index bounds.",
+        "Grant classes with checked index bounds and separate RVY memory and DMA tag rules.",
         tasks=(
             "range32_prove",
             "range64_prove",
@@ -2797,6 +2802,8 @@ FORMAL_TARGETS = [
             "boundary64_prove",
             "boundary32_cover",
             "boundary64_cover",
+            "rvy_tags32_prove",
+            "rvy_tags64_prove",
         ),
     ),
     FormalTarget(
@@ -2896,7 +2903,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_l1d_home.sby",
-        "Coherence and interface premises for eight directly connected L1D endpoints.",
+        "Checks eight direct L1D endpoints, their interface premises and tag transfers.",
         tasks=(
             "env_prove",
             "metadata_prove",
@@ -2924,6 +2931,8 @@ FORMAL_TARGETS = [
             "absorbed_cover",
             "other_cover",
             "endpoints_cover",
+            "rvy_endpoints_cover",
+            "rvy_tags_prove",
         ),
     ),
     FormalTarget(
@@ -3896,10 +3905,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_sq_commit_window.sby",
-        "Cached loads that probe, launch or forward around a store's registered commit "
-        "return the bytes program order gives them, checked on a symbolic byte of the "
-        "first two dwords of one sector, and the store's beat stays named until the "
-        "byte is in an L1D record",
+        "Scalar and hybrid cached loads around registered store commit. "
+        "Hybrid tasks also check both halves of the capability and its tag",
         tasks=(
             "bmc",
             "bmc_warm",
@@ -3909,6 +3916,14 @@ FORMAL_TARGETS = [
             "cover_warm",
             "cover_direct_drain",
             "cover_warm_direct_drain",
+            "rvy_hybrid_bmc",
+            "rvy_hybrid_bmc_warm",
+            "rvy_hybrid_bmc_direct_drain",
+            "rvy_hybrid_bmc_warm_direct_drain",
+            "rvy_hybrid_cover",
+            "rvy_hybrid_cover_warm",
+            "rvy_hybrid_cover_direct_drain",
+            "rvy_hybrid_cover_warm_direct_drain",
         ),
     ),
     FormalTarget(
@@ -4987,10 +5002,12 @@ FORMAL_TARGETS = [
         "filled data, and never run during a flush; the shared walk port selects "
         "its VPN from registered state, retains reply ownership and gives a refused "
         "instruction request the next ready opportunity. A discarded walk "
-        "releases the port even if the walker gives no reply.",
+        "releases the port even if the walker gives no reply. Hybrid flow also checks the "
+        "walk response and the cached hit capability fields.",
         tasks=(
             "bmc",
             "cover",
+            "rvy_hybrid_flow_bmc",
             "cancel_prove",
             "cancel_cover",
             "walk_select_prove",
@@ -5620,7 +5637,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "store_queue.sby",
-        "Store-queue capacity, forwarding, capability writes and committed-write preservation",
+        "Store-queue capacity, forwarding, granule exclusion and committed writes",
         tasks=(
             "bmc",
             "rvy_bmc",
@@ -5649,8 +5666,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_l0_store_update.sby",
-        "Every L0 hit of a cached dword returns its newest value while cached stores "
-        "update the L0 before the L1D installs them, across coherent cuts and external writes",
+        "Capability loads bypass the L0. Dword hits return the newest value across "
+        "early store updates, coherent cuts and external writes",
         tasks=("bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"),
     ),
     FormalTarget(
@@ -8435,6 +8452,8 @@ SBY_TASKS = [
         "boundary64_prove",
         "Prove grant classes using the checked index interface with 64-byte home lines.",
     ),
+    ("rvy_tags32_prove", "Prove memory and DMA tag rules with 32-byte home lines."),
+    ("rvy_tags64_prove", "Prove memory and DMA tag rules with 64-byte home lines."),
     (
         "boundary64_cover",
         "Reach load, LR, AMO, successful SC and zero grants with 64-byte home lines.",
@@ -8828,7 +8847,15 @@ SBY_TASKS = [
         "A same-sector absorbed write-back acknowledgement precedes SC GrantM.",
     ),
     ("other_cover", "SC GrantM arrives beside a live write-back of another sector."),
-    ("endpoints_cover", "All eight L1D request endpoints become live together."),
+    ("endpoints_cover", "All eight scalar L1D request endpoints become live together."),
+    (
+        "rvy_tags_prove",
+        "Prove RVY read stability, read source and zero tags on memory reads.",
+    ),
+    (
+        "rvy_endpoints_cover",
+        "Reach all eight endpoints, a tagged read and the tagged prefix writeback.",
+    ),
     (
         "owned_prove_32",
         "Unbounded read, local and owed-twin ownership on the 32-byte combined grant model.",
@@ -12014,6 +12041,30 @@ SBY_TASKS = [
         "rvy_hybrid_bmc",
         "Bounded model checking of the build with FROST_RVY=1 and FROST_RVY_HYBRID=1",
     ),
+    (
+        "rvy_hybrid_bmc_warm",
+        "Check hybrid store commit after an L0 fill",
+    ),
+    (
+        "rvy_hybrid_bmc_direct_drain",
+        "Check hybrid store commit with a direct drain",
+    ),
+    (
+        "rvy_hybrid_bmc_warm_direct_drain",
+        "Check hybrid store commit after an L0 fill with a direct drain",
+    ),
+    (
+        "rvy_hybrid_cover_warm",
+        "Reach hybrid store commit after an L0 fill",
+    ),
+    (
+        "rvy_hybrid_cover_direct_drain",
+        "Reach hybrid store commit with a direct drain",
+    ),
+    (
+        "rvy_hybrid_cover_warm_direct_drain",
+        "Reach hybrid store commit after an L0 fill with a direct drain",
+    ),
     ("rvy_hybrid_prove", "Unbounded proof with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
     ("rvy_hybrid_cover", "Cover scenarios with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
     ("hybrid_bmc", "Bounded model checking of the Zyhybrid build (FROST_RVY_HYBRID=1)"),
@@ -12031,6 +12082,7 @@ SBY_TASKS = [
     ("tlb_bmc", "RVY: a data TLB entry keeps and returns its capability field"),
     ("tlb_cover", "RVY: reach a hit that returns an installed capability field"),
     ("l2tlb_bmc", "RVY: second-level TLB hits return the stored capability field"),
+    ("rvy_hybrid_flow_bmc", "Check RVY walk pass-through and hit response fields."),
     ("l2tlb_cover", "RVY: reach 4 KiB and superpage hits with a capability field"),
     (
         "dmmu_leaf_bmc",
@@ -15888,7 +15940,7 @@ def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -
         ]
         expected[-3:] = [
             ["chformal", "-assert", "-remove"],
-            "select -assert-count 27 t:$check r:FLAVOR=cover %i".split(),
+            "select -assert-count 28 t:$check r:FLAVOR=cover %i".split(),
             "select -assert-none t:$check r:FLAVOR=assert %i".split(),
         ]
     assert reach.commands(directory) == expected
@@ -17621,7 +17673,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d_home": (
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the prove tasks stay in DONT_CARE_SAFE",
         {
-            "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
+            "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover rvy_endpoints_cover": [
                 'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
@@ -28477,6 +28529,16 @@ def test_home_grant_contract_model() -> None:
     for name in ("grant_next", "grant_slot", "grant_buffer", "work_slot"):
         assert re.search(rf"\bp_joint_{name}\s*:\s*assert\s*\(", harness)
     for line_bytes in (32, 64):
+        tags = formal_task_config("coherence_home_grant", f"rvy_tags{line_bytes}_prove")
+        tag_script = tags["[script]"]
+        read_tags = next(line for line in tag_script if line.startswith("read_slang "))
+        assert f"-GLINE_BYTES={line_bytes}" in read_tags.split()
+        assert "-DFROST_RVY=1 -DFROST_RVY_HYBRID=1" in read_tags
+        assert "select -assert-count 4 t:$check r:FLAVOR=assume %i" in tag_script
+        assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in tag_script
+        assert not any(
+            line.startswith("chformal -assert2assume") for line in tag_script
+        )
         leaf = formal_task_config("coherence_home_grant", f"range{line_bytes}_prove")
         prove = formal_task_config(
             "coherence_home_grant", f"boundary{line_bytes}_prove"
@@ -28967,18 +29029,69 @@ def test_l1d_home_composition_contract() -> None:
         assert "select -set prior_checks @joint_checks @goals %d" in script
         assert "chformal -assume -delay 1 @prior_checks" in script
         assert f"select -assert-count {2 * total} @history_flops" in script
+    tags = formal_task_config("coherence_l1d_home", "rvy_tags_prove")["[script]"]
+    assert any("-DFROST_RVY=1 -DFROST_RVY_HYBRID=1" in line for line in tags)
+    assert not any(line.startswith("chformal -assert2assume") for line in tags)
+    assert "select -assert-count 24 t:$check r:FLAVOR=assume %i" in tags
+    assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in tags
     for task, count in {
         "atomic_cover": 3,
         "ordinary_cover": 3,
         "absorbed_cover": 3,
         "other_cover": 2,
         "endpoints_cover": 1,
+        "rvy_endpoints_cover": 4,
     }.items():
         config = formal_task_config("coherence_l1d_home", task)
         script = config["[script]"]
         assert "chformal -assert -remove" in script
         assert not any(line.startswith("chformal -assert2assume") for line in script)
-        assert f"select -assert-count {count} t:$check r:FLAVOR=cover %i" in script
+        cover_count = f"select -assert-count {count} t:$check r:FLAVOR=cover %i"
+        if task == "rvy_endpoints_cover":
+            assert any(
+                "-DFROST_RVY=1 -DFROST_RVY_HYBRID=1" in line
+                for line in script
+                if line.startswith("read_slang ")
+            )
+            assert "select -assert-count 24 t:$check r:FLAVOR=assume %i" in script
+            assert (
+                "select -set tag_covers c:*c_rvy_read_ctag_set "
+                "c:*c_rvy_mem_write_ctag_set c:c_rvy_prefix_writeback "
+                "%u %u t:$check %i r:FLAVOR=cover %i" in script
+            )
+            assert "select -assert-count 3 @tag_covers" in script
+            assert (
+                "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_0 @tag_covers %u %d"
+                in script
+            )
+        assert cover_count in script
+
+
+def test_commit_window_granule_checks() -> None:
+    """Keep both cache paths, with matching scalar and hybrid schedules."""
+    for warm in ("", "_warm"):
+        for drain in ("", "_direct_drain"):
+            for mode in ("bmc", "cover"):
+                task = f"{mode}{warm}{drain}"
+                scalar = formal_task_config("lq_sq_commit_window", task)
+                hybrid = formal_task_config("lq_sq_commit_window", "rvy_hybrid_" + task)
+                assert hybrid["[options]"] == ["timeout 660", *scalar["[options]"]]
+                script = hybrid["[script]"]
+                assert (
+                    script[0] == "verilog_defines -D FROST_RVY=1 -D FROST_RVY_HYBRID=1"
+                )
+                assert (
+                    "select -assert-count 1 c:p_granule_write t:$check %i r:FLAVOR=assert %i"
+                    in script
+                )
+                for model, count in ((scalar, 3), (hybrid, 4)):
+                    lines = model["[script]"]
+                    assert (
+                        f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
+                        in lines
+                    )
+                    assert "select -assert-count 10 t:$check r:FLAVOR=cover %i" in lines
+                    assert "select -assert-none t:$check r:FLAVOR=assume %i" in lines
 
 
 @pytest.mark.parametrize(

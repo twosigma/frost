@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_queue_rvy_bmc]": {
-    "seconds": 63.511,
-    "source": "local-rvy-store-queue"
+    "seconds": 121.15,
+    "source": "local-granule-loads",
+    "observations": [
+      {
+        "seconds": 63.511,
+        "source": "local-rvy-store-queue"
+      }
+    ]
   }
 }

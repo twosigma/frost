@@ -289,7 +289,7 @@ module lq_l0_store_update_formal #(
   // ---------------------------------------------------------------------------
   // The L0 under test
   // ---------------------------------------------------------------------------
-  (* anyseq *) logic flush, lookup_go;
+  (* anyseq *) logic flush, lookup_go, lookup_cap;
   (* anyseq *) logic [WindowLsb-1:3] lookup_dword_lo;
   wire [PA-1:3] lookup_dword = {prefix, lookup_dword_lo};
   wire [XLEN-1:0] lookup_addr = lookup_go ? f_addr : dword_addr(lookup_dword);
@@ -304,6 +304,7 @@ module lq_l0_store_update_formal #(
       .i_clk,
       .i_rst_n(rst_n),
       .i_lookup_addr(lookup_addr),
+      .i_lookup_cap(lookup_cap),
       .o_lookup_hit(lookup_hit),
       .o_lookup_data(lookup_data),
       .i_fill_valid(fill_write && !fill_kill),
@@ -336,7 +337,20 @@ module lq_l0_store_update_formal #(
   // Check and non-vacuity
   // ---------------------------------------------------------------------------
   wire f_hit = lookup_addr == f_addr && lookup_hit;
-  always_comb if (rst_n && f_hit) p_l0_hit_local : assert (lane(lookup_data) == f_local);
+  always_comb
+    if (rst_n && f_hit)
+      p_l0_hit_local : assert (!(riscv_pkg::RVY && lookup_cap) && lane(lookup_data) == f_local);
+  // Vary only the lookup type between two hits on the same aligned
+  // dword. A granule request must miss even when its low half is live.
+  wire quiet = !flush && !st_go && !amo_go && !line_inval && !fill_write;
+  logic hit_q, probe_q;
+  always_ff @(posedge i_clk) begin
+    hit_q <= rst_n && quiet && f_hit && !lookup_cap && !f_addr[3];
+    probe_q <= rst_n && hit_q && quiet && lookup_cap && lookup_addr == f_addr &&
+        lookup_hit == !riscv_pkg::RVY;
+  end
+  always_comb if (rst_n) c_granule_probe : cover (probe_q && f_hit && !lookup_cap);
+
   // A clean answer stays true through the hold: no dword of the cut line
   // hits after the query. (The query itself is tag-blind, so a fill of
   // another line at the same indices may still raise it.)
@@ -400,7 +414,10 @@ module lq_l0_store_update_formal #(
   ) != f_mem_q && !flush;
   wire other_set = other_fill_go && !other_fill_kill && other_fill_dword[5] != f_dword[5];
   logic partial_q, installed_q, cutting_q;
-  wire external_miss = cutting_q && external_lands && l0_held_q && external_mask[LANE] && lane(
+  // This miss must still exercise an ordinary lookup, so capability
+  // bypass cannot witness the effect of the external invalidation.
+  wire external_miss = !lookup_cap && cutting_q && external_lands && l0_held_q &&
+      external_mask[LANE] && lane(
       external_data
   ) != f_mem_q && lookup_addr == f_addr && !lookup_hit && !st_go && !amo_go && !flush;
   logic partial_from_fill_q, refill_read_q, refilled_q;
