@@ -5202,8 +5202,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.tomasulo.reorder_buffer.test_rob_link_value_ram"
             ),
             hdl_toplevel_module="rob_link_value_ram",
-            description="Shared-link reads across row reuse, staged drain and CDB collisions",
-            verilator_extra_args=(f"-GONEHOT_READ={onehot}",),
+            description=(
+                "Shared-link reads across row reuse, staged drain and CDB collisions "
+                "with one-hot head or per-bank repair addresses"
+            ),
+            verilator_extra_args=(
+                f"-GONEHOT_READ={onehot}",
+                f"-GREAD_COPIES={1 if onehot else 4}",
+            ),
         )
         for name, onehot in (
             ("rob_link_value_ram", 0),

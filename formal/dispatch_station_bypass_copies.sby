@@ -12,12 +12,13 @@ smtbmc boolector
 [script]
 read -sv riscv_pkg.sv
 read_verilog -formal -D SYNTHESIS -sv dispatch.sv
+chparam -set BYPASS_TAG_COPIES 4 dispatch
 hierarchy -top dispatch
 script free_undefined.ys
-# Keep the valid and tag assertions for each of the three station copies.
+# Check the three station valid/tag pairs and all three sets of bank addresses.
 # The copies must converge from any initial state.
 select -set copy_asserts dispatch/t:$initstate %co* dispatch/t:$check %i r:FLAVOR=assert %i
-select -assert-count 6 @copy_asserts
+select -assert-count 9 @copy_asserts
 chformal -assert -remove @copy_asserts %n
 chformal -assume -remove
 chformal -cover -remove
@@ -27,7 +28,7 @@ opt_clean -purge
 prep -top dispatch
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 6 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

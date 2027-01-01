@@ -25,7 +25,10 @@ from cocotb.triggers import Timer
 async def test_allocation_overrides_and_reused_addresses(dut: Any) -> None:
     """Sweep every read address through allocation, drain and CDB collisions."""
     rng = random.Random(298)
-    address_width = len(dut.i_read_address)
+    address_width = len(dut.i_alloc_address) // 2
+    copies = len(dut.i_read_address) // address_width
+    # Broadcast the same tag to the selector and each repair bank.
+    repeat_tag = sum(1 << (lane * address_width) for lane in range(copies))
     data_width = len(dut.o_read_data)
     link_width = len(dut.i_alloc_link) // 2
     depth = 1 << address_width
@@ -99,7 +102,7 @@ async def test_allocation_overrides_and_reused_addresses(dut: Any) -> None:
         if initializing:
             continue
         for address in range(depth):
-            dut.i_read_address.value = address
+            dut.i_read_address.value = address * repeat_tag
             dut.i_read_onehot.value = 1 << address
             await Timer(100, unit="ps")
             bank = lvt[address]

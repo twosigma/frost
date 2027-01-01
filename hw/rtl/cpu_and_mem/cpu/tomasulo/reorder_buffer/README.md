@@ -60,6 +60,11 @@ instruction per pair and a simulation assertion checks this in the ROB. The
 head and head+1 copies of this memory also need the ROB's one-hot head masks
 to match their binary read addresses.
 
+The core supplies four copies of the read address for repair channels
+1, 2, 4 and 5. Copy zero selects the bank and checks for a pending link.
+The link bank and each result bank have a separate copy. The head reads,
+source 3 and standalone configurations use a single address per port.
+
 In capability builds the shared bank captures each enabled branch's
 link, including its metadata and tag, in a pending register. A read of
 that row sees the pending word immediately when the LVT selects a link.

@@ -4104,8 +4104,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dispatch_station_bypass_copies.sby",
-        "All three station bypass valid and tag copies equal the generic requests "
-        "after one clock edge from any initial state",
+        "All station bypass requests and bank read addresses equal their generic "
+        "counterparts after one clock edge from any initial state",
         tasks=("prove",),
     ),
     FormalTarget(
@@ -5309,7 +5309,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rob_link_value_ram.sby",
         "Shared ROB link RAM matches reference reads under single-branch allocation "
-        "including pending RVY links, tags and CDB values on both read paths",
+        "including pending RVY links, tags and CDB values with per-bank repair addresses",
         tasks=(
             "prove_bin",
             "prove_oh",

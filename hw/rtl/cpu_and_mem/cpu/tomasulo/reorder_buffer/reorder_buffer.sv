@@ -46,6 +46,7 @@
 `ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
 `endif
 module reorder_buffer #(
+    parameter int unsigned BYPASS_TAG_COPIES = 1,
     // Check for CDB writes in the cycle after allocation, while the LVT drains.
     // The full pipeline cannot complete that soon. Direct-drive unit tests can
     // disable the check through tests/Makefile.
@@ -368,15 +369,15 @@ module reorder_buffer #(
     // Dispatch Bypass Read Ports (async value read for renamed-but-done sources)
     // =========================================================================
     // Channels 1-3: slot-1 sources. Channels 4-6: slot-2 sources.
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_1,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_2,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_3,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_4,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_5,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_6
@@ -1591,7 +1592,7 @@ module reorder_buffer #(
         .i_write_data({
           i_cdb_write_2.value, i_cdb_write.value, alloc_value_data_2, alloc_value_data
         }),
-        .i_read_address(i_bypass_tag_1),
+        .i_read_address(i_bypass_tag_1[0]),
         .o_read_data(o_bypass_value_1)
     );
 
@@ -1609,7 +1610,7 @@ module reorder_buffer #(
         .i_write_data({
           i_cdb_write_2.value, i_cdb_write.value, alloc_value_data_2, alloc_value_data
         }),
-        .i_read_address(i_bypass_tag_2),
+        .i_read_address(i_bypass_tag_2[0]),
         .o_read_data(o_bypass_value_2)
     );
 
@@ -1646,7 +1647,7 @@ module reorder_buffer #(
         .i_write_data({
           i_cdb_write_2.value, i_cdb_write.value, alloc_value_data_2, alloc_value_data
         }),
-        .i_read_address(i_bypass_tag_4),
+        .i_read_address(i_bypass_tag_4[0]),
         .o_read_data(o_bypass_value_4)
     );
 
@@ -1664,7 +1665,7 @@ module reorder_buffer #(
         .i_write_data({
           i_cdb_write_2.value, i_cdb_write.value, alloc_value_data_2, alloc_value_data
         }),
-        .i_read_address(i_bypass_tag_5),
+        .i_read_address(i_bypass_tag_5[0]),
         .o_read_data(o_bypass_value_5)
     );
 
@@ -1747,6 +1748,7 @@ module reorder_buffer #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
         .DATA_WIDTH (ValW),
         .LINK_WIDTH (AllocValueW),
+        .READ_COPIES(BYPASS_TAG_COPIES),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_1 (
 `ifndef SYNTHESIS
@@ -1773,6 +1775,7 @@ module reorder_buffer #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
         .DATA_WIDTH (ValW),
         .LINK_WIDTH (AllocValueW),
+        .READ_COPIES(BYPASS_TAG_COPIES),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_2 (
 `ifndef SYNTHESIS
@@ -1826,6 +1829,7 @@ module reorder_buffer #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
         .DATA_WIDTH (ValW),
         .LINK_WIDTH (AllocValueW),
+        .READ_COPIES(BYPASS_TAG_COPIES),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_4 (
 `ifndef SYNTHESIS
@@ -1852,6 +1856,7 @@ module reorder_buffer #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
         .DATA_WIDTH (ValW),
         .LINK_WIDTH (AllocValueW),
+        .READ_COPIES(BYPASS_TAG_COPIES),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_5 (
 `ifndef SYNTHESIS

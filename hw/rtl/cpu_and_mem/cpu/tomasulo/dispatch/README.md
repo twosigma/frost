@@ -100,6 +100,9 @@ flags from ID select, and becomes an RS operand:
   channel 6, slot 2's FP source 3, stays idle because slot 2 never carries
   an FP compute op). One cycle later the wrapper checks whether that ROB
   entry is done and, if so, wakes the RS entry with the ROB's value.
+  For channels 1, 2, 4 and 5, the core captures each repair tag separately
+  for bank selection, the link bank and the two result banks. These address
+  registers sample the same tag as the station copies.
 - A slot-2 source that reads slot 1's destination normally gets slot 1's new
   ROB tag because the RAT lookup ran before slot 1's rename. For a legal
   `addi rd,rs,0` followed in the same bundle by `ld rt,offset(rd)`, with
