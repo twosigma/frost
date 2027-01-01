@@ -5911,11 +5911,18 @@ module tomasulo_wrapper #(
 
     // All scalar offsets are signed 12-bit values, including zero for
     // atomics and block operations. Reject an unrepresentable offset even
-    // when the authority covers every address.
+    // when the authority covers every address. Neighbouring groups share a
+    // bit, so every group is uniform exactly when bits [XLEN-1:11] are equal.
+    localparam int unsigned OffsetGroups = (riscv_pkg::XLEN - 12 + 4) / 5;
     logic mem_iss_offset_ok;
-    assign mem_iss_offset_ok =
-        (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '0) ||
-        (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '1);
+    (* keep = "true" *) logic [OffsetGroups-1:0] offset_uniform;
+    for (genvar group = 0; group < OffsetGroups; group++) begin : gen_offset_uniform
+      localparam int unsigned Lsb = 11 + 5 * group;
+      localparam int unsigned Bits = (riscv_pkg::XLEN - Lsb < 6) ? riscv_pkg::XLEN - Lsb : 6;
+      assign offset_uniform[group] = (o_mem_rs_issue.imm[Lsb+:Bits] == '0) ||
+          (o_mem_rs_issue.imm[Lsb+:Bits] == '1);
+    end
+    assign mem_iss_offset_ok = &offset_uniform;
 
 `ifdef FROST_RVY
     // Invalid authorities always refuse. Infinite bounds never need an
@@ -8998,8 +9005,10 @@ module coherent_store_pma (
   logic store_cmp_base_page_eq_max;
   logic store_cmp_page_inc_toggle;
   logic store_cmp_page_dec_toggle;
-  (* keep = "true" *)logic store_cmp_pma_no_carry;
-  (* keep = "true" *)logic store_cmp_pma_carry;
+  (* keep = "true" *)logic store_cmp_memory_no_carry;
+  (* keep = "true" *)logic store_cmp_memory_carry;
+  (* keep = "true" *)logic store_cmp_device_no_carry;
+  (* keep = "true" *)logic store_cmp_device_carry;
 
   // Decode the bounded map before its high-address qualifier arrives. Other
   // configurations retain the original full-address decoder.
@@ -9049,7 +9058,9 @@ module coherent_store_pma (
 
   // A signed store offset moves the base by at most one page. Shift the
   // constant window bounds so the device and memory decodes run in parallel
-  // from the base, with the low sum's carry selecting the verdict last.
+  // from the base, for either carry of the low sum. The carry selects the
+  // verdict last. The operation meets the prepared device verdicts there too:
+  // SC and cbo.zero exclude every device page.
   function automatic logic device_after_step(input logic [19:0] page, input logic [19:0] step);
     device_after_step =
         ((page >= riscv_pkg::MmioFirstPage - step) && (page <= riscv_pkg::MmioLastPage - step)) ||
@@ -9057,22 +9068,24 @@ module coherent_store_pma (
         ((page >= riscv_pkg::ImsicFirstPage - step) && (page <= riscv_pkg::ImsicLastPage - step));
   endfunction
   logic [19:0] base_page;
-  logic device_allowed, device_same, device_prev, device_next;
+  logic device_same, device_prev, device_next;
   assign base_page = store_pma_compare_address[31:12];
-  assign device_allowed = store_cmp_base_z32 && !i_atomic;
   assign device_same = riscv_pkg::pma_device_page_ok(base_page);
   assign device_prev = device_after_step(base_page, -20'd1);
   assign device_next = device_after_step(base_page, 20'd1);
-  assign store_cmp_pma_no_carry = (store_cmp_base_memory_ok ^
-      (i_imm_negative && store_cmp_page_dec_toggle)) ||
-      (device_allowed && (i_imm_negative ? device_prev : device_same));
-  assign store_cmp_pma_carry = (store_cmp_base_memory_ok ^
-      (!i_imm_negative && store_cmp_page_inc_toggle)) ||
-      (device_allowed && (i_imm_negative ? device_same : device_next));
+  assign store_cmp_memory_no_carry = store_cmp_base_memory_ok ^
+      (i_imm_negative && store_cmp_page_dec_toggle);
+  assign store_cmp_memory_carry = store_cmp_base_memory_ok ^
+      (!i_imm_negative && store_cmp_page_inc_toggle);
+  assign store_cmp_device_no_carry = store_cmp_base_z32 &&
+      (i_imm_negative ? device_prev : device_same);
+  assign store_cmp_device_carry = store_cmp_base_z32 &&
+      (i_imm_negative ? device_same : device_next);
   // The reduced page-carry decoder is specific to FROST's map. Other
   // integrations use the full configured PMA predicate on the effective PA.
   assign store_pma_compared_ok = riscv_pkg::PmaUsesFrostMap ?
-      (i_page_carry ? store_cmp_pma_carry : store_cmp_pma_no_carry) :
+      (i_page_carry ? (store_cmp_memory_carry || (store_cmp_device_carry && !i_atomic)) :
+       (store_cmp_memory_no_carry || (store_cmp_device_no_carry && !i_atomic))) :
       (i_atomic ? riscv_pkg::pma_atomic_ok(
       i_effective_addr
   ) : riscv_pkg::pma_store_ok(
@@ -9229,9 +9242,10 @@ module coherent_store_pm_select #(
       .o_pma_ok(o_pma_ok)
   );
 
-  // The completion test without the PMA verdict, kept so that the verdict
-  // meets it in the last term, as store_complete_valid takes them.
-  (* keep = "true" *) logic complete_without_pma;
+  // The address and operation part of the completion test. It is kept so
+  // that the issue terms, which can include a permission check, and the PMA
+  // verdict meet it in the last term, as store_complete_valid takes them.
+  (* keep = "true" *) logic complete_region;
   if (CompleteSplit) begin : gen_complete_split
     logic [XLEN-1:0] base_pmlen7, base_pmlen16;
     assign base_pmlen7  = riscv_pkg::pm_base_transform(i_base, riscv_pkg::EnvcfgPmmPmlen7);
@@ -9270,16 +9284,15 @@ module coherent_store_pm_select #(
         (&high_terms_pmlen7[XLEN-1:XLEN-7]) : (&high_terms_base[XLEN-1:XLEN-7])));
     assign high_zero = high_zero_low && high_zero_rest;
 
-    assign complete_without_pma = i_issue_without_pma && (!MEM_RESPONSE_ERRORS || i_cmo ||
-        (!i_effective_addr[CompleteBits] && low_complete && high_zero));
+    assign complete_region = !MEM_RESPONSE_ERRORS || i_cmo ||
+        (!i_effective_addr[CompleteBits] && low_complete && high_zero);
   end else begin : gen_complete_full
-    assign complete_without_pma = i_issue_without_pma &&
-        (!MEM_RESPONSE_ERRORS || i_cmo ||
-         (CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(i_effective_addr)) ||
-         ((i_effective_addr >= XLEN'(CACHED_BASE)) &&
-          (i_effective_addr < XLEN'(CACHED_BASE) + XLEN'(CACHED_SIZE_BYTES))));
+    assign complete_region = !MEM_RESPONSE_ERRORS || i_cmo ||
+        (CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(i_effective_addr)) ||
+        ((i_effective_addr >= XLEN'(CACHED_BASE)) &&
+         (i_effective_addr < XLEN'(CACHED_BASE) + XLEN'(CACHED_SIZE_BYTES)));
   end
-  assign o_complete = complete_without_pma && o_pma_ok;
+  assign o_complete = i_issue_without_pma && complete_region && o_pma_ok;
 
 endmodule
 `endif
