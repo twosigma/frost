@@ -436,6 +436,82 @@ def _step(job: dict[str, Any], needle: str) -> dict[str, Any]:
     return found
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job_name"),
+    [
+        ("ci", "build-docker"),
+        ("multi-config-sweep", "build-docker"),
+        ("asic", "build-docker"),
+        ("yosys-equivalence-run", "image"),
+    ],
+)
+def test_image_prebuilds_toolchain_stages(
+    workflow: str, job_name: str, tmp_path: Path
+) -> None:
+    """Warm present stages in order, then export the image from the same cache."""
+    jobs = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())[
+        "jobs"
+    ]
+    job = jobs[job_name]
+    steps = job["steps"]
+    setup = _step(job, "docker/setup-buildx-action@")
+    select = _step(job, "Find toolchain stages")
+    rvy, sail, export = [
+        step
+        for step in steps
+        if step.get("uses", "").startswith("docker/build-push-action@")
+    ]
+    indexes = [steps.index(step) for step in (setup, select, rvy, sail, export)]
+    assert indexes == sorted(indexes)
+    assert setup["id"] == "buildx"
+    assert select["id"] == "toolchain-stages"
+    assert select["shell"] == "bash"
+    builder = "${{ steps.buildx.outputs.name }}"
+    assert select["env"]["TOOLCHAIN_BUILDER"] == builder
+    for step in (rvy, sail, export):
+        assert step["with"]["builder"] == builder
+        assert step["with"]["context"] == "."
+        assert step["with"]["cache-from"] == "type=gha"
+    for step, target in ((rvy, "rvy_llvm"), (sail, "sail_riscv")):
+        assert step["if"] == f"steps.toolchain-stages.outputs.{target} == 'true'"
+        assert step["with"]["target"] == target
+        assert step["with"]["outputs"] == "type=cacheonly"
+        assert "cache-to" not in step["with"]
+    assert "target" not in export["with"]
+    assert export["with"]["outputs"] == "type=docker,dest=/tmp/frost-dev.tar"
+    assert export["with"]["cache-to"] == "type=gha,mode=max"
+
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/bash\n"
+        "set -e\n"
+        'test "$*" = "buildx build --builder test --quiet --call=targets ."\n'
+        'printf "%s" "$TEST_TARGETS"\n'
+    )
+    docker.chmod(0o755)
+    output = tmp_path / "output"
+    for targets in ((), ("rvy_llvm",), ("sail_riscv",), ("sail_riscv", "rvy_llvm")):
+        output.write_text("")
+        env = {
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "TOOLCHAIN_BUILDER": "test",
+            "TEST_TARGETS": "\n".join(
+                ("TARGET DESCRIPTION", *targets, "final (default)")
+            ),
+        }
+        subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", select["run"]],
+            check=True,
+            env=env,
+            timeout=10,
+        )
+        assert output.read_text().splitlines() == [
+            f"{target}=true" for target in targets
+        ]
+
+
 def test_image_guard_rejects_a_load_without_its_download() -> None:
     """A skipped load or mismatched identity check condition is caught."""
     job = _ci_job("test-formal")
