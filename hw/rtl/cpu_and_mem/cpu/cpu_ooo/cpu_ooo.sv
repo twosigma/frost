@@ -5684,22 +5684,22 @@ module cpu_ooo #(
   // of pc + 2 marks a fault on the second halfword.
 `ifdef FROST_RVY
   // The first parcel needs two bytes. A fault on the second needs
-  // four, except when that parcel wraps to zero. Compare the high
-  // parts of PC and top in parallel with the three-bit end offset.
-  // Only a top in the same or the next word can need the low bits.
+  // four, except when that parcel wraps to zero. The PC comes late from
+  // the ROB head, the bound from a register. Take each size off the
+  // bound, so that one comparison with the PC decides it, and let the
+  // wrap test select between the two results.
   function automatic logic commit_pcc_fault(input riscv_pkg::ypcc_chk_t c,
                                             input logic [XLEN-1:0] pc,
                                             input logic translated, input logic hi);
-    logic wraps, same_word, next_word, higher, low_short, enough, bad_va;
-    logic [2:0] end_offset;
+    logic wraps, two_fit, four_fit, enough, bad_va;
+    // The last PC at which two or four bytes fit, negative if none does.
+    logic signed [XLEN+1:0] last_two, last_four;
     wraps = &pc[XLEN-1:1];
-    end_offset = {1'b0, pc[1:0]} + ((hi && !wraps) ? 3'd4 : 3'd2);
-    low_short = c.top[1:0] < end_offset[1:0];
-    same_word = c.top[XLEN:2] == {1'b0, pc[XLEN-1:2]};
-    next_word = riscv_pkg::ysum_eq({2'b00, pc[XLEN-1:2]}, XLEN'(1), {1'b0, c.top[XLEN:2]});
-    higher = c.top[XLEN:2] > {1'b0, pc[XLEN-1:2]};
-    enough = (same_word && !end_offset[2] && !low_short) ||
-        (higher && !(next_word && end_offset[2] && low_short));
+    last_two = {1'b0, c.top} - (XLEN + 2)'(2);
+    last_four = {1'b0, c.top} - (XLEN + 2)'(4);
+    two_fit = $signed({2'b00, pc}) <= last_two;
+    four_fit = $signed({2'b00, pc}) <= last_four;
+    enough = (hi && !wraps) ? four_fit : two_fit;
 
     // From a canonical PC, adding two can leave Sv39 only across
     // the end of the lower canonical range. Wrap goes to a valid VA.
