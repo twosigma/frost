@@ -371,7 +371,7 @@ python3 fpga/load_software/load_software.py vcu118 hello_world
 ```
 
 For the design without RVY, pass `--no-rvy` to the build and
-`--no-rvy-hybrid` to the loader and regression commands, with `--vector` on each
+`--no-rvy` to the loader and regression commands, with `--vector` on each
 for its vector configuration.
 
 ```bash
@@ -385,9 +385,9 @@ default list includes `vec_dot4_q4_bench`, which uses VLEN 256 or 512. On a
 CoreMark-PRO sweep.
 
 ```bash
-python3 fpga/load_software/load_software.py vcu118 vec_state_test --no-rvy-hybrid --vector
-python3 fpga/load_software/load_software.py vcu118 linux_boot --no-rvy-hybrid --vector
-./fpga/hw_regression.py --board vcu118 --no-rvy-hybrid --vector vec_state_test
+python3 fpga/load_software/load_software.py vcu118 vec_state_test --no-rvy --vector
+python3 fpga/load_software/load_software.py vcu118 linux_boot --no-rvy --vector
+./fpga/hw_regression.py --board vcu118 --no-rvy --vector vec_state_test
 ```
 
 `build.py vcu118 --vector --vlen 128` (or `512`) builds the vector unit at
@@ -482,14 +482,14 @@ built for its 125 MHz clock and `dts/gen_device_tree.py` writes the hybrid
 design's device tree (scalar, or vector at `VLEN` 128, 256 or 512). `VECTOR=0`
 is for the scalar hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
 
-For the design without RVY, pass `RVY_HYBRID=0` (and `--no-rvy-hybrid` to the
+For the design without RVY, pass `RVY_HYBRID=0` (and `--no-rvy` to the
 packer). The scalar device tree is compiled from `dts/frost_vcu118.dts`. For
 non-RVY vector firmware, set `RVY_HYBRID=0 VECTOR=1` and choose `VLEN=128`,
 `256` or `512` (default 256), and pass the same length to the packer:
 
 ```bash
 ./scripts/frost.py run make -C sw/uboot firmware RVY_HYBRID=0 VECTOR=1 VLEN=512
-python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --vlen 512 --output /path/to/boot_vector.bin
+python3 fpga/flash/make_flash_image.py --no-rvy --vector --vlen 512 --output /path/to/boot_vector.bin
 ```
 
 The non-RVY vector build uses `dts/frost_vcu118_vector.dts` and sets both ISA
@@ -515,9 +515,8 @@ files without a record.
 
 `dts/frost_vcu118.dts` is also the description every other build's tree is
 generated from. `dts/gen_device_tree.py` holds what differs for each build
-(the extensions advertised, the memory size, the model string) and writes
-`dts/frost_vcu118_purecap.dts` for the RVY purecap build; after changing
-either, run `python3 boards/vcu118/dts/gen_device_tree.py --write`.
+(the extensions advertised, the memory size and the model string).
+Firmware builds generate the hybrid trees with the selected CPU clock.
 
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.

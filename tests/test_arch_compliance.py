@@ -1410,9 +1410,6 @@ def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
             ("", False),
             ("+define+X=1+FROST_RVY=1+FROST_RVY_HYBRID=1", True),
             ("--DFROST_RVY=1 --DFROST_RVY_HYBRID=1", True),
-            ("-DFROST_RVY=1", True),
-            ("+define+FROST_RVY=1+FROST_RVY=0", False),
-            ("-DFROST_RVY=1 --DFROST_RVY=0", False),
         ):
             monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
             importlib.reload(verif_config)
@@ -2744,21 +2741,19 @@ def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("rvy", "hybrid", "want_misa"),
+    ("rvy", "want_misa"),
     (
-        (False, False, 0x800000000034112F),
-        (True, True, 0x800000000134112F),
-        (True, False, 0x800000000134112B),
+        (False, 0x800000000034112F),
+        (True, 0x800000000134112F),
     ),
 )
 def test_vector_profile_misa_rvy_modes(
     vector_oracle: Any,
     monkeypatch: pytest.MonkeyPatch,
     rvy: bool,
-    hybrid: bool,
     want_misa: int,
 ) -> None:
-    """Expect Y on RVY builds and clear C only in the purecap-only build."""
+    """Expect Y on RVY builds and C on both designs."""
     width = 256
     expected = vector_oracle.expected_results(width)
     fields = [
@@ -2772,7 +2767,6 @@ def test_vector_profile_misa_rvy_modes(
     for result in expected.values():
         words.extend((result >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
     monkeypatch.setattr(vector_oracle, "RVY", rvy)
-    monkeypatch.setattr(vector_oracle, "RVY_HYBRID", hybrid)
     assert f"misa={want_misa:#018x}" in vector_oracle.verify(words, width)
     with pytest.raises(AssertionError, match="signature size"):
         vector_oracle.verify(words[:-1], width)

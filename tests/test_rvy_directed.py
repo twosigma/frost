@@ -14,8 +14,7 @@
 
 """Keep the RVY directed lanes equal to the suite's manifest and references.
 
-The RVY CI jobs' lanes and time limits (test-rvy on the purecap build and
-test-rvy-hybrid on the Zyhybrid build) are checked here as well.
+The RVY hybrid CI job's lanes and time limits are checked here as well.
 """
 
 import importlib.util
@@ -106,9 +105,9 @@ def test_every_manifest_program_of_a_built_profile_has_a_lane() -> None:
 def test_every_directed_source_runs_on_hybrid() -> None:
     """Keep every directed source runnable on the default hardware."""
     programs = RVY_DIRECTED_PROGRAMS
-    assert set(programs["purecap"]) <= set(programs["hybridcap"]) | set(
-        programs["hybrid"]
-    )
+    assert set(programs) == {"hybridcap", "hybrid", "rvy0"}
+    assert set(programs["rvy0"]) <= set(programs["hybrid"])
+    assert len(set(programs["hybridcap"]) | set(programs["hybrid"])) == 98
     assert len(programs["hybridcap"]) == 52
     assert len(programs["rvy0"]) == 4
 
@@ -191,7 +190,7 @@ def test_tag_round_trip_regions_exceed_twice_the_lane_caches() -> None:
     """The tag lanes' programs flush at least twice their L1D plus L2."""
     sizes = dict(argument[2:].split("=") for argument in RVY_DIRECTED_TAG_CACHES)
     caches = int(sizes["L1_CACHE_BYTES"]) + int(sizes["L2_CACHE_BYTES"])
-    assert set(RVY_DIRECTED_TAG_LANES) <= set(RVY_DIRECTED_PROGRAMS["purecap"])
+    assert set(RVY_DIRECTED_TAG_LANES) <= set(RVY_DIRECTED_PROGRAMS["hybridcap"])
     tagrt = assembler_defaults(SUITE / "tests/purecap/tagrt.S")
     assert tagrt["TR_DENSE_BYTES"] >= 2 * caches
     assert tagrt["TR_FLUSH_BYTES"] >= 2 * caches
@@ -285,16 +284,16 @@ def test_ruled_consoles_constant_matches_manifest(tmp_path: Path) -> None:
         (
             "add",
             lambda text: text.replace(
-                "tests/purecap/asr.S                  purecap,hybridcap",
-                "tests/purecap/asr.S                  purecap,hybridcap  RULED  CONSOLE",
+                "tests/purecap/asr.S                  hybridcap",
+                "tests/purecap/asr.S                  hybridcap  RULED  CONSOLE",
                 1,
             ),
         ),
         (
             "remove",
             lambda text: text.replace(
-                "tests/purecap/devcap.S               purecap,hybridcap  RULED  CONSOLE",
-                "tests/purecap/devcap.S               purecap,hybridcap",
+                "tests/purecap/devcap.S               hybridcap  RULED  CONSOLE",
+                "tests/purecap/devcap.S               hybridcap",
                 1,
             ),
         ),
@@ -335,7 +334,7 @@ def test_reference_records_reject_truncated_swapped_missing_and_stale(
 ) -> None:
     """Reject a one-line console, swapped hybridcap record, missing override, stale input."""
     suite = _copy_suite(tmp_path)
-    (suite / "expected/purecap/capmem.console").write_text(
+    (suite / "expected/hybridcap/capmem.console").write_text(
         "<<PASS>>\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="capmem.console: expected at least 3 lines"):
@@ -346,7 +345,7 @@ def test_reference_records_reject_truncated_swapped_missing_and_stale(
         (suite / "expected/references.json").read_text(encoding="utf-8")
     )
     records["entries"]["hybridcap:tests/purecap/devcap.S"] = records["entries"][
-        "purecap:tests/purecap/devcap.S"
+        "hybridcap:tests/purecap/capmem.S"
     ]
     (suite / "expected/references.json").write_text(
         json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -396,36 +395,36 @@ def test_runner_validates_reference_and_drops_it_for_custom_flags(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Runner rejects mismatched/stale records and drops reference on custom flags."""
-    # Byte-identical hybridcap capmem reference is refused for purecap.
+    # A reference from the wrong profile is refused.
     with pytest.raises(ValueError, match="does not match"):
         _VR.validate_record(
             SUITE,
-            "purecap",
+            "hybridcap",
             "tests/purecap/capmem.S",
-            expected_hw_profile="purecap",
-            expected_console_path="sw/apps/rvy_directed/expected/hybridcap/capmem.console",
+            expected_hw_profile="hybrid",
+            expected_console_path="sw/apps/rvy_directed/expected/hybrid/capmem.console",
         )
     assert (
         compare_console().main(
             [
                 "--profile",
-                "purecap",
+                "hybrid",
                 str(SUITE / "expected/hybridcap/capmem.console"),
-                str(SUITE / "expected/purecap/capmem.console"),
+                str(SUITE / "expected/hybridcap/capmem.console"),
             ]
         )
         == 2
     )
 
     # Valid purecap lane sets FROST_EXPECTED_CONSOLE after offline validation.
-    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
     monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
-    runner = CocotbRunner.for_test("rvy_directed_tagsoak")
+    runner = CocotbRunner.for_test("rvy_directed_hybridcap_tagsoak")
     env = runner.setup_environment()
     assert (
         env["FROST_EXPECTED_CONSOLE"]
-        == "sw/apps/rvy_directed/expected/purecap/tagsoak.console"
+        == "sw/apps/rvy_directed/expected/hybridcap/tagsoak.console"
     )
 
     # Custom RVY_DIRECTED_ASFLAGS or EXTRA_CFLAGS drops FROST_EXPECTED_CONSOLE once.
@@ -462,12 +461,12 @@ def test_runner_validates_reference_and_drops_it_for_custom_flags(
     recs = json.loads(
         (suite_flags / "expected/references.json").read_text(encoding="utf-8")
     )
-    recs["entries"]["purecap:tests/purecap/capmem.S"]["build_flags"]["abi"] = "lp64"
+    recs["entries"]["hybridcap:tests/purecap/capmem.S"]["build_flags"]["abi"] = "lp64"
     (suite_flags / "expected/references.json").write_text(
         json.dumps(recs, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="stale build_flags"):
-        _VR.validate_record(suite_flags, "purecap", "tests/purecap/capmem.S")
+        _VR.validate_record(suite_flags, "hybridcap", "tests/purecap/capmem.S")
 
     # A missing ruled console still fails on both custom-flag paths.
     ruled_repo = tmp_path / "ruled_repo"
@@ -524,7 +523,7 @@ def test_registry_loads_with_only_software_registry_in_sw(tmp_path: Path) -> Non
                 "import test_run_cocotb as rc; "
                 "assert 'validate_references' not in sys.modules; "
                 "ds = [k for k in rc.TEST_REGISTRY if k.startswith('rvy_directed_')]; "
-                "assert len(ds) == 158"
+                "assert len(ds) == 102"
             ),
         ],
         cwd=fake,
@@ -540,10 +539,10 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
     """Expected FAIL lines in capatomic_lowram pass; any FAIL outside still fails."""
     import subprocess
 
-    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
     monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
-    runner = CocotbRunner.for_test("rvy_directed_capatomic_lowram")
+    runner = CocotbRunner.for_test("rvy_directed_hybridcap_capatomic_lowram")
     ruled = (SUITE / "expected/ruled/capatomic_lowram.console").read_text(
         encoding="utf-8"
     )
@@ -651,7 +650,7 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
         ("rvy0", ("+define+FROST_RVY=1",), False),
         ("rvy0", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
         ("purecap", (), False),
-        ("purecap", ("+define+FROST_RVY=1",), True),
+        ("purecap", ("+define+FROST_RVY=1",), False),
         ("purecap", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
         ("hybrid", (), False),
         ("hybrid", ("+define+FROST_RVY=1",), False),
@@ -664,14 +663,17 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
 def test_directed_profile_pairing(
     program_profile: str, args: tuple[str, ...], valid: bool
 ) -> None:
-    """Only the four matching (program profile, hardware build) pairs pass."""
+    """Only the three matching (program profile, hardware build) pairs pass."""
     if valid:
         assert (
             check_rvy_directed_profile(program_profile, args)
             == RVY_DIRECTED_HARDWARE_PROFILE[program_profile]
         )
     else:
-        with pytest.raises(ValueError, match="requires hardware build"):
+        with pytest.raises(
+            ValueError,
+            match="requires hardware build|unknown RVY directed program|needs FROST_RVY_HYBRID",
+        ):
             check_rvy_directed_profile(program_profile, args)
 
 
@@ -714,10 +716,6 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
             ),
             "rvy0",
         ),
-        (("+define+FROST_RVY=1",), "purecap"),
-        (("-DFROST_RVY=1",), "purecap"),
-        (("+define+FROST_RVY=1", "+define+FROST_RVY_EXTERNAL_TAGS=1"), "purecap"),
-        (("-DFROST_RVY=1", "-DFROST_RVY_EXTERNAL_TAGS=0"), "purecap"),
         (("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), "hybrid"),
         (("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
         (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
@@ -1020,7 +1018,7 @@ def test_compare_console_catches_damaged_second_capmem_boot(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Doubled capmem.console with lines 1 and 16 deleted from boot 2 fails."""
-    ref = SUITE / "expected/purecap/capmem.console"
+    ref = SUITE / "expected/hybridcap/capmem.console"
     lines = ref.read_text(encoding="utf-8").splitlines()
     boot2 = [line for idx, line in enumerate(lines, 1) if idx not in (1, 16)]
     console = tmp_path / "capmem_two_boots.console"
@@ -1048,7 +1046,6 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 # Each RVY build job: its budget fixture and the Verilator defines of its
 # build (tests/test_run_cocotb.py, rvy_design_profile).
 RVY_CI_JOBS = {
-    "test-rvy": (ROOT / "tests/fixtures/ci_rvy_budgets.json", "+define+FROST_RVY=1"),
     "test-rvy-hybrid": (
         ROOT / "tests/fixtures/ci_rvy_hybrid_budgets.json",
         "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1",
@@ -1061,6 +1058,7 @@ def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert "test-rvy" not in jobs
     test = jobs[job]
     assert test["env"]["FROST_VERILATOR_EXTRA_ARGS"] == RVY_CI_JOBS[job][1]
     return list(test["strategy"]["matrix"]["shard"])
@@ -1068,7 +1066,6 @@ def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
 
 # Program lanes allowed in the RVY CI jobs (compiled with stock GCC).
 RVY_CI_PROGRAM_LANES = {
-    "test-rvy": frozenset(),
     "test-rvy-hybrid": frozenset({"memerr_test", "rvy_inva_jump"}),
 }
 
@@ -1092,6 +1089,7 @@ def test_rvy_ci_lint_steps_build_their_profile() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert "test-rvy" not in jobs
     for job, (_, defines) in RVY_CI_JOBS.items():
         steps = jobs[job]["steps"]
         lint = [step for step in steps if step.get("if") == "${{ matrix.shard.lint }}"]
@@ -1216,7 +1214,7 @@ def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
     assert programs is not None
     assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
     assert skip_reasons == ["FROST_RVY_LLVM is not set"]
-    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 158
+    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 102
 
 
 _INTERNAL_TAG_TOPLEVELS = frozenset(
@@ -1402,7 +1400,9 @@ def test_hybrid_incompatible_registry_matches_parameters_and_workflow() -> None:
             app_name="ddr_walk",
         ),
         "new_purecap_directed": replace(
-            TEST_REGISTRY["rvy_directed_yhi"], hybrid_incompatible_reason=""
+            TEST_REGISTRY["rvy_directed_hybridcap_yhi"],
+            extra_env=(("RVY_DIRECTED_PROFILE", "purecap"),),
+            hybrid_incompatible_reason="",
         ),
         "new_rvy0_directed": replace(
             TEST_REGISTRY["rvy_directed_rvy0_csr_pmm"], hybrid_incompatible_reason=""

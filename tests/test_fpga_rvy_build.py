@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""A purecap-only bitstream takes the purecap BRAM program, others the integer one.
+"""Both designs take integer BRAM programs.
 
 VCU118 scalar and RVY vector designs can select an MMCM setting with
 --cpu-clock-hz. The vector design without RVY has one fixed clock.
@@ -87,17 +87,17 @@ def _restore_build_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     (
         (False, None, {}, "integer"),
         (False, "integer", {}, "integer"),
-        (True, None, {}, "purecap"),
-        (True, "purecap", {}, "purecap"),
+        (True, None, {}, "integer"),
+        (True, "integer", {}, "integer"),
         (False, None, {"FROST_RVY": "0", "FROST_PURECAP": "0"}, "integer"),
         (False, None, {"FROST_RVY": "", "FROST_PURECAP": ""}, "integer"),
-        (True, None, {"FROST_RVY": "1", "FROST_PURECAP": "1"}, "purecap"),
+        (True, None, {"FROST_RVY": "1", "FROST_RVY_HYBRID": "1"}, "integer"),
     ),
 )
 def test_bram_program_follows_the_design(
     rvy: bool, requested: str | None, environment: dict[str, str], expected: str
 ) -> None:
-    """The BRAM program is purecap exactly when the design is RVY."""
+    """Both designs reset in integer pointer mode."""
     build = fpga_build.resolve_bram_program_build(rvy, requested, environment)
     assert build == expected
 
@@ -105,12 +105,12 @@ def test_bram_program_follows_the_design(
 @pytest.mark.parametrize(
     "rvy,requested,environment,message",
     (
-        (True, "integer", {}, "--bram-program integer does not match an RVY design"),
-        (False, "purecap", {}, "--bram-program purecap does not match a design"),
+        (True, "purecap", {}, "does not match integer reset"),
+        (False, "purecap", {}, "does not match integer reset"),
         (False, None, {"FROST_RVY": "1"}, "FROST_RVY=1 in the environment conflicts"),
         (True, None, {"FROST_RVY": "0"}, "FROST_RVY=0 in the environment conflicts"),
         (False, None, {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment"),
-        (True, None, {"FROST_PURECAP": "0"}, "FROST_PURECAP=0 in the environment"),
+        (True, None, {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment"),
         (True, None, {"FROST_RVY": "2"}, "FROST_RVY must be 0 or 1"),
         (False, None, {"FROST_PURECAP": "yes"}, "FROST_PURECAP must be 0 or 1"),
     ),
@@ -128,16 +128,9 @@ def test_mismatched_design_and_bram_program_are_refused(
     (
         ("vcu118", "bootrom", [], "0", None),
         ("vcu118", "bootrom", ["--bram-program", "integer"], "0", None),
-        ("vcu118", "bootrom", ["--rvy", "--no-rvy-hybrid"], "1", "1"),
-        (
-            "vcu118",
-            "bootrom",
-            ["--rvy", "--no-rvy-hybrid", "--bram-program", "purecap"],
-            "1",
-            "1",
-        ),
+        ("vcu118", "bootrom", ["--rvy"], "0", "1"),
         ("x3", "hello_world", [], "0", None),
-        ("x3", "hello_world", ["--rvy", "--no-rvy-hybrid"], "1", "1"),
+        ("x3", "hello_world", ["--rvy"], "0", "1"),
     ),
 )
 def test_build_exports_the_design_and_its_bram_program(
@@ -178,7 +171,7 @@ def test_rvy_design_takes_the_vector_unit(
 ) -> None:
     """Main hands synthesis both the VCU118 vector unit and RVY."""
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
-    options = ["--rvy", "--rvy-hybrid"] if hybrid else ["--rvy", "--no-rvy-hybrid"]
+    options = ["--rvy", "--rvy-hybrid"] if hybrid else ["--rvy"]
     monkeypatch.setattr(
         sys,
         "argv",
@@ -206,7 +199,7 @@ def test_rvy_design_takes_the_vector_unit(
         fpga_build.main()
     assert stopped.value.code == 1
     clock = fpga_build.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
-    assert observed == [("bootrom", clock, "1", "1", "1" if hybrid else None)]
+    assert observed == [("bootrom", clock, "1", "1", "1")]
 
 
 def test_rvy_synthesis_keeps_the_vector_unit() -> None:
@@ -234,8 +227,10 @@ def test_x3_netlist_configuration_records_rvy(
     for rvy in (False, True):
         if rvy:
             monkeypatch.setenv("FROST_RVY", "1")
+            monkeypatch.setenv("FROST_RVY_HYBRID", "1")
         else:
             monkeypatch.delenv("FROST_RVY", raising=False)
+            monkeypatch.delenv("FROST_RVY_HYBRID", raising=False)
         for suffix in (".dcp", *fpga_build.STAGE_REPORTS):
             (source / f"post_synth{suffix}").write_bytes(b"stage output")
         fpga_build.copy_results_to_main_work(
@@ -244,7 +239,10 @@ def test_x3_netlist_configuration_records_rvy(
         config = json.loads((dest / fpga_build.X3_NETLIST_CONFIG_NAME).read_text())
         assert config.get("rvy", 0) == int(rvy)
         assert fpga_build.is_reference_x3_netlist(dest) == (not rvy)
-        assert fpga_build.require_x3_netlist_configuration(dest, 1, 30, 256, rvy=rvy)
+        assert fpga_build.require_x3_netlist_configuration(
+            dest, 1, 30, 256, rvy=rvy, rvy_hybrid=rvy
+        )
+
         assert not fpga_build.require_x3_netlist_configuration(
             dest, 1, 30, 256, rvy=not rvy
         )
@@ -253,19 +251,11 @@ def test_x3_netlist_configuration_records_rvy(
 @pytest.mark.parametrize(
     "options,environment,message",
     (
-        (
-            ["--rvy", "--no-rvy-hybrid", "--bram-program", "integer"],
-            {},
-            "does not match an RVY design",
-        ),
-        (["--bram-program", "purecap"], {}, "does not match a design without RVY"),
+        (["--rvy", "--no-rvy-hybrid"], {}, "8724a815ee"),
+        (["--bram-program", "purecap"], {}, "invalid choice"),
         ([], {"FROST_RVY": "1"}, "FROST_RVY=1 in the environment conflicts"),
         ([], {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment conflicts"),
-        (
-            ["--rvy", "--no-rvy-hybrid"],
-            {"FROST_PURECAP": "0"},
-            "FROST_PURECAP=0 in the environment",
-        ),
+        (["--rvy"], {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment"),
     ),
 )
 def test_build_refuses_a_mismatched_pair_before_compiling(
@@ -300,21 +290,14 @@ def _write_generator(root: Path, *, rvy_mode: bool) -> None:
     script.write_text(f"import argparse\nparser = argparse.ArgumentParser()\n{option}")
 
 
-@pytest.mark.parametrize("purecap", (False, True))
-def test_bram_program_compile_selects_the_build(
-    purecap: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_bram_program_compile_without_rvy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Make is told the build, and a purecap build gets the RVY LLVM."""
+    """Make receives integer reset and plain predecode without RVY."""
     (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
     _write_generator(tmp_path, rvy_mode=True)
-    llvm = tmp_path / "rvy-llvm"
-    (llvm / "bin").mkdir(parents=True)
-    (llvm / "bin/clang").write_text("#!/bin/sh\n")
-    (llvm / "bin/clang").chmod(0o755)
-    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
-    monkeypatch.setenv("FROST_PURECAP", "1" if purecap else "0")
-    monkeypatch.setenv("FROST_RVY", "1" if purecap else "0")
-    monkeypatch.setenv("FROST_RVY_LLVM", str(llvm))
+    monkeypatch.setenv("FROST_PURECAP", "0")
+    monkeypatch.setenv("FROST_RVY", "0")
     # A simulation's setting must not reach the generator of a bitstream's images.
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
     calls = []
@@ -333,35 +316,12 @@ def test_bram_program_compile_selects_the_build(
     ((command, environment, directory),) = calls
     assert directory == tmp_path / "sw/apps/bootrom"
     assert command[0] == "make" and "FPGA_CPU_CLK_FREQ=200000000" in command
-    assert environment["FROST_PURECAP"] == str(int(purecap))
-    assert environment["FROST_RVY"] == str(int(purecap))
+    assert environment["FROST_PURECAP"] == "0"
+    assert environment["FROST_RVY"] == "0"
     assert "FROST_VERILATOR_EXTRA_ARGS" not in environment
     assert f"VERILOG_HEX_FILE={output / 'sw.mem'}" in command
-    if purecap:
-        assert environment["FROST_RVY_LLVM"] == str(llvm)
-        assert environment["FROST_PURECAP_OBJCOPY"] == "riscv-none-elf-objcopy"
-    else:
-        assert "FROST_PURECAP_OBJCOPY" not in environment
-
-
-def test_purecap_bram_program_needs_the_rvy_llvm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Without the RVY LLVM the purecap build fails; it never falls back."""
-    (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
-    _write_generator(tmp_path, rvy_mode=True)
-    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
-    monkeypatch.setenv("FROST_PURECAP", "1")
-    monkeypatch.setenv("FROST_RVY", "1")
-
-    def fake_run(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("make ran without the RVY LLVM")
-
-    monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
-    assert not fpga_build.compile_hello_world(
-        tmp_path, tmp_path / "work", 200_000_000, "bootrom"
-    )
-    assert "needs the RVY LLVM" in capsys.readouterr().err
+    assert "FROST_RVY_HYBRID" not in environment
+    assert "FROST_PURECAP_OBJCOPY" not in environment
 
 
 @pytest.mark.parametrize("rvy,purecap", (("1", "0"), ("0", "1"), ("1", ""), ("", "1")))
@@ -386,7 +346,7 @@ def test_predecode_images_and_program_of_different_designs_are_refused(
     assert not fpga_build.compile_hello_world(
         tmp_path, tmp_path / "work", 200_000_000, "bootrom"
     )
-    assert "RV64Y predecode images" in capsys.readouterr().err
+    assert "FROST_RVY and FROST_RVY_HYBRID must match" in capsys.readouterr().err
 
 
 def test_rvy_build_needs_a_generator_with_the_rvy_mode(
@@ -397,7 +357,7 @@ def test_rvy_build_needs_a_generator_with_the_rvy_mode(
     _write_generator(tmp_path, rvy_mode=False)
     monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
     monkeypatch.setenv("FROST_RVY", "1")
-    monkeypatch.setenv("FROST_PURECAP", "1")
+    monkeypatch.setenv("FROST_RVY_HYBRID", "1")
 
     def fake_run(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("make ran without an RV64Y image generator")
@@ -416,14 +376,7 @@ def test_predecode_images_take_the_design_through_one_make_variable() -> None:
     """common.mk hands the generator --rvy for FROST_RVY=1 and nothing otherwise."""
     common_mk = (REPO_ROOT / "sw/common/common.mk").read_text()
     assert fpga_build.IMEM_INIT_SCRIPT == "sw/common/generate_imem_predecode_init.py"
-    assert (
-        "IMEM_INIT_RVY_FLAG :=\nifeq ($(FROST_RVY),1)\nifneq ($(FROST_PURECAP),1)\n"
-        "ifneq ($(FROST_RVY_HYBRID),1)\n"
-        "$(error FROST_RVY=1 writes the memory images of an RVY design" in common_mk
-    )
-    assert (
-        f"IMEM_INIT_RVY_FLAG := {fpga_build.IMEM_INIT_RVY_OPTION}\nendif" in common_mk
-    )
+    assert "FROST_RVY and FROST_RVY_HYBRID must match" in common_mk
     assert (
         "python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) $(IMEM_INIT_RVY_FLAG) \\"
         in common_mk
@@ -434,10 +387,7 @@ def test_predecode_images_take_the_design_through_one_make_variable() -> None:
     assert common_mk.count("IMEM_INIT_RVY_FLAG := --rvy") == 1
     assert "|IMEM_INIT_RVY_FLAG=$(IMEM_INIT_RVY_FLAG)" in common_mk
     # The Zyhybrid design's images also keep YMODESW from pairing.
-    assert (
-        "ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)\n"
-        "IMEM_INIT_RVY_FLAG += --rvy-hybrid\nendif" in common_mk
-    )
+    assert "ifeq ($(FROST_RVY),1)\nIMEM_INIT_RVY_FLAG := --rvy\nendif" in common_mk
     # Whether this checkout's generator has the mode decides whether an RVY
     # bitstream can be built from it at all.
     generator = (REPO_ROOT / fpga_build.IMEM_INIT_SCRIPT).read_text()
@@ -552,7 +502,7 @@ def test_vcu118_mmcm_makes_each_clock_exactly() -> None:
                 None if hz == fpga_build.VCU118_VECTOR_CLOCK_FREQ else str(hz),
             )
             for hz in (100_000_000, 125_000_000, 150_000_000, 162_500_000)
-            for hybrid in (["--no-rvy-hybrid"], ["--rvy-hybrid"])
+            for hybrid in ([], ["--rvy-hybrid"])
         ),
         # The vector build keeps its fixed clock and exports nothing.
         (["--vector"], {}, 100_000_000, None),
@@ -865,7 +815,7 @@ def test_loader_keeps_the_vector_clock_without_rvy(
     for name in ("EXTRA_CFLAGS", "FROST_PURECAP", "FROST_LINUX_RVY_HYBRID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FROST_CPU_CLK_HZ", "125000000")
-    argv = ["load", "vcu118", "hello_world", "--no-rvy-hybrid", "--vector"]
+    argv = ["load", "vcu118", "hello_world", "--no-rvy", "--vector"]
     monkeypatch.setattr(sys, "argv", [*argv, "--build-only"])
     with pytest.raises(SystemExit):
         loader.main()
@@ -924,13 +874,10 @@ def test_no_program_gives_a_pointer_to_an_integer_operand() -> None:
 
 
 def test_purecap_firmware_tree_follows_the_cpu_clock() -> None:
-    """The purecap firmware's tree is the committed one at the rated clock only."""
+    """Generate a hybrid tree at the clock selected for the loaded design."""
     purecap_mk = (REPO_ROOT / "sw/uboot/purecap.mk").read_text()
-    assert "call vcu118_metadata,m.VCU118_SCALAR_CLOCK_FREQ" in purecap_mk
-    assert (
-        "ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap "
-        "$(VCU118_RATED_CLOCK))" in purecap_mk
-    )
+    assert "DTS_VARIANT := hybrid-linux" in purecap_mk
+    assert "frost_vcu118_purecap.dts" not in purecap_mk
     assert "--cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ))" in purecap_mk
 
 
@@ -951,31 +898,29 @@ def test_hybrid_bram_program_is_the_integer_build(
     requested: str | None, environment: dict[str, str]
 ) -> None:
     """A Zyhybrid design takes the integer program."""
-    build = fpga_build.resolve_bram_program_build(True, requested, environment, True)
+    build = fpga_build.resolve_bram_program_build(True, requested, environment)
     assert build == "integer"
 
 
 @pytest.mark.parametrize(
-    "rvy,hybrid,requested,environment,message",
+    "rvy,requested,environment,message",
     (
-        (True, True, "purecap", {}, "does not match a Zyhybrid design"),
-        (True, False, None, {"FROST_RVY_HYBRID": "1"}, "FROST_RVY_HYBRID=1 in the"),
-        (False, False, None, {"FROST_RVY_HYBRID": "1"}, "FROST_RVY_HYBRID=1 in the"),
-        (True, True, None, {"FROST_RVY_HYBRID": "0"}, "FROST_RVY_HYBRID=0 in the"),
-        (True, True, None, {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the"),
-        (True, True, None, {"FROST_RVY_HYBRID": "yes"}, "FROST_RVY_HYBRID must be"),
+        (True, "purecap", {}, "does not match integer reset"),
+        (False, None, {"FROST_RVY_HYBRID": "1"}, "FROST_RVY_HYBRID=1 in the"),
+        (True, None, {"FROST_RVY_HYBRID": "0"}, "FROST_RVY_HYBRID=0 in the"),
+        (True, None, {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the"),
+        (True, None, {"FROST_RVY_HYBRID": "yes"}, "FROST_RVY_HYBRID must be"),
     ),
 )
 def test_mismatched_hybrid_design_and_program_are_refused(
     rvy: bool,
-    hybrid: bool,
     requested: str | None,
     environment: dict[str, str],
     message: str,
 ) -> None:
     """Neither an option nor an inherited variable may change the hybrid pairing."""
     with pytest.raises(ValueError, match=message):
-        fpga_build.resolve_bram_program_build(rvy, requested, environment, hybrid)
+        fpga_build.resolve_bram_program_build(rvy, requested, environment)
 
 
 @pytest.mark.parametrize(
@@ -1021,11 +966,11 @@ def test_build_exports_the_hybrid_design_and_its_bram_program(
     assert observed == [(app, "0", "1", "1")]
 
 
-@pytest.mark.parametrize("options", (["--rvy", "--no-rvy-hybrid"], []))
+@pytest.mark.parametrize("options", (["--no-rvy"], []))
 def test_build_without_hybrid_exports_no_hybrid_define(
     options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without --rvy-hybrid nothing defines FROST_RVY_HYBRID."""
+    """An off build leaves both RVY defines unset."""
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
     monkeypatch.setattr(
         sys, "argv", ["build.py", "vcu118", "--stop-after", "synth", *options]
@@ -1045,10 +990,10 @@ def test_build_without_hybrid_exports_no_hybrid_define(
 @pytest.mark.parametrize(
     "options,message",
     (
-        (["--rvy-hybrid"], "--rvy-hybrid needs --rvy"),
+        (["--no-rvy-hybrid"], "8724a815ee"),
         (
             ["--rvy", "--rvy-hybrid", "--bram-program", "purecap"],
-            "does not match a Zyhybrid design",
+            "invalid choice",
         ),
     ),
 )
@@ -1060,7 +1005,7 @@ def test_hybrid_build_refuses_wrong_combinations(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """--rvy-hybrid needs --rvy and takes the integer program."""
+    """Reject the retired selector and non-integer reset programs."""
     monkeypatch.setattr(
         sys, "argv", ["build.py", board, "--stop-after", "synth", *options]
     )
@@ -1080,11 +1025,9 @@ def test_hybrid_build_refuses_wrong_combinations(
     (
         ("vcu118", [], ("1", "1"), "1", 125_000_000),
         ("vcu118", ["--no-vector"], ("1", "1"), "0", 100_000_000),
-        ("vcu118", ["--no-rvy-hybrid"], ("1", None), "1", 125_000_000),
         ("vcu118", ["--no-rvy"], (None, None), "0", 200_000_000),
         ("vcu118", ["--no-rvy", "--vector"], (None, None), "1", 100_000_000),
         ("x3", [], ("1", "1"), "1", 322_265_625),
-        ("x3", ["--no-rvy-hybrid"], ("1", None), "1", 322_265_625),
         ("x3", ["--cpu-clock-div", "1"], ("1", "1"), "1", 322_265_625),
         ("x3", ["--no-rvy"], (None, None), "1", 322_265_625),
     ),
@@ -1136,27 +1079,21 @@ def test_x3_netlist_configuration_records_hybrid(
         ("FROST_RVY", "1"),
     ):
         monkeypatch.setenv(name, value)
-    for hybrid in (False, True):
-        if hybrid:
-            monkeypatch.setenv("FROST_RVY_HYBRID", "1")
-        else:
-            monkeypatch.delenv("FROST_RVY_HYBRID", raising=False)
-        for suffix in (".dcp", *fpga_build.STAGE_REPORTS):
-            (source / f"post_synth{suffix}").write_bytes(b"stage output")
-        fpga_build.copy_results_to_main_work(
-            source, dest, "post_synth.dcp", "post_synth"
-        )
-        config = json.loads((dest / fpga_build.X3_NETLIST_CONFIG_NAME).read_text())
-        assert config["rvy"] == 1
-        assert ("rvy_hybrid" in config) == hybrid
-        assert config.get("rvy_hybrid", 0) == int(hybrid)
-        assert not fpga_build.is_reference_x3_netlist(dest)
-        assert fpga_build.require_x3_netlist_configuration(
-            dest, 1, 30, 256, rvy=True, rvy_hybrid=hybrid
-        )
-        assert not fpga_build.require_x3_netlist_configuration(
-            dest, 1, 30, 256, rvy=True, rvy_hybrid=not hybrid
-        )
+    monkeypatch.setenv("FROST_RVY_HYBRID", "1")
+    for suffix in (".dcp", *fpga_build.STAGE_REPORTS):
+        (source / f"post_synth{suffix}").write_bytes(b"stage output")
+    fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
+    path = dest / fpga_build.X3_NETLIST_CONFIG_NAME
+    config = json.loads(path.read_text())
+    assert config["rvy"] == config["rvy_hybrid"] == 1
+    assert not fpga_build.is_reference_x3_netlist(dest)
+    assert fpga_build.require_x3_netlist_configuration(
+        dest, 1, 30, 256, rvy=True, rvy_hybrid=True
+    )
+    for field in ("rvy", "rvy_hybrid"):
+        path.write_text(json.dumps({**config, field: 0}))
+        with pytest.raises(ValueError, match="rvy and rvy_hybrid must match"):
+            fpga_build.read_x3_netlist_config(dest)
 
 
 def test_hybrid_bram_program_compile_takes_integer_code_with_rv64y_images(
@@ -1213,7 +1150,7 @@ def test_hybrid_bram_program_of_another_design_is_refused(
     assert not fpga_build.compile_hello_world(
         tmp_path, tmp_path / "work", 200_000_000, "bootrom"
     )
-    assert "a Zyhybrid design takes the integer program" in capsys.readouterr().err
+    assert "BRAM program must be integer" in capsys.readouterr().err
 
 
 def test_hybrid_reaches_synthesis_as_a_define_of_one() -> None:
@@ -1221,10 +1158,68 @@ def test_hybrid_reaches_synthesis_as_a_define_of_one() -> None:
     step_tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
     assert "set rvy_hybrid [getenv_default FROST_RVY_HYBRID 0]" in step_tcl
     assert "lappend current_verilog_defines FROST_RVY_HYBRID=1" in step_tcl
-    assert 'error "FROST_RVY_HYBRID=1 needs FROST_RVY=1"' in step_tcl
+    assert 'error "FROST_RVY and FROST_RVY_HYBRID must match"' in step_tcl
     assert "FROST_RVY_HYBRID=0" not in step_tcl
     assert step_tcl.index("set rvy [getenv_default FROST_RVY 0]") < step_tcl.index(
         "set rvy_hybrid [getenv_default FROST_RVY_HYBRID 0]"
     )
     package = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
     assert "`ifdef FROST_RVY_HYBRID\n  `define FROST_RVY_HYBRID_ON 1" in package
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "fpga/build/build.py",
+        "fpga/load_software/load_software.py",
+        "fpga/hw_regression.py",
+        "fpga/flash/make_flash_image.py",
+    ],
+)
+@pytest.mark.parametrize("options", [("--no-rvy-hybrid",), ("--rvy", "--no-rvy")])
+def test_unsupported_rvy_selection(script: str, options: tuple[str, ...]) -> None:
+    """Each FPGA command rejects the retired option and incompatible choices."""
+    result = subprocess.run(
+        [sys.executable, script, *options],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    error = result.stderr.split("error: ")[-1]
+    assert "--no-rvy" in error
+    if "--no-rvy-hybrid" in options:
+        assert "8724a815ee" in error and "Use --no-rvy" in error
+    else:
+        assert "--rvy" in error
+
+
+@pytest.mark.parametrize(
+    ("flags", "valid"),
+    [
+        ("+define+FROST_RVY=1+FROST_RVY_HYBRID=1", True),
+        ("--DFROST_RVY=1 -DFROST_RVY_HYBRID=1", True),
+        ("+define+FROST_RVY=1", False),
+        ("-DFROST_RVY_HYBRID=1", False),
+        ("-DFROST_RVY=0 -DFROST_RVY_HYBRID=0", False),
+    ],
+)
+def test_predecode_define_pair(flags: str, valid: bool) -> None:
+    """Predecode sees the same pair as HDL, including chained arguments."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import generate_imem_predecode_init as g; assert g.CAP_MODE and g.HYBRID",
+        ],
+        cwd=REPO_ROOT / "sw/common",
+        env={**os.environ, "FROST_VERILATOR_EXTRA_ARGS": flags},
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    if valid:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode and "FROST_RVY_HYBRID=1 together" in result.stderr

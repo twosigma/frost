@@ -58,6 +58,7 @@ from zvvm import (  # noqa: E402
     recorded_switches,
 )
 from vcu118_metadata import (  # noqa: E402
+    add_rvy_options,
     DEFAULT_RVY,
     VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
@@ -979,7 +980,6 @@ def compile_app_for_board(
     vector: bool = False,
     vlen: int | None = None,
     rvy_hybrid: bool = False,
-    purecap_only: bool = False,
 ) -> bool:
     """Compile an app with board settings and optional Make overrides.
 
@@ -990,17 +990,23 @@ def compile_app_for_board(
     explicitly overridden by L1I_TEST_BYTES or FROST_L2_CACHE_BYTES for a
     custom cache configuration. For linux_boot and opensbi_smoke on a VCU118
     vector build, vlen selects the Zvl*b names in the generated device tree.
-    rvy_hybrid builds for the RVY hybrid design, which runs integer programs:
-    the program and Linux's memory end below the capability tag table.
-    purecap_only builds for the purecap-only RVY design, whose program the
-    environment selects with FROST_PURECAP=1.
+    The hardware controls predecode and tag layout. FROST_PURECAP selects
+    the program ABI independently on the default design.
     """
     env = os.environ.copy()
+    purecap = env.get("FROST_PURECAP", "0").strip() or "0"
+    if purecap not in ("0", "1") or (purecap == "1" and not rvy_hybrid):
+        raise ValueError("FROST_PURECAP must be 0 or 1 and requires RVY when enabled")
+    env["FROST_PURECAP"] = purecap
+    env["FROST_RVY"] = "1" if rvy_hybrid else "0"
     if rvy_hybrid:
-        env |= {"FROST_RVY": "1", "FROST_RVY_HYBRID": "1", "FROST_PURECAP": "0"}
-    elif purecap_only:
-        env["FROST_RVY"] = "1"
+        env["FROST_RVY_HYBRID"] = "1"
+    else:
         env.pop("FROST_RVY_HYBRID", None)
+    # Both FPGA designs that have RVY keep their tag table in DDR.
+    env.pop("FROST_RVY_EXTERNAL_TAGS", None)
+    env.pop("FROST_VERILATOR_EXTRA_ARGS", None)
+    env.pop("FROST_PURECAP_HYBRID", None)
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(PROJECT_ROOT)
 
@@ -1124,33 +1130,6 @@ def _build_config_fields(config_bytes: bytes) -> dict[str, str]:
     return config
 
 
-def purecap_only_app_error(
-    app_name: str, skip_build: bool, environment: Mapping[str, str]
-) -> str | None:
-    """Why the purecap-only RVY design cannot take this load, or None.
-
-    That design runs purecap code only, and every RVY design keeps its tag
-    table where ddr_walk and the X3 ECC capture test reach.
-    """
-    if app_name in {"ddr_walk", "x3_ecc_capture_order"}:
-        return (
-            f"{app_name} covers all of DDR, and the RVY design's capability tag "
-            "table is there; it needs an image built with --no-rvy"
-        )
-    if app_name in {"linux_boot", "opensbi_smoke"}:
-        return (
-            f"{app_name} runs integer software, which the purecap-only RVY design "
-            "does not run"
-        )
-    if not skip_build and environment.get("FROST_PURECAP", "").strip() != "1":
-        return (
-            "the recorded VCU118 bitstream is the purecap-only RVY design, which "
-            "runs purecap code only: set FROST_PURECAP=1 and FROST_RVY_LLVM for a "
-            "purecap build"
-        )
-    return None
-
-
 def _read_build_config(app_dir: Path) -> dict[str, str]:
     """Return an app's build stamp fields, or {} without a readable stamp."""
     try:
@@ -1169,41 +1148,25 @@ def image_design_error(
     config: Mapping[str, str],
     *,
     rvy_hybrid: bool,
-    purecap_only: bool | None,
 ) -> str | None:
     """Why the built bare-metal image does not fit the design, or None.
 
     ``config`` is the image's build stamp: it tells integer from purecap code,
     and whether an integer program was built for an RVY design. Assembly-only
-    and CoreMark-PRO builds have the same code on every design. purecap_only is
-    None without a recorded design, where a design that is not the hybrid one
-    may be either.
+    and CoreMark-PRO builds have the same code on every design.
     """
     flags = config.get("CFLAGS", "").split()
     if is_purecap_build(config):
-        hybrid_start = "-DFROST_PURECAP_HYBRID" in flags
-        if rvy_hybrid and hybrid_start:
+        if rvy_hybrid and "-DFROST_PURECAP_HYBRID" in flags:
             return None
-        if not rvy_hybrid and not hybrid_start and purecap_only is not False:
-            return None
-        design = (
-            "the RVY hybrid design"
-            if rvy_hybrid
-            else "the purecap-only RVY design"
-            if purecap_only
-            else "a design without RVY"
-        )
-        return f"{app_dir.name} holds a purecap image that {design} does not run"
-    if purecap_only:
         return (
-            f"{app_dir.name} holds an integer image; the purecap-only RVY design "
-            "runs purecap code only"
+            f"{app_dir.name} holds a purecap image that requires RVY and hybrid startup"
         )
     if "CFLAGS" in config and ("-DFROST_RVY_DESIGN=1" in flags) != rvy_hybrid:
         design = "an RVY design" if rvy_hybrid else "a design without RVY"
         return (
             f"{app_dir.name} was not built for {design}; run --build-only first, "
-            "with the matching --rvy-hybrid or --no-rvy-hybrid"
+            "with the matching --rvy or --no-rvy"
         )
     return None
 
@@ -1613,8 +1576,9 @@ def run_vivado(command: list[str]) -> None:
 def main() -> None:
     """Build the application and load its images over JTAG."""
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="Build a software application and load its low-BRAM and optional "
-        "DDR images over JTAG"
+        "DDR images over JTAG",
     )
     parser.add_argument(
         "board",
@@ -1788,22 +1752,11 @@ def main() -> None:
             "The image has the vector unit (default VLEN 256 unless --vlen selects "
             "128 or 512, misa.V advertised, vector apps other than vec_bf16_test "
             f"enabled, V in Linux DTB; {VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock with "
-            "--no-rvy-hybrid; "
-            "default: on, but off for vcu118 with --no-rvy-hybrid)"
+            "--no-rvy; "
+            "default: on, but off for vcu118 with --no-rvy)"
         ),
     )
-    parser.add_argument(
-        "--rvy-hybrid",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            "The programmed image has the RVY hybrid design, build.py's default: "
-            "programs and Linux keep off its capability tag table, and Linux's "
-            "device tree names its extensions (default: FROST_LINUX_RVY_HYBRID, "
-            "else the recorded VCU118 image's setting, else on). Pass "
-            "--no-rvy-hybrid for an image built with --no-rvy"
-        ),
-    )
+    add_rvy_options(parser)
     add_target_args(parser, managed=True)
     args = parser.parse_args()
     validate_target_args(parser, args)
@@ -1814,18 +1767,21 @@ def main() -> None:
     )
     if env_rvy_hybrid not in ("", "0", "1"):
         parser.error("FROST_LINUX_RVY_HYBRID must be 0 or 1")
-    if args.rvy_hybrid is None and env_rvy_hybrid:
-        args.rvy_hybrid = env_rvy_hybrid == "1"
-    elif env_rvy_hybrid and args.rvy_hybrid != (env_rvy_hybrid == "1"):
-        parser.error("FROST_LINUX_RVY_HYBRID conflicts with --rvy-hybrid")
+    if args.rvy is None and env_rvy_hybrid:
+        args.rvy = env_rvy_hybrid == "1"
+    elif env_rvy_hybrid and args.rvy != (env_rvy_hybrid == "1"):
+        parser.error("FROST_LINUX_RVY_HYBRID conflicts with the selected RVY setting")
     if args.board == "x3" and args.vector is False:
         parser.error("--no-vector is only supported for vcu118")
-    design_options = args.vector is not None or args.rvy_hybrid is not None
+    explicit_vector = args.vector is not None
+    design_options = explicit_vector or args.rvy is not None
     if args.vector is None and args.board == "vcu118":
-        args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
+        args.vector = DEFAULT_RVY if args.rvy is None else args.rvy
     vcu118_vector = args.board == "vcu118" and bool(args.vector)
+    # An omitted vector choice can still be supplied by the image record.
     if args.software_app is not None and args.software_app not in valid_apps_for_board(
-        args.board, vector=vcu118_vector
+        args.board,
+        vector=vcu118_vector or (args.board == "vcu118" and not explicit_vector),
     ):
         hint = (
             " (pass --vector for a VCU118 vector build)"
@@ -1982,15 +1938,13 @@ def main() -> None:
         ).read()
 
     recorded_clock: int | None = None
-    # Whether the recorded design runs purecap code only; None when unknown.
-    purecap_only: bool | None = None
     # Whether the recorded design has capabilities; None when unknown.
     recorded_rvy: bool | None = None
     image_switches: dict[str, str] = {}
 
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
-        nonlocal recorded_clock, purecap_only, recorded_rvy
+        nonlocal recorded_clock, recorded_rvy, vcu118_vector
         try:
             vcu118_meta = read_profile(target)
             if vcu118_meta is not None:
@@ -2003,33 +1957,25 @@ def main() -> None:
         if vcu118_meta is not None:
             recorded_clock = int(vcu118_meta["cpu_clock_hz"])
             recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
-            recorded_rvy = bool(vcu118_meta.get("rvy", False)) or recorded_hybrid
-            purecap_only = bool(vcu118_meta.get("rvy", False)) and not recorded_hybrid
-            if purecap_only:
-                error = purecap_only_app_error(
-                    args.software_app, args.skip_build, os.environ
-                )
-                if error is not None:
-                    parser.error(error)
-            if args.rvy_hybrid is None:
-                args.rvy_hybrid = recorded_hybrid
-            elif args.rvy_hybrid != recorded_hybrid:
+            recorded_rvy = bool(vcu118_meta.get("rvy", False))
+            if recorded_rvy != recorded_hybrid:
+                parser.error("recorded VCU118 rvy and rvy_hybrid must match")
+            if not explicit_vector:
+                args.vector = vcu118_vector = bool(vcu118_meta["vector"])
+            if args.rvy is None:
+                args.rvy = recorded_hybrid
+            elif args.rvy != recorded_hybrid:
                 parser.error(
-                    "recorded VCU118 bitstream is an RVY hybrid build; pass --rvy-hybrid"
+                    "recorded VCU118 image is an RVY hybrid build. Pass --rvy"
                     if recorded_hybrid
-                    else "recorded VCU118 bitstream is not an RVY hybrid build; pass "
-                    "--no-rvy-hybrid"
+                    else "recorded VCU118 image is not an RVY hybrid build. Pass "
+                    "--no-rvy"
                 )
             if vcu118_meta["vector"]:
                 if args.vector is False:
                     parser.error(
                         f"recorded VCU118 bitstream is a vector build "
                         f"(VLEN={vcu118_meta['vlen']}); pass --vector instead of --no-vector"
-                    )
-                if args.vector is None:
-                    parser.error(
-                        f"recorded VCU118 bitstream is a vector build "
-                        f"(VLEN={vcu118_meta['vlen']}); pass --vector"
                     )
                 return int(vcu118_meta["vlen"])
             elif args.vector is True:
@@ -2041,15 +1987,33 @@ def main() -> None:
                 parser.error("recorded scalar VCU118 image requires --vlen 0")
         return None
 
-    # Only a vector build needs the selected cable's width to resolve options.
+    if args.vec_advertise and (
+        args.vlen == 0
+        or (
+            args.board == "vcu118"
+            and explicit_vector
+            and not vcu118_vector
+            and args.vlen is None
+        )
+    ):
+        parser.error("--vec-advertise requires a nonzero --vlen")
+
+    # Read the selected design before choosing the clock, ABI or vector width.
     # An exact name also permits a target-specific offline build.
     selected_target = None
     meta_vlen = None
-    if args.board == "vcu118" and args.build_only:
-        meta_vlen = check_vcu118_image(args.target_exact)
-    elif vcu118_vector:
-        selected_target = choose_target()
-        meta_vlen = check_vcu118_image(selected_target)
+    if args.board == "vcu118":
+        # For a named device, check prebuilt inputs before cable discovery.
+        if not args.build_only and not (args.skip_build and args.target_exact):
+            selected_target = choose_target()
+        meta_vlen = check_vcu118_image(selected_target or args.target_exact)
+        if args.software_app not in valid_apps_for_board(
+            "vcu118", vector=vcu118_vector
+        ):
+            parser.error(
+                f"{args.software_app} is not supported on vcu118"
+                " (pass --vector for a VCU118 vector build)"
+            )
 
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
@@ -2137,18 +2101,9 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
-    # The record of the programmed image gives its design and clock, so a
-    # scalar build for a connected board reads it before either is settled.
-    if args.board == "vcu118" and not (
-        vcu118_vector or args.build_only or args.skip_build
-    ):
-        selected_target = choose_target()
-        check_vcu118_image(selected_target)
-
-    # Settled here: a record read later only checks it.
-    if args.rvy_hybrid is None:
-        args.rvy_hybrid = DEFAULT_RVY
-    rvy_hybrid = args.rvy_hybrid
+    if args.rvy is None:
+        args.rvy = DEFAULT_RVY
+    rvy_hybrid = args.rvy
     if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
         parser.error(
             f"{args.software_app} covers all of DDR, and the RVY design's capability "
@@ -2156,16 +2111,20 @@ def main() -> None:
         )
 
     board_config = BOARD_CONFIG[args.board]
-    # A record names the design; without one, FROST_PURECAP=1 builds say it.
-    purecap_env = os.environ.get("FROST_PURECAP", "").strip() == "1"
-    has_rvy = rvy_hybrid or (purecap_env if purecap_only is None else purecap_only)
+    purecap = os.environ.get("FROST_PURECAP", "").strip()
+    if purecap not in ("", "0", "1"):
+        parser.error("FROST_PURECAP must be 0 or 1")
+    if purecap == "1" and not rvy_hybrid:
+        parser.error(
+            "FROST_PURECAP=1 requires RVY. Remove --no-rvy to run capability programs"
+        )
     try:
         clock_freq, clock_overridden = board_clock_freq(
             args.board,
             vector=vcu118_vector,
             recorded=recorded_clock,
             rvy_hybrid=rvy_hybrid,
-            rvy=has_rvy,
+            rvy=rvy_hybrid,
         )
         rated_clock, _ = board_clock_freq(
             args.board, {}, vector=vcu118_vector, rvy_hybrid=rvy_hybrid
@@ -2328,11 +2287,6 @@ def main() -> None:
     compile_vector: dict[str, bool] = {"vector": True} if vcu118_vector else {}
     compile_vlen: dict[str, int] = {} if linux_vlen is None else {"vlen": linux_vlen}
     compile_rvy: dict[str, bool] = {"rvy_hybrid": True} if rvy_hybrid else {}
-    # A purecap build for a design not known to lack RVY is for the
-    # purecap-only design.
-    purecap_build = os.environ.get("FROST_PURECAP", "").strip() == "1"
-    if purecap_only or (purecap_only is None and not rvy_hybrid and purecap_build):
-        compile_rvy = {"purecap_only": True}
     if not args.skip_build and not compile_app_for_board(
         args.software_app,
         app_dir,
@@ -2350,9 +2304,18 @@ def main() -> None:
         print(f"Error: Failed to compile {args.software_app}", file=sys.stderr)
         sys.exit(1)
 
-    # The stamp of a purecap image puts it on a design with a tag table.
     build_config = _read_build_config(app_dir)
-    tag_table = rvy_hybrid or bool(purecap_only) or is_purecap_build(build_config)
+    tag_table = rvy_hybrid
+    if args.software_app in DEBUG_APPS and (
+        args.skip_build or is_purecap_build(build_config) or purecap == "1"
+    ):
+        error = image_design_error(app_dir, build_config, rvy_hybrid=rvy_hybrid)
+        if error is not None:
+            parser.error(error)
+        if purecap == "1" and not is_purecap_build(build_config):
+            parser.error(
+                f"{args.software_app} requires a purecap image for FROST_PURECAP=1"
+            )
 
     descriptor = None
     # Validate the images and build settings of debuggable applications for
@@ -2398,22 +2361,6 @@ def main() -> None:
 
     if selected_target is None:
         selected_target = choose_target()
-        if args.board == "vcu118":
-            check_vcu118_image(selected_target)
-
-    # The recorded design is known by now: an image built for another one is
-    # refused. A build made here is right for a hybrid design and one without
-    # RVY, but not every app has a purecap build.
-    purecap_image = is_purecap_build(build_config)
-    if args.software_app in DEBUG_APPS and (
-        args.skip_build or purecap_only or purecap_image
-    ):
-        error = image_design_error(
-            app_dir, build_config, rvy_hybrid=rvy_hybrid, purecap_only=purecap_only
-        )
-        if error is not None:
-            parser.error(error)
-    tag_table = rvy_hybrid or bool(purecap_only) or purecap_image
 
     # Vivado options must precede -tclargs or Tcl receives them as arguments.
     vivado_command = [

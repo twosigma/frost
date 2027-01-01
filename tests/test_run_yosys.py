@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator, Sequence
 import pytest
 
 import ci_reuse
+from sim_rvy import reader_defines
 
 
 def _compile_hello_world(root_dir: Path) -> bool:
@@ -125,17 +126,36 @@ def _get_timeout_seconds(synth_command: str) -> int:
 
 
 def _synthesis_defines() -> str:
-    """Use the RTL's one DDR capacity setting for synthesis too."""
+    """Use the RTL's one DDR capacity setting for synthesis too.
+
+    RVY's internal tag table serves at most 2 GiB, so a larger capacity
+    selects external tags, as the 64 and 128 GiB simulations do.
+    """
+    defines = ["-DSYNTHESIS", *reader_defines((), os.environ)]
     raw_capacity = os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES")
-    if raw_capacity is None:
-        return "-DSYNTHESIS"
-    try:
-        capacity = int(raw_capacity)
-    except ValueError as exc:
-        raise ValueError("DDR capacity must be an integer log2 byte count") from exc
-    if not 30 <= capacity <= 37:
-        raise ValueError("DDR capacity must select 1-128 GiB (log2 bytes 30-37)")
-    return f"-DSYNTHESIS -DFROST_DDR_CAPACITY_LOG2_BYTES={capacity}"
+    if raw_capacity is not None:
+        try:
+            capacity = int(raw_capacity)
+        except ValueError as exc:
+            raise ValueError("DDR capacity must be an integer log2 byte count") from exc
+        if not 30 <= capacity <= 37:
+            raise ValueError("DDR capacity must select 1-128 GiB (log2 bytes 30-37)")
+        if capacity > 31 and "-DFROST_RVY=1" in defines:
+            defines.append("-DFROST_RVY_EXTERNAL_TAGS=1")
+        defines.append(f"-DFROST_DDR_CAPACITY_LOG2_BYTES={capacity}")
+    return " ".join(defines)
+
+
+def _read_command(source: str, defines: str) -> str:
+    """Read one source file.
+
+    Yosys elaborates a module with its default parameters as it reads it. The
+    defaults describe RVY's internal tag table, and the modules refuse them in
+    a build with external tags. Such a build leaves every module to hierarchy,
+    which elaborates it with the parameters that the design sets.
+    """
+    defer = " -defer" if "-DFROST_RVY_EXTERNAL_TAGS=1" in defines.split() else ""
+    return f"read_verilog -sv{defer} {defines} {source}"
 
 
 # Synthesis targets. Pytest runs the generic target whole and the Xilinx
@@ -515,7 +535,7 @@ class YosysRunner:
                 # hierarchy has discarded its unspecialized child modules.
                 yosys_script.append("read_verilog -lib +/xilinx/cells_sim.v")
             for vfile in verilog_files:
-                yosys_script.append(f"read_verilog -sv {defines} {vfile}")
+                yosys_script.append(_read_command(vfile, defines))
 
             if parameters:
                 for parameter, value in parameters.items():
@@ -848,11 +868,24 @@ def test_synthesis_capacity_uses_single_rtl_setting(
 ) -> None:
     """Do not silently synthesize the default when CI selects an endpoint."""
     monkeypatch.delenv("FROST_DDR_CAPACITY_LOG2_BYTES", raising=False)
+    monkeypatch.delenv("FROST_RVY", raising=False)
+    rvy = "-DSYNTHESIS -DFROST_RVY=1 -DFROST_RVY_HYBRID=1"
+    assert _synthesis_defines() == rvy
+    monkeypatch.setenv("FROST_RVY", "0")
     assert _synthesis_defines() == "-DSYNTHESIS"
-    for capacity in (30, 36, 37):
+    for capacity in (30, 31, 32, 36, 37):
         monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", str(capacity))
-        assert _synthesis_defines().endswith(
-            f"-DFROST_DDR_CAPACITY_LOG2_BYTES={capacity}"
+        aperture = f"-DFROST_DDR_CAPACITY_LOG2_BYTES={capacity}"
+        monkeypatch.setenv("FROST_RVY", "0")
+        assert _synthesis_defines() == f"-DSYNTHESIS {aperture}"
+        # The internal tag table ends at 2 GiB.
+        monkeypatch.delenv("FROST_RVY")
+        tags = " -DFROST_RVY_EXTERNAL_TAGS=1" if capacity > 31 else ""
+        defines = f"{rvy}{tags} {aperture}"
+        assert _synthesis_defines() == defines
+        defer = " -defer" if tags else ""
+        assert _read_command("frost.sv", defines) == (
+            f"read_verilog -sv{defer} {defines} frost.sv"
         )
     for invalid_capacity in ("29", "38", "invalid"):
         monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", invalid_capacity)

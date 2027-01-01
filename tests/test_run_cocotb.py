@@ -170,20 +170,13 @@ class CocotbRunConfig:
 _EXTERNAL_TAG_ARGS = ("+define+FROST_RVY_EXTERNAL_TAGS=1",)
 _EXTERNAL_TAG_ENV = (("FROST_RVY_EXTERNAL_TAGS", "1"),)
 
-HYBRID_INCOMPATIBLE_PURECAP_DIRECTED = (
-    "This directed lane requires purecap-only hardware."
-)
 HYBRID_INCOMPATIBLE_RVY0_DIRECTED = "This directed lane requires hardware without RVY."
 
 
 def rvy_design_profile(verilator_args: Iterable[str]) -> str:
     """Return the RVY build profile the Verilator arguments select.
 
-    The profile is rvy0 without RVY, purecap with FROST_RVY defined as 1, and
-    hybrid with FROST_RVY_HYBRID defined as 1 as well (+define+NAME=1 or
-    -DNAME=1); the last definition of each wins, as it does in Verilator.
-    FROST_RVY_HYBRID defined otherwise, or without RVY, does not build
-    (cpu_top stops), so it raises ValueError.
+    Both RVY defines must be present and equal to one, or both absent.
     """
     values: dict[str, str] = {}
     for argument in verilator_args:
@@ -199,7 +192,9 @@ def rvy_design_profile(verilator_args: Iterable[str]) -> str:
                 values[name] = value
     rvy = values.get("FROST_RVY") == "1"
     if "FROST_RVY_HYBRID" not in values:
-        return "purecap" if rvy else "rvy0"
+        if "FROST_RVY" in values:
+            raise ValueError("FROST_RVY=1 needs FROST_RVY_HYBRID=1")
+        return "rvy0"
     if values["FROST_RVY_HYBRID"] != "1":
         raise ValueError("define FROST_RVY_HYBRID as 1, or leave it undefined")
     if not rvy:
@@ -211,7 +206,7 @@ def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
     """Return whether the Verilator arguments select an RVY build.
 
     RVY is on exactly when FROST_RVY is defined as 1 (+define+FROST_RVY=1 or
-    -DFROST_RVY=1), purecap or hybrid (rvy_design_profile).
+    -DFROST_RVY=1) alongside FROST_RVY_HYBRID=1.
     """
     return rvy_design_profile(verilator_args) != "rvy0"
 
@@ -12756,13 +12751,9 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
             )
 
 # The RVY directed programs (sw/apps/rvy_directed): one lane for each program
-# of tests/MANIFEST and each build profile, purecap on a build with
-# FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
-# built for the hybrid design) and hybrid on the Zyhybrid build
-# (FROST_RVY=1 and FROST_RVY_HYBRID=1). check_rvy_directed_profile compares
-# each lane with the resolved hardware before compiling or running. Hybrid
-# is the default. Use FROST_RVY=0 for rvy0 and explicit Verilator flags for
-# purecap-only hardware. Each program prints one line per check and
+# of tests/MANIFEST and each build profile. The default runs hybrid and
+# hybridcap (capability programs after a mode switch). Use FROST_RVY=0
+# for rvy0. Each program prints one line per check and
 # <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
 # from its banner through the verdict drain and check it again after the
 # remaining monitors finish. Builds with nonempty custom firmware flags use
@@ -12775,64 +12766,6 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # program by name with its matching profile. tests/test_rvy_directed.py
 # keeps these lists equal to the manifest and checks expected/references.json.
 RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
-    "purecap": (
-        "tests/purecap/asr.S",
-        "tests/purecap/capatomic.S",
-        "tests/purecap/capatomic_lowram.S",
-        "tests/purecap/capmem.S",
-        "tests/purecap/copypair.S",
-        "tests/purecap/devcap.S",
-        "tests/purecap/csrcap.S",
-        "tests/purecap/stateen_tidc.S",
-        "tests/purecap/jumps.S",
-        "tests/purecap/pairsoak.S",
-        "tests/purecap/pte.S",
-        "tests/purecap/reset.S",
-        "tests/purecap/rvc.S",
-        "tests/purecap/traps.S",
-        "tests/purecap/tvec.S",
-        "tests/purecap/xepc.S",
-        "tests/purecap/yaddr.S",
-        "tests/purecap/ybounds.S",
-        "tests/purecap/yhi.S",
-        "tests/purecap/yinspect.S",
-        "tests/purecap/ypermc.S",
-        "tests/purecap/yseal.S",
-        "tests/purecap/zylg.S",
-        "tests/csr/csr_envcfg_y.S",
-        "tests/csr/csr_medeleg.S",
-        "tests/csr/csr_pmm.S",
-        "tests/csr/csr_svyrg.S",
-        "tests/purecap/svyrg_store.S",
-        "tests/purecap/svyrg_order.S",
-        "tests/purecap/svyrg_load.S",
-        "tests/purecap/svyrg_base.S",
-        "tests/purecap/tagrt.S",
-        "tests/purecap/tagsoak.S",
-        "tests/purecap/capsoak.S",
-        "tests/purecap/capsoak_sv39.S",
-        "tests/purecap/cbo.S",
-        "tests/purecap/misaligned.S",
-        "tests/vector/vec_unit_v128.S",
-        "tests/vector/vec_unit.S",
-        "tests/vector/vec_whole.S",
-        "tests/vector/vec_stride.S",
-        "tests/vector/vec_index.S",
-        "tests/vector/vec_ff.S",
-        "tests/vector/vec_seg.S",
-        "tests/vector/vec_x0.S",
-        "tests/vector/vec_tags.S",
-        "tests/vector/vec_order.S",
-        "tests/vector/vec_restart.S",
-        "tests/vector/vec_sv39.S",
-        "tests/vector/vec_sv39_va.S",
-        "tests/vector/vec_u.S",
-        "tests/vector/vec_device.S",
-        "tests/vector/vec_prep.S",
-        "tests/vector/vec_reuse.S",
-        "tests/vector/vec_sweep.S",
-        "tests/vector/vec_tile.S",
-    ),
     "hybridcap": (
         "tests/purecap/asr.S",
         "tests/purecap/capatomic.S",
@@ -13009,10 +12942,8 @@ RVY_DIRECTED_TAG_LANES: dict[str, CocotbRunConfig] = {
 
 
 def rvy_directed_lane(profile: str, source: str) -> str:
-    """Return the lane of a directed program: purecap is the unnamed profile."""
+    """Return the profile-qualified lane for a directed program."""
     program = Path(source).stem
-    if profile == "purecap":
-        return f"rvy_directed_{program}"
     return f"rvy_directed_{profile}_{program}"
 
 
@@ -13035,7 +12966,6 @@ RVY_DIRECTED_VECTOR_ENV = (("COCOTB_MAX_CYCLES", "2000000"),)
 
 RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
     "rvy0": "rvy0",
-    "purecap": "purecap",
     "hybrid": "hybrid",
     "hybridcap": "hybrid",
 }
@@ -13245,13 +13175,13 @@ RVY_DIRECTED_RULED_CONSOLES: dict[str, frozenset[str]] = {
     "tests/hybrid/h_pm_ddc.S": frozenset({"hybrid"}),
     "tests/hybrid/h_pm_end.S": frozenset({"hybrid"}),
     "tests/hybrid/h_pm_modesw.S": frozenset({"hybrid"}),
-    "tests/purecap/capatomic_lowram.S": frozenset({"hybridcap", "purecap"}),
-    "tests/purecap/devcap.S": frozenset({"hybridcap", "purecap"}),
+    "tests/purecap/capatomic_lowram.S": frozenset({"hybridcap"}),
+    "tests/purecap/devcap.S": frozenset({"hybridcap"}),
     "tests/vector/h_vec_misaligned.S": frozenset({"hybrid"}),
     "tests/vector/h_vec_pm.S": frozenset({"hybrid"}),
     "tests/vector/h_vec_pm_end.S": frozenset({"hybrid"}),
     "tests/vector/h_vec_seg.S": frozenset({"hybrid"}),
-    "tests/vector/vec_seg.S": frozenset({"hybridcap", "purecap"}),
+    "tests/vector/vec_seg.S": frozenset({"hybridcap"}),
 }
 
 
@@ -13368,9 +13298,7 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
                 ),
             ),
             hybrid_incompatible_reason=(
-                HYBRID_INCOMPATIBLE_PURECAP_DIRECTED
-                if _profile == "purecap"
-                else (HYBRID_INCOMPATIBLE_RVY0_DIRECTED if _profile == "rvy0" else "")
+                HYBRID_INCOMPATIBLE_RVY0_DIRECTED if _profile == "rvy0" else ""
             ),
         )
 
@@ -14378,7 +14306,7 @@ class CocotbRunner:
             raise ValueError("FROST_PURECAP must be 0 or 1")
         if value == "1" and profile == "rvy0":
             raise ValueError("FROST_PURECAP=1 needs RVY hardware")
-        return value == "1" or (not value and profile == "purecap")
+        return value == "1"
 
     def _hybrid_app_build(self) -> bool:
         """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).

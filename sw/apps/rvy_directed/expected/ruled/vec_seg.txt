@@ -1,6 +1,6 @@
 Copyright (c) 2026 John Goodacre.
 
-vec_seg (purecap, hybridcap): ruled expectation for FROST
+vec_seg (hybridcap): ruled expectation for FROST
 
 Ruling: a vector segment access checks every field of a segment against its
 authority before it accesses any field of it.

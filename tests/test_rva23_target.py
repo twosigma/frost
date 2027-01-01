@@ -529,6 +529,12 @@ def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
             "default FROST_DDR",
         ),
         ("manifest", "device_tree.isa", "rv64i", "DT ISA string"),
+        (
+            "manifest",
+            "device_tree.memory_size",
+            1 << 30,
+            "DT DDR bytes below the tag table",
+        ),
         ("manifest", "limitations", [], "tracked qualification gaps"),
         ("tests", "commands.testrig.3", "128", "TestRIG command"),
         (
@@ -1168,7 +1174,7 @@ def test_readmes_quote_the_ordered_signatures() -> None:
         assert f"| {name}/ |" in sw_readme or f"| `{name}/` |" in sw_readme
 
 
-def test_bound_companions() -> None:
+def test_bound_companions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cross-check the separate vector, sparse, scalar and ACT routes."""
     from cocotb_tests.vector import arch_signature as arch
 
@@ -1208,9 +1214,15 @@ def test_bound_companions() -> None:
     )
     assert arch.WITNESSES["Zvknc"] - arch.WITNESSES["Zvkn"] == {"CLMUL", "CLMULH"}
     assert arch.WITNESSES["Zvkng"] - arch.WITNESSES["Zvkn"] == {"GHASH", "GMUL"}
-    words = [0x34112F, 0x80000000, 32, 0, 32, 0, 16, 0, 8, 0, 4, 0, 12, 0, 16, 0]
+    # The vector fixture advertises both V and Y in misa.
+    words = [0x134112F, 0x80000000, 32, 0, 32, 0, 16, 0, 8, 0, 4, 0, 12, 0, 16, 0]
     for value in results.values():
         words.extend((value >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+    monkeypatch.setattr(arch, "RVY", False)
+    arch.verify([words[0] ^ (1 << 24), *words[1:]], 256)
+    with pytest.raises(AssertionError, match="misa"):
+        arch.verify(words, 256)
+    monkeypatch.setattr(arch, "RVY", True)
     arch.verify(words, 256)
     for idx in (0, 2, 4, 12, 14, *range(16, len(words), 8)):
         broken = words.copy()

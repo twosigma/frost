@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check the purecap and hybrid option combinations in the builds and RTL."""
+"""Check paired RVY options in the builds and RTL."""
 
 import os
 import subprocess
@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 STEER = "+define+FROST_MOV_LOAD_STEER=1"
 HYBRID = "+define+FROST_RVY_HYBRID=1"
-STEER_MESSAGE = "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
+PAIR_MESSAGE = "FROST_RVY=1 needs FROST_RVY_HYBRID=1"
 
 
 @pytest.mark.parametrize("makefile", ["tests", "hw/sim/native"])
@@ -32,15 +32,15 @@ STEER_MESSAGE = "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
     ("arguments", "message"),
     [
         ("", ""),
-        ("+define+FROST_RVY=1", ""),
+        ("+define+FROST_RVY=1", PAIR_MESSAGE),
         (STEER, ""),
         ("-GVECTOR=1", ""),
-        (f"+define+FROST_RVY=1 {STEER} +define+FROST_MOV_LOAD_STEER=0", ""),
-        (f"+define+FROST_RVY=1 {STEER}", STEER_MESSAGE),
+        (f"+define+FROST_RVY=1 {STEER} +define+FROST_MOV_LOAD_STEER=0", PAIR_MESSAGE),
+        (f"+define+FROST_RVY=1 {STEER}", PAIR_MESSAGE),
         (f"+define+FROST_RVY=1 {HYBRID} {STEER}", ""),
         ("-DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DFROST_MOV_LOAD_STEER=1", ""),
-        ("-DFROST_RVY=1 -DFROST_MOV_LOAD_STEER=1 -Wno-fatal", STEER_MESSAGE),
-        ("+define+FROST_RVY=1 -GVECTOR=1", ""),
+        ("-DFROST_RVY=1 -DFROST_MOV_LOAD_STEER=1 -Wno-fatal", PAIR_MESSAGE),
+        ("+define+FROST_RVY=1 -GVECTOR=1", PAIR_MESSAGE),
     ],
 )
 def test_makefiles_refuse_options_with_rvy(
@@ -116,15 +116,16 @@ def test_design_refuses_mov_load_steer_with_rvy(
 @pytest.mark.parametrize(
     ("rvy", "hybrid", "present", "refused"),
     [
-        ("1", "0", "", False),
+        ("1", "0", "", True),
+        ("0", "1", "", True),
         ("0", "0", "FROST_MOV_LOAD_STEER=1", False),
-        ("1", "0", "FROST_MOV_LOAD_STEER=0", False),
+        ("1", "0", "FROST_MOV_LOAD_STEER=0", True),
         ("1", "0", "FROST_MOV_LOAD_STEER=1", True),
         ("1", "0", "FROST_MOV_LOAD_STEER", True),
         ("1", "1", "FROST_MOV_LOAD_STEER=1", False),
     ],
 )
-def test_synthesis_refuses_mov_load_steer_with_rvy(
+def test_synthesis_requires_paired_rvy_defines(
     rvy: str, hybrid: str, present: str, refused: bool, tmp_path: Path
 ) -> None:
     """Check an existing FROST_MOV_LOAD_STEER define in the Vivado fileset."""
@@ -143,7 +144,10 @@ def test_synthesis_refuses_mov_load_steer_with_rvy(
         ["tclsh", str(harness)], text=True, capture_output=True, timeout=30
     )
     if refused:
-        assert result.returncode != 0 and STEER_MESSAGE in result.stderr
+        assert (
+            result.returncode != 0
+            and "FROST_RVY and FROST_RVY_HYBRID must match" in result.stderr
+        )
     else:
         assert result.returncode == 0 and "accepted" in result.stdout, result.stderr
 
@@ -225,3 +229,18 @@ def test_refuse_mismatched_rvy_selection(setting: str, args: str) -> None:
 
     with pytest.raises(ValueError, match="FROST_RVY"):
         resolve_rvy_args(args, {"FROST_RVY": setting})
+
+
+def test_reader_options_use_the_same_pair() -> None:
+    """Raw reader flags and the single environment choice cannot disagree."""
+    from sim_rvy import reader_defines
+
+    pair = ("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1")
+    assert reader_defines((), {}) == pair
+    assert reader_defines(pair, {"FROST_RVY": "1"}) == pair
+    assert reader_defines(("-DOTHER",), {"FROST_RVY": "0"}) == ("-DOTHER",)
+    for flags in (pair[:1], pair[1:], ("-DFROST_RVY=0",)):
+        with pytest.raises(ValueError, match="FROST_RVY"):
+            reader_defines(flags, {})
+    with pytest.raises(ValueError, match="conflicts"):
+        reader_defines(pair, {"FROST_RVY": "0"})

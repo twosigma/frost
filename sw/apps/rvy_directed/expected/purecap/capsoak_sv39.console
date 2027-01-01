@@ -1,5 +1,0 @@
-capsoak_sv39: random accesses against a model, S-mode under Sv39
-  PASS: return from S-mode
-  PASS: DDR window
-  PASS: DDR: evicted lines read back at once
-<<PASS>>

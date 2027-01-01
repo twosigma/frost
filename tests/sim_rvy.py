@@ -49,8 +49,7 @@ def _definitions(args: str) -> dict[str, str]:
 def resolve_rvy_args(args: str, env: Mapping[str, str]) -> str:
     """Append the hybrid pair by default. An off build omits both HDL defines.
 
-    Existing direct Verilator callers may still select the purecap-only design
-    explicitly. The simulation setting itself only selects hybrid or off.
+    Raw HDL options must describe a supported pair.
     """
     setting = env.get(_RVY)
     if setting not in (None, "0", "1"):
@@ -58,8 +57,12 @@ def resolve_rvy_args(args: str, env: Mapping[str, str]) -> str:
     values = _definitions(args)
     if _HYBRID in values and _RVY not in values:
         raise ValueError("FROST_RVY_HYBRID=1 needs FROST_RVY=1")
+    if _RVY in values and _HYBRID not in values:
+        raise ValueError("FROST_RVY=1 needs FROST_RVY_HYBRID=1")
+    if _HYBRID in env:
+        raise ValueError("Use only FROST_RVY=0 or 1 to select the simulation design")
     if _RVY in values:
-        if setting == "0" or (setting == "1" and _HYBRID not in values):
+        if setting == "0":
             raise ValueError(
                 f"FROST_RVY={setting} conflicts with FROST_VERILATOR_EXTRA_ARGS"
             )
@@ -67,6 +70,12 @@ def resolve_rvy_args(args: str, env: Mapping[str, str]) -> str:
     if setting == "0":
         return args
     return " ".join((args, *HYBRID_DEFINES)).strip()
+
+
+def reader_defines(options: tuple[str, ...], env: Mapping[str, str]) -> tuple[str, ...]:
+    """Select the same RVY profile for Yosys and explicit Slang tops as for simulation."""
+    resolved = resolve_rvy_args(" ".join(options), env)
+    return tuple(flag.replace("+define+", "-D") for flag in resolved.split())
 
 
 def rvy_enabled(args: str) -> bool:

@@ -2335,12 +2335,11 @@ def test_application_snapshot_leaves_out_documentation(
     ("arguments", "enabled"),
     [
         ((), False),
-        (("+define+FROST_RVY=1",), True),
-        (("-DFROST_RVY=1",), True),
-        (("-DFROST_ENABLE_FD=0", "+define+A=2+FROST_RVY=1"), True),
-        (("+define+FROST_RVY=0",), False),
-        (("+define+FROST_RVY",), False),
-        (("+define+FROST_RVY=1", "-DFROST_RVY=0"), False),
+        (("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1"), True),
+        (
+            ("-DFROST_ENABLE_FD=0", "+define+A=2+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"),
+            True,
+        ),
         (("+define+FROST_RVY=1+FROST_RVY_HYBRID=1",), True),
     ],
 )
@@ -2355,7 +2354,6 @@ def test_rvy_design_enabled_reads_the_define(
     ("arguments", "profile"),
     [
         ((), "rvy0"),
-        (("+define+FROST_RVY=1",), "purecap"),
         (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
         (("-DFROST_RVY_HYBRID=1", "+define+A=2+FROST_RVY=1"), "hybrid"),
     ],
@@ -2371,6 +2369,11 @@ def test_rvy_design_profile_reads_both_defines(
     "arguments",
     [
         ("+define+FROST_RVY_HYBRID=1",),
+        ("+define+FROST_RVY=1",),
+        ("-DFROST_RVY=1",),
+        ("+define+FROST_RVY=0",),
+        ("+define+FROST_RVY",),
+        ("+define+FROST_RVY=1", "-DFROST_RVY=0"),
         ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1", "-DFROST_RVY=0"),
         ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=0"),
         ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID"),
@@ -2389,8 +2392,8 @@ def test_rvy_design_profile_rejects_what_does_not_build(
     [
         ("", None, False),
         ("-DFROST_ENABLE_FD=0", None, False),
-        ("+define+FROST_RVY=1", None, True),
-        ("+define+FROST_RVY=1", "0", False),
+        ("+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1", None, False),
+        ("+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1", "0", False),
         ("", "1", True),
     ],
 )

@@ -1031,15 +1031,15 @@ def test_purecap_assembly_names_the_hybrid_design(hybrid: str) -> None:
         text=True,
         timeout=TEST_PROCESS_TIMEOUT_S,
     )
-    if hybrid == "2":
+    if hybrid in ("0", "2"):
         assert result.returncode != 0
-        assert "FROST_PURECAP_HYBRID must be 0 or 1" in result.stderr
+        assert "FROST_PURECAP_HYBRID must be 1" in result.stderr
         return
     assert result.returncode == 0, result.stdout + result.stderr
     flags = result.stdout.split()
     assert "-Wa,--defsym,FROST_PURECAP=1" in flags
-    assert ("-Wa,--defsym,FROST_PURECAP_HYBRID=1" in flags) == (hybrid == "1")
-    assert flags[-1].endswith("_zyhybrid") == (hybrid == "1")
+    assert "-Wa,--defsym,FROST_PURECAP_HYBRID=1" in flags
+    assert flags[-1].endswith("_zyhybrid")
 
 
 def test_rvy_link_bound_on_the_whole_2g_bank() -> None:

@@ -126,7 +126,7 @@ the ADDI. The source's capability cannot authorize that load.
 `cpu_ooo`'s `MOV_LOAD_STEER` parameter also matches
 `add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
 under the same qualification and with all three registers nonzero. It is on
-by default in ordinary and hybrid builds. A purecap-only build refuses it.
+by default with and without RVY.
 In a hybrid build ID selects `rs` only in integer pointer mode, where the
 address is unchanged and DDC authorizes the load. In capability pointer
 mode LD must read the untagged result in `rd`. A pointer mode switch or

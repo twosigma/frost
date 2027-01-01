@@ -7908,14 +7908,14 @@ def test_matrix_case_coverage(key: str, bad: str) -> None:
     assert hw.isa_probe_verdict(corrupted, ISA_RUN_ID, "present", 32, 7)[0]
 
 
-@pytest.mark.parametrize("purecap_only", [False, True], ids=["plain", "purecap-only"])
+@pytest.mark.parametrize("rvy", [False, True], ids=["plain", "hybrid"])
 def test_recorded_scalar_design_needs_no_design_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    purecap_only: bool,
+    rvy: bool,
 ) -> None:
-    """The record decides the vector default, and a purecap-only design refuses."""
+    """Recorded scalar designs select the correct default for either RVY setting."""
     monkeypatch.setattr(hw, "DEFAULT_RVY", True)
     monkeypatch.delenv("FROST_PURECAP", raising=False)
     fake_repo = tmp_path / "repo"
@@ -7932,8 +7932,9 @@ def test_recorded_scalar_design_needs_no_design_options(
         bit,
         vector=False,
         vlen=0,
-        cpu_clock_hz=100_000_000 if purecap_only else 200_000_000,
-        rvy=purecap_only,
+        cpu_clock_hz=100_000_000 if rvy else 200_000_000,
+        rvy=rvy,
+        rvy_hybrid=rvy,
     )
     stages: list[str] = []
 
@@ -7947,21 +7948,15 @@ def test_recorded_scalar_design_needs_no_design_options(
     monkeypatch.setattr(hw, "run_uart_stage", fake_uart)
     argv = ["runner", "--repo", str(fake_repo), "--board", "vcu118", "hello_world"]
     monkeypatch.setattr(hw.sys, "argv", argv)
-    if purecap_only:
-        with pytest.raises(SystemExit):
-            hw.main()
-        assert "purecap-only RVY design" in capsys.readouterr().err
-        assert not stages
-    else:
-        assert hw.main() == 0
-        assert stages == ["hello_world"]
+    assert hw.main() == 0
+    assert stages == ["hello_world"]
 
 
 @pytest.mark.parametrize(
     "board, options, expected_env",
     [
         ("x3", [], None),
-        ("x3", ["--no-rvy-hybrid"], None),
+        ("x3", ["--no-rvy"], None),
         ("vcu118", [], "125000000"),
         ("vcu118", ["--no-vector"], "100000000"),
     ],

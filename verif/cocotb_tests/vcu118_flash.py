@@ -359,7 +359,7 @@ def build_image(signature: bool = False, *, vector: bool = False) -> Image:
             [
                 sys.executable,
                 ROOT / "fpga/flash/make_flash_image.py",
-                "--no-rvy-hybrid",
+                "--no-rvy",
                 *(["--vector"] if vector else []),
                 "--output",
                 out,

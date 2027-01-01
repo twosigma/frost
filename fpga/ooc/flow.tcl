@@ -105,10 +105,10 @@ proc validate_case_projection {fields approval} {
         if {$h < 2 || $h > 7 || $value ni {0 1}} {error "unsupported $key"}
     }
     set rvy [expr {[dict exists $cfg rvy] ? [dict get $cfg rvy] : 0}]
-    if {$rvy ni {0 1 2}} {error "unsupported rvy"}
+    if {$rvy ni {0 2}} {error "unsupported rvy option"}
     set defs [rows defines]
-    set want_rvy [expr {$rvy in {1 2}}]
-    set want_hybrid [expr {$rvy == 2}]
+    set want_rvy [expr {$rvy == 2}]
+    set want_hybrid $want_rvy
     if {[llength [lsearch -all -regexp $defs {^FROST_RVY(=|$)}]] != $want_rvy ||
         ($want_rvy && [lsearch -exact $defs FROST_RVY=1] < 0)} {
         error "rvy option"

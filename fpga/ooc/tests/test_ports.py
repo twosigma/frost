@@ -1099,7 +1099,7 @@ def test_flow_accepts_option_defines(tmp_path, options):
         (2, {"rvy": 0}, ["FROST_RVY=1"], "rvy option"),
         (2, {"rvy": 1}, [], "rvy option"),
         (2, {"rvy": 2}, ["FROST_RVY=1"], "rvy option"),
-        (2, {"rvy": 1}, ["FROST_RVY=1"], "OOC_RVY"),
+        (2, {"rvy": 2}, ["FROST_RVY=1", "FROST_RVY_HYBRID=1"], "OOC_RVY"),
     ],
 )
 def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
@@ -1110,7 +1110,7 @@ def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
     assert reason in stopped.value.stderr
 
 
-@pytest.mark.parametrize("rvy", [0, 1, 2])
+@pytest.mark.parametrize("rvy", [0, 2])
 def test_rvy_shells_and_flow(receiver, tmp_path, rvy):
     """Render every shell with RVY off, purecap and hybrid, and check flow rules."""
     f, modules = receiver

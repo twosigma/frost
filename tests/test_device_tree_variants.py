@@ -74,7 +74,6 @@ def test_committed_trees_are_the_generated_trees() -> None:
     }
     assert committed == {
         "integer": "frost_vcu118.dts",
-        "purecap": "frost_vcu118_purecap.dts",
     }
     for name, file_name in committed.items():
         assert generator.generate(name) == (DTS_DIRECTORY / file_name).read_text(), (
@@ -94,27 +93,13 @@ def test_integer_tree_lists_no_rvy_extension() -> None:
         assert isa.startswith("rv64imafdc_")
 
 
-def test_purecap_tree_advertises_the_rvy_build() -> None:
-    """The purecap list is the integer list less c and ssnpm, plus the RVY names."""
-    generator = _generator()
-    _, integer = generator.advertised("integer")
-    isa, purecap = generator.advertised("purecap", svyrg=False)
-    assert set(integer) - set(purecap) == {"c", "ssnpm"}
-    assert set(purecap) - set(integer) == {"y", "zca", "zylg"}
-    assert isa.startswith("rv64imafdy_zfa_")
-    assert "_zbs_zca_zcb_zcmop_zkt_zylg_smaia_" in isa
-    assert [e for e in purecap if e in integer] == [e for e in integer if e in purecap]
-    # RV64Y has no Zcd, and the purecap build has no pointer masking.
-    assert not {"c", "zcd", "ssnpm", "zyhybrid"} & set(purecap)
-
-
 def test_hybrid_linux_tree_keeps_compressed_floating_point() -> None:
     """Integer pointer mode has Zcd and Ssnpm: the hybrid tree lists c, zcd, ssnpm."""
     generator = _generator()
-    _, purecap = generator.advertised("purecap", svyrg=False)
+    _, integer = generator.advertised("integer", svyrg=False)
     isa, hybrid = generator.advertised("hybrid-linux", svyrg=False)
-    assert set(hybrid) - set(purecap) == {"c", "ssnpm", "zcd", "zyhybrid"}
-    assert set(purecap) <= set(hybrid)
+    assert set(hybrid) - set(integer) == {"y", "zca", "zcd", "zylg", "zyhybrid"}
+    assert set(integer) <= set(hybrid)
     assert isa.startswith("rv64imafdcy_zfa_")
 
 
@@ -195,7 +180,7 @@ def test_svyrg_follows_one_setting_in_rvy_trees_only() -> None:
 def test_rvy_memory_node_ends_below_the_tag_table() -> None:
     """An RVY tree declares the DDR4 less its top 1/128."""
     generator = _generator()
-    for name in ("purecap", "hybrid-linux"):
+    for name in ("hybrid-linux",):
         source = generator.generate(name)
         assert "0x00000000 0x7f000000>;" in source
         assert '/include/ "frost_vcu118.dts"' in source
@@ -215,7 +200,7 @@ def test_compiled_rvy_trees_differ_from_the_integer_tree_as_described(
         tmp_path / "frost_vcu118.dts", tmp_path / "committed.dtb"
     )
     integer_lines = _decompile(tmp_path / "integer.dtb")
-    for name in ("purecap", "hybrid-linux"):
+    for name in ("hybrid-linux",):
         source = tmp_path / f"{name}.dts"
         source.write_text(generator.generate(name))
         _compile(source, tmp_path / f"{name}.dtb")
@@ -234,7 +219,7 @@ def test_cpu_clock_tree_replaces_the_five_cpu_clock_properties() -> None:
     generator = _generator()
     base = (DTS_DIRECTORY / "frost_vcu118.dts").read_text()
     assert len(re.findall(r"(?:timebase|clock)-frequency = <200000000>;", base)) == 5
-    for name in ("integer", "purecap"):
+    for name in ("integer", "hybrid-linux"):
         source = generator.with_cpu_clock(name, 100_000_000)
         assert "/include/" not in source
         assert "<200000000>" not in source
@@ -243,18 +228,24 @@ def test_cpu_clock_tree_replaces_the_five_cpu_clock_properties() -> None:
         )
         assert "spi-max-frequency = <20000000>;" in source
     with pytest.raises(generator.DescriptionError):
-        generator.with_cpu_clock("purecap", 1 << 32)
+        generator.with_cpu_clock("hybrid-linux", 1 << 32)
 
 
 @pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
-@pytest.mark.parametrize("name", ("integer", "purecap"))
-def test_cpu_clock_tree_compiles_to_the_committed_tree_but_its_clocks(
+@pytest.mark.parametrize("name", ("integer", "hybrid-linux"))
+def test_cpu_clock_tree_compiles_to_the_original_tree_but_its_clocks(
     name: str, tmp_path: Path
 ) -> None:
-    """At the rated clock the tree is the committed blob; at another, only clocks move."""
+    """At the rated clock the tree is unchanged. Only clocks move at another setting."""
     generator = _generator()
     committed_name = generator.VARIANTS[name].committed_name
-    committed = _compile(DTS_DIRECTORY / committed_name, tmp_path / "committed.dtb")
+    if committed_name is None:
+        shutil.copy(DTS_DIRECTORY / "frost_vcu118.dts", tmp_path)
+        original = tmp_path / "generated.dts"
+        original.write_text(generator.generate(name))
+    else:
+        original = DTS_DIRECTORY / committed_name
+    committed = _compile(original, tmp_path / "committed.dtb")
     rated = tmp_path / "rated.dts"
     rated.write_text(generator.with_cpu_clock(name, 200_000_000))
     assert _compile(rated, tmp_path / "rated.dtb") == committed

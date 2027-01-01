@@ -42,6 +42,7 @@ from frost_boot_image import (  # type: ignore[import-not-found]  # noqa: E402
 )
 from zvvm import Profile as MatrixProfile, publication_policy  # type: ignore[import-not-found]  # noqa: E402
 from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
+    add_rvy_options,
     VCU118_DEFAULT_VECTOR_VLEN,
     VCU118_VECTOR_VLENS,
     verify_dtb_rvy_hybrid,
@@ -172,7 +173,7 @@ def build_flash_image(
                 zvvm_policy=publication_policy(os.environ, zvvm),
             )
             if rvy_hybrid is not None:
-                verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source))
+                verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source), rvy=rvy_hybrid)
             verify_dtb_below_tag_table(payload, isa, "vcu118", str(source))
         header = make_header(
             int(part["load_addr"]),
@@ -204,14 +205,9 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Use the VCU118 vector DTB for the selected VLEN when --dtb is omitted "
-        "(default: on, but off with --no-rvy-hybrid)",
+        "(default: on, but off with --no-rvy)",
     )
-    parser.add_argument(
-        "--rvy-hybrid",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Pack for the RVY hybrid design, build.py's default; --no-rvy-hybrid packs for an image built with --no-rvy",
-    )
+    add_rvy_options(parser, default=True)
     parser.add_argument(
         "--vlen",
         type=int,
@@ -220,7 +216,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.vector is None:
-        args.vector = args.rvy_hybrid
+        args.vector = args.rvy
     if args.vlen is not None and not args.vector:
         parser.error("--vlen requires --vector")
     components = {
@@ -241,7 +237,7 @@ def main() -> None:
             vector=args.vector,
             vlen=args.vlen,
             zvvm=args.zvvm,
-            rvy_hybrid=args.rvy_hybrid,
+            rvy_hybrid=args.rvy,
         )
     except (ValueError, OSError) as error:
         parser.error(str(error))

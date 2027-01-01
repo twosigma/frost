@@ -21,5 +21,3 @@ On FROST every check must pass in both builds:
   <<PASS>>
 
 expected/ruled/csr_pmm.console holds these lines for rvy0 and hybrid.
-The purecap build has no ruled difference: PMM reads zero there on the model
-and on FROST.

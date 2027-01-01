@@ -190,7 +190,7 @@ class Case:
             ),
             ("bf16", f.has_bf16 and h == 6, (0, 1, 2)),
             ("bf16_rolling", self.bf16 in (1, 2) and self.width in (256, 512), (0, 1)),
-            ("rvy", f.has_rvy, (0, 1, 2) if f.has_rvy_hybrid else (0, 1)),
+            ("rvy", f.has_rvy, (0, 2) if f.has_rvy_hybrid else (0,)),
             *(
                 (
                     name,
@@ -263,7 +263,7 @@ class Case:
             (self.h == 6 and f.has_vector_events, "HAS_VECTOR_EVENTS"),
             (self.h == 9 and self.overlap == 0, "SERIAL_WRITE"),
             (self.h in (2, 5, 6, 9) and f.has_uncached_pbmt, "HAS_UNCACHED_PBMT"),
-            (self.h in (1, 2, 3, 4, 5, 7, 8, 9) and self.rvy in (1, 2), "RVY"),
+            (self.h in (1, 2, 3, 4, 5, 7, 8, 9) and self.rvy == 2, "RVY"),
             (self.h in (6, 8) and self.rvy == 2, "RVY_HYBRID"),
         ):
             if enabled:
@@ -286,10 +286,8 @@ class Case:
             value = getattr(self, option)
             if value is not None:
                 defines.extend(f"{m}={int(value in on)}" for m, on in macros.items())
-        if self.rvy in (1, 2):
-            defines.append("FROST_RVY=1")
         if self.rvy == 2:
-            defines.append("FROST_RVY_HYBRID=1")
+            defines.extend(("FROST_RVY=1", "FROST_RVY_HYBRID=1"))
         return defines, params
 
     def edit(self, name, text):

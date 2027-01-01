@@ -531,11 +531,10 @@ def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
     """Bind the software checkout, loaded image and configured hardware."""
     from fpga.coremark_results import ddr_clock_mhz
     from fpga.load_software.load_software import (
-        DEFAULT_RVY,
         board_clock_freq,
         board_ddr_bytes,
     )
-    from fpga.common.vcu118_metadata import read_bitstream_sidecar
+    from fpga.common.vcu118_metadata import check_image_completion
 
     repo = args.repo.resolve()
     suite = repo / "sw/apps/coremark_pro/coremark-pro"
@@ -558,26 +557,32 @@ def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
     upstream = git(suite, "rev-parse", "HEAD")
     if upstream != git(repo, "rev-parse", "HEAD:sw/apps/coremark_pro/coremark-pro"):
         raise ValueError("CoreMark-PRO must match the pinned submodule")
-    # A VCU118 image's record gives its clock. Without one, a submission runs
-    # the loader's design (FROST_LINUX_RVY_HYBRID, else the default), which on
-    # VCU118 has the vector unit when it is the RVY hybrid design or when
-    # --loader-extra=--vector is passed (--official accepts only that extra).
+    image = check_image_completion(args.image, args.board, require_verified=True)
+    if image is None:
+        raise ValueError("a submission requires a verified image")
+    rvy = bool(image.get("rvy", False))
+    vector = image["vector"]
     setting = os.environ.get("FROST_LINUX_RVY_HYBRID", "").strip()
     if setting not in ("", "0", "1"):
         raise ValueError("FROST_LINUX_RVY_HYBRID must be 0 or 1")
-    rvy_hybrid = setting == "1" if setting else DEFAULT_RVY
-    image = read_bitstream_sidecar(args.image) if args.board == "vcu118" else None
+    if setting and setting != str(int(rvy)):
+        raise ValueError("FROST_LINUX_RVY_HYBRID conflicts with the verified image")
+    if (args.board == "x3" or "--vector" in args.loader_extra) and not vector:
+        raise ValueError("submission requires a vector image")
     clock, _ = board_clock_freq(
         args.board,
-        vector=rvy_hybrid or "--vector" in args.loader_extra,
-        rvy_hybrid=rvy_hybrid,
-        recorded=None if image is None else int(image["cpu_clock_hz"]),
+        vector=vector,
+        rvy_hybrid=rvy,
+        rvy=rvy,
+        recorded=int(image["cpu_clock_hz"]) if args.board == "vcu118" else None,
     )
     return {
         "started_utc": datetime.now(UTC).isoformat(),
         "commit": git(repo, "rev-parse", "HEAD"),
         "upstream_commit": upstream,
         "image_sha256": file_hash(args.image),
+        "rvy": rvy,
+        "vector": vector,
         "image_commit": git(
             repo,
             "rev-parse",
@@ -744,6 +749,9 @@ def run_submission(
     record: dict[str, Any],
 ) -> None:
     """Follow certify-process and wcertify-% with a separate load per run."""
+    loader_options = ["--ddr", "--rvy" if record["rvy"] else "--no-rvy"]
+    if args.board == "vcu118":
+        loader_options.append("--vector" if record["vector"] else "--no-vector")
     output = args.official
     output.mkdir(mode=0o700, parents=True)
     builds: dict[str, Any] = {}
@@ -768,7 +776,7 @@ def run_submission(
                     app,
                     mode,
                     timeout,
-                    ["--ddr", *args.loader_extra],
+                    loader_options,
                     target,
                     submission_iters=count,
                 )

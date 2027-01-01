@@ -1,6 +1,6 @@
 Copyright (c) 2026 John Goodacre.
 
-devcap (purecap, hybridcap): ruled expectation for FROST
+devcap (hybridcap): ruled expectation for FROST
 
 Ruling: LY and SY may use cached DDR and low RAM only, the memory that keeps a
 tag for each granule. On a device page they are an access fault, load (5) or

@@ -747,7 +747,7 @@ def expected_counts(c, f):
         input_bits, output_bits = DDR31_ADDRESS_BITS[c.h]
         bi += input_bits
         bo += output_bits
-    if c.rvy in (1, 2):
+    if c.rvy == 2:
         if c.h == 2:
             ni += 4
             no += 7
@@ -934,7 +934,7 @@ def associations(c, f, modules, text, defines):
         + (1 if f.has_vector_events and c.h == 6 else 0)
         + (1 if f.has_uncached_pbmt and c.h in (2, 5, 6) else 0)
         + (2 if f.has_uncached_pbmt and c.h == 9 else 0)
-        + (1 if c.rvy in (1, 2) and c.h in (1, 2, 5, 7, 8) else 0)
+        + (1 if c.rvy == 2 and c.h in (1, 2, 5, 7, 8) else 0)
         + (3 if c.rvy == 2 and c.h == 6 else 0)
         + (1 if c.rvy == 2 and c.h == 8 else 0),
         "direct ports",
@@ -1285,7 +1285,7 @@ def owner_checks(c, f, plan):
     if f.has_pairing:
         checks[c.top]["riscv_pkg::PairBranchFallthrough"] = int(c.pairing != 0)
     if c.rvy is not None:
-        checks[c.top]["riscv_pkg::RVY"] = int(c.rvy in (1, 2))
+        checks[c.top]["riscv_pkg::RVY"] = int(c.rvy == 2)
         if f.has_rvy_hybrid:
             checks[c.top]["riscv_pkg::RvyHybridDefined"] = int(c.rvy == 2)
     if c.h not in (6, 9) and f.has_keys:

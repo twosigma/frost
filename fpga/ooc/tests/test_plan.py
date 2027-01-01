@@ -1509,15 +1509,15 @@ def test_nonvector_cut_rejects_matrix_option(h):
         Case(h, zvvm_tile=1).flags(EVERY)
 
 
-@pytest.mark.parametrize("rvy", [0, 1, 2])
+@pytest.mark.parametrize("rvy", [0, 2])
 def test_rvy_option_defines_and_projections(tmp_path, rvy):
     """RVY modes pass explicit defines and keep default scalar bytes unchanged."""
     for h in (1, 2, 4, 5, 6, 7, 8, 9):
         c = Case(h, rvy=rvy)
         defs, _ = c.flags(EVERY)
-        assert ("FROST_RVY=1" in defs) == (rvy in (1, 2))
+        assert ("FROST_RVY=1" in defs) == (rvy == 2)
         assert ("FROST_RVY_HYBRID=1" in defs) == (rvy == 2)
-        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (1, 2, 4, 5, 7, 8, 9))
+        assert ("OOC_RVY" in defs) == (rvy == 2 and h in (1, 2, 4, 5, 7, 8, 9))
         assert ("OOC_RVY_HYBRID" in defs) == (rvy == 2 and h in (6, 8))
         assert not any(d == "FROST_RVY=0" or d == "FROST_RVY_HYBRID=0" for d in defs)
     for name, port in (
@@ -1535,7 +1535,7 @@ def test_rvy_option_defines_and_projections(tmp_path, rvy):
     with pytest.raises(ValueError, match="unsupported rvy=2"):
         Case(2, rvy=2).flags(replace(EVERY, has_rvy=True, has_rvy_hybrid=False))
     with pytest.raises(ValueError, match="unsupported rvy=1"):
-        Case(2, rvy=1).flags(replace(EVERY, has_rvy=False, has_rvy_hybrid=False))
+        Case(2, rvy=1).flags(EVERY)
     with pytest.raises(ValueError, match="unsupported rvy=3"):
         Case(2, rvy=3).flags(EVERY)
     case = staged_case(tmp_path, Case(2, rvy=rvy))

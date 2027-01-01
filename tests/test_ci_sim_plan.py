@@ -119,8 +119,12 @@ def _synthetic_stage1_profiles(
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY=1",),
-            slang_defines=("FROST_RVY=1",),
+            verilator_extra_args=(
+                "+define+FROST_RVY=1",
+                "+define+FROST_RVY_HYBRID=1",
+                "-GVECTOR=0",
+            ),
+            slang_defines=("FROST_RVY=1", "FROST_RVY_HYBRID=1"),
             supports_vector=False,
             software_abi="rv64y_purecap",
         ),
@@ -473,7 +477,7 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
     assert len(sec_scalar["tier2_matrix"]["include"]) == 1
     t2_row = sec_scalar["tier2_matrix"]["include"][0]
     assert t2_row["config_profile"] == "rvy-purecap"
-    assert t2_row["slang_defines"] == "FROST_RVY=1"
+    assert t2_row["slang_defines"] == "FROST_RVY=1 FROST_RVY_HYBRID=1"
     assert t2_row["profile_env"] == {}
     for row in rows_scalar:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
@@ -628,7 +632,7 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
     )
     assert len(t3["tier2_weekly_matrix"]["include"]) == 1
     t2_weekly_row = t3["tier2_weekly_matrix"]["include"][0]
-    assert t2_weekly_row["slang_defines"] == "FROST_RVY=1"
+    assert t2_weekly_row["slang_defines"] == "FROST_RVY=1 FROST_RVY_HYBRID=1"
     assert t2_weekly_row["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
     for key in (
         "tier3_verilator_matrix",

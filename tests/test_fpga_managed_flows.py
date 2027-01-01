@@ -3587,7 +3587,7 @@ def test_bf16_program_loads_on_x3_only() -> None:
             "vec_bf16_test is not supported on vcu118",
         ),
         (
-            ["vcu118", "vec_arith_test"],
+            ["vcu118", "vec_arith_test", "--no-vector"],
             "vec_arith_test is not supported on vcu118"
             " (pass --vector for a VCU118 vector build)",
         ),
@@ -3868,7 +3868,7 @@ def test_loader_vector_options_build_expected_make_vars(
             "--vec-advertise requires a nonzero --vlen",
         ),
         (
-            ["vcu118", "vec_state_test", "--vec-advertise"],
+            ["vcu118", "vec_state_test", "--no-vector", "--vec-advertise"],
             None,
             "--vec-advertise requires a nonzero --vlen",
         ),
@@ -4129,7 +4129,11 @@ def test_vec_state_test_vlen_and_advertise_reach_program_and_build_identity(
         ],
         ["x3", "vec_state_test", "--vlen", "256", "--vec-advertise", "--skip-build"],
     ):
-        monkeypatch.setattr(sys, "argv", ["load_software.py", *bad_argv])
+        # The exact name lets the loader validate against the device record
+        # before touching the cable.
+        monkeypatch.setattr(
+            sys, "argv", ["load_software.py", *bad_argv, "--target-exact", TARGET]
+        )
         with pytest.raises(SystemExit) as rejected:
             loader.main()
         assert rejected.value.code == 2
@@ -4466,7 +4470,10 @@ def test_vcu118_vector_loader_options_and_clocks(
             ["x3", "hello_world", "--no-vector"],
             "--no-vector is only supported for vcu118",
         ),
-        (["vcu118", "vec_arith_test"], "vec_arith_test is not supported on vcu118"),
+        (
+            ["vcu118", "vec_arith_test", "--no-vector"],
+            "vec_arith_test is not supported on vcu118",
+        ),
         (["vcu118", "--list-targets", "--vector"], "cannot be combined"),
         (
             ["vcu118", "linux_boot", "--vlen", "128", "--build-only"],
@@ -4600,7 +4607,7 @@ def test_vcu118_software_takes_the_recorded_clock(
 
 @pytest.mark.parametrize(
     "option, hybrid, clock",
-    (("--no-rvy-hybrid", False, 100_000_000), ("--no-vector", True, 200_000_000)),
+    (("--no-rvy", False, 100_000_000), ("--no-vector", True, 200_000_000)),
 )
 def test_vcu118_scalar_build_reads_the_boards_record_first(
     vcu118_project: Path,
@@ -4646,7 +4653,7 @@ def test_vcu118_vector_record_without_rvy_takes_one_clock(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("app", ("hello_world", "linux_boot"))
-@pytest.mark.parametrize("option", (None, "--rvy-hybrid", "--no-rvy-hybrid"))
+@pytest.mark.parametrize("option", (None, "--rvy", "--no-rvy"))
 @pytest.mark.parametrize("hybrid", (False, True))
 def test_vcu118_software_takes_the_recorded_rvy_design(
     vcu118_project: Path,
@@ -4675,7 +4682,7 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
     monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
     options = ["--vector", "--build-only", *([option] if option else [])]
     monkeypatch.setattr(sys, "argv", ["load", "vcu118", app, *options])
-    if option is None or (option == "--rvy-hybrid") is hybrid:
+    if option is None or (option == "--rvy") is hybrid:
         loader.main()
         assert builds == [hybrid]
         return
@@ -4692,10 +4699,10 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
     (
         ("vcu118", [], True, True, 125_000_000),
         ("vcu118", ["--no-vector"], True, False, 100_000_000),
-        ("vcu118", ["--no-rvy-hybrid"], False, False, 200_000_000),
-        ("vcu118", ["--no-rvy-hybrid", "--vector"], False, True, 100_000_000),
+        ("vcu118", ["--no-rvy"], False, False, 200_000_000),
+        ("vcu118", ["--no-rvy", "--vector"], False, True, 100_000_000),
         ("x3", [], True, False, 322_265_625),
-        ("x3", ["--no-rvy-hybrid"], False, False, 322_265_625),
+        ("x3", ["--no-rvy"], False, False, 322_265_625),
     ),
 )
 def test_loader_defaults_to_the_default_design(
@@ -4726,13 +4733,11 @@ def test_loader_defaults_to_the_default_design(
     assert builds == [(clock, hybrid, vector)]
 
 
-@pytest.mark.parametrize("rvy, hybrid", ((True, True), (True, False), (False, False)))
-def test_x3_loader_keeps_the_same_clock_with_and_without_rvy(
-    rvy: bool, hybrid: bool
-) -> None:
-    """The X3 rated clock does not change for RVY hybrid, purecap, or plain."""
+@pytest.mark.parametrize("rvy", [True, False])
+def test_x3_loader_keeps_the_same_clock_with_and_without_rvy(rvy: bool) -> None:
+    """The X3 rated clock is the same with and without RVY."""
     expected = int(loader.BOARD_CONFIG["x3"]["clock_freq"])
-    assert loader.board_clock_freq("x3", {}, rvy=rvy, rvy_hybrid=hybrid) == (
+    assert loader.board_clock_freq("x3", {}, rvy=rvy, rvy_hybrid=rvy) == (
         expected,
         False,
     )
@@ -4744,7 +4749,7 @@ def test_hybrid_design_refuses_the_whole_ddr_walk(
     """These diagnostics reach the capability tag table, where accesses fault."""
     monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
     for name in ("ddr_walk", "x3_ecc_capture_order"):
-        argv = ["load", "x3", name, "--build-only", "--rvy-hybrid"]
+        argv = ["load", "x3", name, "--build-only", "--rvy"]
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as rejected:
             loader.main()
@@ -4783,7 +4788,7 @@ def test_hybrid_programs_end_below_the_tag_table(
     assert not environments
 
 
-# The record build.py writes for a --no-rvy-hybrid VCU118 bitstream.
+# The record build.py writes for a --no-rvy VCU118 image.
 PURECAP_ONLY_RECORD = {
     "vector": True,
     "vlen": 256,
@@ -4793,50 +4798,22 @@ PURECAP_ONLY_RECORD = {
 }
 
 
-@pytest.mark.parametrize(
-    "app, purecap, refused",
-    (
-        ("hello_world", None, "set FROST_PURECAP=1"),
-        ("linux_boot", "1", "runs integer software"),
-        ("opensbi_smoke", "1", "runs integer software"),
-        ("hello_world", "1", None),
-    ),
-)
-def test_recorded_purecap_only_design_takes_purecap_programs(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    app: str,
-    purecap: str | None,
-    refused: str | None,
+@pytest.mark.parametrize("purecap", ["0", "1"])
+def test_recorded_capability_only_image_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], purecap: str
 ) -> None:
-    """A purecap-only bitstream runs purecap code, and no integer software."""
+    """Neither program ABI restores support for an unpaired image."""
     monkeypatch.setattr(
         loader, "read_vcu118_bitstream_metadata", lambda _root: PURECAP_ONLY_RECORD
     )
-    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
-    for name in ("FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID", "FROST_PURECAP"):
-        monkeypatch.delenv(name, raising=False)
-    if purecap is not None:
-        monkeypatch.setenv("FROST_PURECAP", purecap)
-    builds: list[tuple[bool, bool]] = []
-
-    def compile_app(*_args: Any, **build: Any) -> bool:
-        builds.append(
-            (build.get("rvy_hybrid", False), build.get("purecap_only", False))
-        )
-        return True
-
-    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
-    argv = ["load", "vcu118", app, "--build-only", "--no-rvy-hybrid", "--vector"]
-    monkeypatch.setattr(sys, "argv", argv)
-    if refused is None:
-        loader.main()
-        assert builds == [(False, True)]
-        return
+    monkeypatch.setenv("FROST_PURECAP", purecap)
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **k: pytest.fail("compiled")
+    )
+    monkeypatch.setattr(sys, "argv", ["load", "vcu118", "hello_world", "--build-only"])
     with pytest.raises(SystemExit):
         loader.main()
-    assert refused in capsys.readouterr().err
-    assert not builds
+    assert "rvy and rvy_hybrid must match" in capsys.readouterr().err
 
 
 INTEGER_STAMP = {"CFLAGS": "-O3", "LINKER_SCRIPT": "../../common/link.ld"}
@@ -4847,35 +4824,28 @@ ASSEMBLY_STAMP = {"ASM_FLAGS": "", "LINKER_SCRIPT": "../../common/link.ld"}
 
 
 @pytest.mark.parametrize(
-    "stamp, rvy_hybrid, purecap_only, refused",
+    "stamp, rvy_hybrid, refused",
     (
-        (INTEGER_STAMP, False, False, None),
-        (INTEGER_STAMP, False, None, None),
-        (INTEGER_STAMP, True, False, "not built for an RVY design"),
-        (INTEGER_STAMP, False, True, "holds an integer image"),
-        (HYBRID_STAMP, True, False, None),
-        (HYBRID_STAMP, False, False, "not built for a design without RVY"),
-        (ASSEMBLY_STAMP, True, False, None),
-        (ASSEMBLY_STAMP, False, True, "holds an integer image"),
-        (PURECAP_STAMP, False, True, None),
-        (PURECAP_STAMP, False, None, None),
-        (PURECAP_STAMP, False, False, "a design without RVY does not run"),
-        (PURECAP_STAMP, True, False, "the RVY hybrid design does not run"),
-        (HYBRID_START_STAMP, True, False, None),
-        (HYBRID_START_STAMP, False, True, "the purecap-only RVY design does not run"),
+        (INTEGER_STAMP, False, None),
+        (INTEGER_STAMP, True, "not built for an RVY design"),
+        (HYBRID_STAMP, True, None),
+        (HYBRID_STAMP, False, "not built for a design without RVY"),
+        (ASSEMBLY_STAMP, True, None),
+        (ASSEMBLY_STAMP, False, None),
+        (PURECAP_STAMP, False, "requires RVY and hybrid startup"),
+        (PURECAP_STAMP, True, "requires RVY and hybrid startup"),
+        (HYBRID_START_STAMP, True, None),
+        (HYBRID_START_STAMP, False, "requires RVY and hybrid startup"),
     ),
 )
 def test_image_design_must_match(
     tmp_path: Path,
     stamp: dict[str, str],
     rvy_hybrid: bool,
-    purecap_only: bool | None,
     refused: str | None,
 ) -> None:
     """A build stamp tells which designs run its image."""
-    error = loader.image_design_error(
-        tmp_path, stamp, rvy_hybrid=rvy_hybrid, purecap_only=purecap_only
-    )
+    error = loader.image_design_error(tmp_path, stamp, rvy_hybrid=rvy_hybrid)
     if refused is None:
         assert error is None
     else:
@@ -5164,7 +5134,6 @@ def test_vcu118_target_state_isolation(
 @pytest.mark.parametrize(
     "width,options,reason",
     [
-        (128, [], "pass --vector"),
         (128, ["--no-vector"], "pass --vector"),
         (0, ["--vector"], "is scalar"),
         (0, ["--vlen", "128"], "requires --vlen 0"),
@@ -5303,7 +5272,7 @@ def test_vcu118_offline_image_and_dtb_verification(
             mp.setattr(
                 sys,
                 "argv",
-                ["load_software.py", "vcu118", app, "--vector", "--build-only"],
+                ["load_software.py", "vcu118", app, "--build-only"],
             )
             loader.main()
     assert firmware_settings == [
@@ -5370,7 +5339,7 @@ def test_vcu118_offline_image_and_dtb_verification(
             in capsys.readouterr().err
         )
 
-    # 3. Refusal paths: mismatched --vlen, omitted --vector, scalar --no-vector,
+    # 3. Refusal paths: mismatched --vlen, explicit --no-vector,
     # mismatched FROST_LINUX_VLEN, mismatched FROST_LINUX_DTB, and mismatched prebuilt sw_ddr.mem.
     dtb_128 = _minimal_isa_dtb(tmp_path, "dtb128", vector=True, vlen=128)
     dtb_256 = _minimal_isa_dtb(tmp_path, "dtb256", vector=True, vlen=256)
@@ -5386,11 +5355,6 @@ def test_vcu118_offline_image_and_dtb_verification(
             ["vcu118", "vec_fp_test", "--vector", "--vlen", "256", "--build-only"],
             {},
             "does not match recorded VCU118 bitstream VLEN 128",
-        ),
-        (
-            ["vcu118", "linux_boot", "--build-only"],
-            {},
-            "recorded VCU118 bitstream is a vector build (VLEN=128); pass --vector",
         ),
         (
             ["vcu118", "linux_boot", "--no-vector", "--build-only"],
@@ -5859,3 +5823,84 @@ def test_prebuilt_image_limit(tmp_path: Path) -> None:
         stream.write("00000013\n")
     with pytest.raises(ValueError, match="sw.txt exceeds"):
         loader.validate_prebuilt_app(app, 1, "bram", True)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "purecap"), [(False, False), (True, False), (True, True), (False, True)]
+)
+def test_program_abi_and_hardware_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, enabled: bool, purecap: bool
+) -> None:
+    """Select the ABI independently and ignore a simulation's tag memory."""
+    seen = []
+
+    def make(
+        command: list[str], *, env: dict[str, str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        seen.append(env)
+        for file in ("sw.txt", "sw.mem"):
+            (tmp_path / file).touch()
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(loader.subprocess, "run", make)
+    monkeypatch.setenv("FROST_PURECAP", str(int(purecap)))
+    monkeypatch.setenv("FROST_RVY_HYBRID", "1")
+    monkeypatch.setenv("FROST_RVY_EXTERNAL_TAGS", "1")
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY_EXTERNAL_TAGS=1"
+    )
+    if purecap and not enabled:
+        with pytest.raises(ValueError, match="requires RVY"):
+            loader.compile_app_for_board(
+                "hello_world", tmp_path, 100000000, 0, rvy_hybrid=False
+            )
+        assert not seen
+        return
+    assert loader.compile_app_for_board(
+        "hello_world", tmp_path, 100000000, 0, rvy_hybrid=enabled
+    )
+    assert len(seen) == 2
+    for environment in seen:
+        assert environment["FROST_PURECAP"] == str(int(purecap))
+        assert environment["FROST_RVY"] == str(int(enabled))
+        assert environment.get("FROST_RVY_HYBRID") == ("1" if enabled else None)
+        assert "FROST_RVY_EXTERNAL_TAGS" not in environment
+        assert "FROST_VERILATOR_EXTRA_ARGS" not in environment
+
+
+@pytest.mark.parametrize("mode", ["--skip-build", "--build-only"])
+def test_legacy_scalar_record_overrides_omitted_defaults(
+    vcu118_project: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Even with the hybrid default, an older scalar image means RVY off."""
+    root = vcu118_project
+    (root / "sw/apps/hello_world").mkdir()
+    image = _write_vcu118_image(root / "fpga/build/vcu118/work", 0)
+    profile = programmer.read_image_sidecar(image.with_suffix(".bit.json"))
+    assert "rvy" not in profile and "rvy_hybrid" not in profile
+    loader.Vcu118Target(root, TARGET).record(image, profile)
+    monkeypatch.setattr(loader, "DEFAULT_RVY", True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", root)
+    monkeypatch.setattr(loader, "_read_build_config", lambda *_: INTEGER_STAMP)
+    monkeypatch.setattr(
+        loader,
+        "compile_app_for_board",
+        lambda *a, **k: not k.get("rvy_hybrid") and not k.get("vector"),
+    )
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    monkeypatch.setattr(loader, "run_vivado", lambda cmd: None)
+    clocks = []
+
+    def check(_dir: Path, clock: int, *a: Any, **kw: Any) -> dict[str, str]:
+        clocks.append(clock)
+        assert not kw.get("tag_table")
+        return {"buildConfigSha256": "0" * 64}
+
+    monkeypatch.setattr(loader, "validate_prebuilt_app", check)
+    for name in ("FROST_CPU_CLK_HZ", "FROST_PURECAP", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["load", "vcu118", "hello_world", mode, "--target-exact", TARGET]
+    )
+    loader.main()
+    assert clocks == [loader.VCU118_CLK_HZ]

@@ -326,6 +326,8 @@ def _parse_x3_netlist_config(raw: bytes) -> dict[str, Any]:
     for key in ("rvy", "rvy_hybrid"):
         if type(config[key]) is not int or config[key] not in (0, 1):
             raise ValueError(f"X3 {key} must be 0 or 1")
+    if config["rvy"] != config["rvy_hybrid"]:
+        raise ValueError("X3 rvy and rvy_hybrid must match")
     if config["perf_counters"] not in (0, 1):
         raise ValueError("X3 perf_counters must be 0 or 1")
     if not isinstance(config["debug_ila"], bool):
