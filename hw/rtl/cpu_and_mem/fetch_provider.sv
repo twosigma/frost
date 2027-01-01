@@ -246,11 +246,16 @@ module fetch_provider #(
   // boundary whose next page faults and is presented by the uncached provider.
   // An unresolved ask already reloads. Its stale PA cannot change providers
   // and discard a fault when the translation becomes valid again.
-  logic retarget_now, provider_handoff;
+  //
+  // Only an owed request compares its faulted VA, so the live lookup and the
+  // owed one each have a retarget term that needs no o_instr_valid.
+  logic retarget_now, retarget_live, retarget_owed, provider_handoff;
   assign provider_handoff = ask_pa_valid_q && i_pa_valid &&
       (CACHED_PROVIDER == load_cached0) && !owns_line0;
-  assign retarget_now = (!accepted_prev_q && !i_fetch_replay_consume && (i_pc != pc_prev_q)) ||
-      i_retarget || provider_handoff || (!o_instr_valid && ask_fault0_q && (i_pc != ask_q));
+  assign retarget_live = (!accepted_prev_q && !i_fetch_replay_consume && (i_pc != pc_prev_q)) ||
+      i_retarget || provider_handoff;
+  assign retarget_owed = retarget_live || (ask_fault0_q && (i_pc != ask_q));
+  assign retarget_now = o_instr_valid ? retarget_live : retarget_owed;
 
   // Use the same next request for state update and publication matching.
   // An unresolved physical request re-samples the live translation below.
@@ -446,13 +451,13 @@ module fetch_provider #(
   logic [LineSbBits-1:0] vs_sb_q[VictimLines];
   logic [31:0] direct_data_q[WordsPerLine][VictimLines];
   logic [SbWidth-1:0] direct_sb_q[WordsPerLine][VictimLines];
-  (* keep = "true" *) logic clean_present0, clean_present1;
-  (* keep = "true" *) logic error_present0, error_present1;
+  logic clean_present0, clean_present1;
+  logic error_present0, error_present1;
   logic present0, present1;
   wire [DirectIndexBits-1:0] direct_idx0 = win_line0[DirectIndexBits-1:0];
   wire [DirectIndexBits-1:0] direct_idx1 = win_line1[DirectIndexBits-1:0];
-  // Compare both fault-record parities in parallel with a balanced tree, then
-  // select by the query line's parity bit.
+  // Compare both fault-record parities with the live lines in parallel with a
+  // balanced tree, then select by the query line's parity bit.
   (* keep = "true" *) logic [1:0][LineCmpChunks-1:0] win0_err_eq_l1, win1_err_eq_l1;
   (* keep = "true" *) logic [1:0][LineCmpGroups-1:0] win0_err_eq_l2, win1_err_eq_l2;
   logic [1:0] win0_err_match, win1_err_match;
@@ -463,9 +468,9 @@ module fetch_provider #(
           (LineAddrBits - FirstBit < LineCmpChunkBits) ?
           (LineAddrBits - FirstBit) : LineCmpChunkBits;
       assign win0_err_eq_l1[p][chunk] =
-          slot_line_q[p][FirstBit+:ChunkWidth] == win_line0[FirstBit+:ChunkWidth];
+          slot_line_q[p][FirstBit+:ChunkWidth] == load_line0[FirstBit+:ChunkWidth];
       assign win1_err_eq_l1[p][chunk] =
-          slot_line_q[p][FirstBit+:ChunkWidth] == win_line1[FirstBit+:ChunkWidth];
+          slot_line_q[p][FirstBit+:ChunkWidth] == load_pa1_line[FirstBit+:ChunkWidth];
     end
     for (genvar grp = 0; grp < LineCmpGroups; grp++) begin : gen_grp
       localparam int unsigned FirstChunk = grp * LineCmpGroupBits;
@@ -490,18 +495,37 @@ module fetch_provider #(
       assign win1_err_match[p] = slot_valid_q[p] && slot_error_q[p] && (&win1_err_eq_l2[p]);
     end
   end
-  assign error_present0 = !retarget_now && (win_line0[0] ? win0_err_match[1] : win0_err_match[0]);
-  assign error_present1 = !retarget_now && (win_line1[0] ? win1_err_match[1] : win1_err_match[0]);
+  // o_instr_valid arrives late, after an invalidation. Look up the live and the
+  // owed request side by side and let it select between the results instead of
+  // between the addresses. The owed lines are the registered fill candidates:
+  // word 0 has the candidate of its own parity, and word 1 shares that line
+  // unless the request straddles.
+  logic live_error0, live_error1, live_clean0, live_clean1;
+  logic owed_error0, owed_error1;
+  logic [1:0] cand_clean, cand_error;
+  wire [DirectIndexBits-1:0] live_idx0 = load_line0[DirectIndexBits-1:0];
+  wire [DirectIndexBits-1:0] live_idx1 = load_pa1_line[DirectIndexBits-1:0];
+  wire owed_parity0 = ask_pa0_q[OffsetBits];
+  wire owed_parity1 = owed_parity0 ^ ask_straddle_q;
+  assign live_error0 = !retarget_live && (load_line0[0] ? win0_err_match[1] : win0_err_match[0]);
+  assign live_error1 = !retarget_live &&
+      (load_pa1_line[0] ? win1_err_match[1] : win1_err_match[0]);
+  assign owed_error0 = !retarget_owed && cand_error[owed_parity0];
+  assign owed_error1 = !retarget_owed && cand_error[owed_parity1];
   // Separate clean data hits from fault records so readiness combines them in
   // one final stage. An expiring error record supplies neither bytes nor fault.
-  assign clean_present0 = DIRECT_LOOKUP ? (vs_valid_q[direct_idx0] && direct_tag_match(
-      vs_line_q[direct_idx0], win_line0
-  )) : slot_valid_q[win_line0[0]] && !slot_error_q[win_line0[0]] &&
-      slot_line_q[win_line0[0]] == win_line0;
-  assign clean_present1 = DIRECT_LOOKUP ? (vs_valid_q[direct_idx1] && direct_tag_match(
-      vs_line_q[direct_idx1], win_line1
-  )) : slot_valid_q[win_line1[0]] && !slot_error_q[win_line1[0]] &&
-      slot_line_q[win_line1[0]] == win_line1;
+  assign live_clean0 = DIRECT_LOOKUP ? (vs_valid_q[live_idx0] && direct_tag_match(
+      vs_line_q[live_idx0], load_line0
+  )) : slot_valid_q[load_line0[0]] && !slot_error_q[load_line0[0]] &&
+      slot_line_q[load_line0[0]] == load_line0;
+  assign live_clean1 = DIRECT_LOOKUP ? (vs_valid_q[live_idx1] && direct_tag_match(
+      vs_line_q[live_idx1], load_pa1_line
+  )) : slot_valid_q[load_pa1_line[0]] && !slot_error_q[load_pa1_line[0]] &&
+      slot_line_q[load_pa1_line[0]] == load_pa1_line;
+  assign error_present0 = o_instr_valid ? live_error0 : owed_error0;
+  assign error_present1 = o_instr_valid ? live_error1 : owed_error1;
+  assign clean_present0 = o_instr_valid ? live_clean0 : cand_clean[owed_parity0];
+  assign clean_present1 = o_instr_valid ? live_clean1 : cand_clean[owed_parity1];
   assign present0 = error_present0 || clean_present0;
   assign present1 = error_present1 || clean_present1;
 
@@ -636,41 +660,67 @@ module fetch_provider #(
   // ===========================================================================
   // Window readiness (computed for the presented ask, registered with its tag)
   // ===========================================================================
-  logic fetch_high;
-  assign fetch_high = CACHED_PROVIDER == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+  logic load_high, fetch_high;
+  assign load_high  = CACHED_PROVIDER == load_cached0;
+  assign fetch_high = o_instr_valid ? load_high : owns_line0;
 
   // A faulted word needs no line (its bytes are never used); an unresolved
   // pair forms no window at all.
   //
   // Sequential realignment can consume only word 0 at a fetch-line boundary.
   // A request that needs word 1 waits for its bytes or fault as well. The
-  // requirement follows the same live/held selection as both physical words.
+  // requirement belongs to the same live or owed request as both words.
   // Independently report word-1 availability with the response so IF can
   // retain a predicted window when both words are already resident.
   // A straddling window may prefetch the next line within this tier.
   localparam int unsigned RealignOffsetBits = $clog2(FETCH_LINE_BYTES);
-  logic window_ready, same_tier_ready;
   logic window_fault0, window_fault1;
   logic window_short;
   assign window_short  = &fetch_pa0[RealignOffsetBits-1:2];
   assign window_fault0 = fetch_fault0 || error_present0;
   assign window_fault1 = fetch_fault1 || error_present1;
-  if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
-    assign same_tier_ready = fetch_high && fetch_pa_valid &&
-        (window_fault0 ||
-         (clean_present0 &&
-          (!fetch_need_word1 || fetch_fault1 || error_present1 || clean_present1)));
-  end else begin : gen_ready_pair
-    assign same_tier_ready = fetch_high && fetch_pa_valid &&
-        (window_fault0 ||
-         (clean_present0 &&
-          ((window_short && !fetch_need_word1) ||
-           fetch_fault1 || error_present1 || clean_present1)));
-  end
-  // In a split window fetch_high identifies the word-0 owner. The other
-  // provider contributes word 1, including any bus error on that read.
-  assign window_ready = fetch_split ? fetch_pa_valid && (fetch_high ? present0 : present1) :
-      same_tier_ready;
+  // word1_optional: word 0 alone completes the request. A line-aligned window
+  // holds both words in one line unless it is short, so only the request's
+  // own need for word 1 matters there.
+  function automatic logic words_ready(input logic high, input logic split,
+                                       input logic word1_optional, input logic fault0,
+                                       input logic error0, input logic clean0, input logic fault1,
+                                       input logic error1, input logic clean1);
+    // In a split window high identifies the word-0 owner. The other provider
+    // contributes word 1, including any bus error on that read.
+    if (split) words_ready = high ? error0 || clean0 : error1 || clean1;
+    else
+      words_ready = high &&
+          (fault0 || error0 || (clean0 && (word1_optional || fault1 || error1 || clean1)));
+  endfunction
+
+  // A live window samples the same request as ask_load. An owed window is
+  // publishable only without retarget, which replaces even an unchanged VA's
+  // translation. Readiness then implies ask_pa_valid_q, so ask_load is false
+  // and the owed request remains owed. No address comparison is needed.
+  // Invalidation separately kills the registered window and its translation.
+  //
+  // IF forms i_need_word1 from this cycle's response validity, so it arrives
+  // last. Decide the live window for both of its values beforehand.
+  localparam bit LineAligned = LINE_BYTES == FETCH_LINE_BYTES;
+  (* keep = "true" *) logic live_pair_ready, live_word0_ready, owed_publishable;
+  logic live_publishable, window_publishable;
+  assign live_pair_ready = i_pa_valid && words_ready(
+      load_high, load_split, 1'b0,
+      i_fault0, live_error0, live_clean0, i_fault1, live_error1, live_clean1
+  );
+  assign live_word0_ready = i_pa_valid && words_ready(
+      load_high, load_split, LineAligned || (&i_pa0[RealignOffsetBits-1:2]),
+      i_fault0, live_error0, live_clean0, i_fault1, live_error1, live_clean1
+  );
+  assign live_publishable = live_pair_ready || (live_word0_ready && !i_need_word1);
+  assign owed_publishable = ask_pa_valid_q && !retarget_owed && words_ready(
+      owns_line0, ask_split_q,
+      !ask_need_word1_q && (LineAligned || (&ask_pa0_q[RealignOffsetBits-1:2])),
+      ask_fault0_q, cand_error[owed_parity0], cand_clean[owed_parity0],
+      ask_fault1_q, cand_error[owed_parity1], cand_clean[owed_parity1]
+  );
+  assign window_publishable = o_instr_valid ? live_publishable : owed_publishable;
 
 `ifndef SYNTHESIS
   // Line-aligned readiness relies on a non-short window's two words sharing
@@ -694,13 +744,6 @@ module fetch_provider #(
   end
 `endif
 
-  // A live window samples the same request as ask_load. A held window is
-  // publishable only without retarget, which replaces even an unchanged VA's
-  // translation. Readiness then implies ask_pa_valid_q, so ask_load is false
-  // and the held request remains owed. No address comparison is needed.
-  // Invalidation separately kills the registered window and its translation.
-  logic window_publishable;
-  assign window_publishable = window_ready && (o_instr_valid || !retarget_now);
   logic [63:0] ddr_instr_q;
   logic [2*SbWidth-1:0] ddr_sb_pair_q;
   // Register physical-parity metadata with the payload, for timing.
@@ -731,7 +774,9 @@ module fetch_provider #(
       window_ready_q   <= 1'b0;
       pipeline_stall_q <= 1'b0;
     end else begin
-      window_ready_q   <= window_publishable;
+      // An invalidation clears this flop, so its select omits that late term.
+      window_ready_q   <= (window_ready_q && !pipeline_stall_q) ?
+          live_publishable : owed_publishable;
       pipeline_stall_q <= i_pipeline_stall;
     end
     served_addr_q <= fetch_addr;
@@ -819,12 +864,11 @@ module fetch_provider #(
             riscv_pkg::pma_fetch_ok(candidate_pa) &&
             (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(candidate_pa));
       end
-      // Include validity in the tag comparison, for timing.
-      cand_present[p] = DIRECT_LOOKUP ?
-          ((vs_valid_q[cand_line_q[p][DirectIndexBits-1:0]] &&
-            direct_tag_match(vs_line_q[cand_line_q[p][DirectIndexBits-1:0]], cand_line_q[p])) ||
-          (slot_valid_q[p] && slot_error_q[p] && slot_line_q[p] == cand_line_q[p])) :
-          ({slot_valid_q[p], slot_line_q[p]} == {1'b1, cand_line_q[p]});
+      cand_clean[p] = DIRECT_LOOKUP ? vs_valid_q[cand_line_q[p][DirectIndexBits-1:0]] &&
+          direct_tag_match(vs_line_q[cand_line_q[p][DirectIndexBits-1:0]], cand_line_q[p]) :
+          slot_valid_q[p] && !slot_error_q[p] && slot_line_q[p] == cand_line_q[p];
+      cand_error[p] = slot_valid_q[p] && slot_error_q[p] && slot_line_q[p] == cand_line_q[p];
+      cand_present[p] = cand_clean[p] || cand_error[p];
     end
   end
 
@@ -1340,6 +1384,40 @@ module fetch_provider #(
   end
 
 `ifndef SYNTHESIS
+  // Reference: select the request first, then look it up. The results that
+  // o_instr_valid selects must agree.
+  logic window_ready, same_tier_ready;
+  logic [1:0] win_clean_ref, win_error_ref;
+  always_comb begin
+    for (int w = 0; w < 2; w++) begin
+      logic [LineAddrBits-1:0] line_ref;
+      line_ref = (w == 0) ? win_line0 : win_line1;
+      win_clean_ref[w] = DIRECT_LOOKUP ?
+          vs_valid_q[line_ref[DirectIndexBits-1:0]] && direct_tag_match(
+          vs_line_q[line_ref[DirectIndexBits-1:0]], line_ref
+      ) : slot_valid_q[line_ref[0]] && !slot_error_q[line_ref[0]] &&
+          slot_line_q[line_ref[0]] == line_ref;
+      win_error_ref[w] = !retarget_now && slot_valid_q[line_ref[0]] &&
+          slot_error_q[line_ref[0]] && slot_line_q[line_ref[0]] == line_ref;
+    end
+  end
+  assign same_tier_ready = fetch_high && fetch_pa_valid && (fetch_fault0 || win_error_ref[0] ||
+      (win_clean_ref[0] && (fetch_fault1 || win_error_ref[1] || win_clean_ref[1] ||
+       (!fetch_need_word1 && (LineAligned || window_short)))));
+  assign window_ready = fetch_split ? fetch_pa_valid && (fetch_high ?
+      win_error_ref[0] || win_clean_ref[0] : win_error_ref[1] || win_clean_ref[1]) :
+      same_tier_ready;
+  always_ff @(posedge i_clk) begin
+    if (ask_line_next_armed_q && !i_rst && !$isunknown(
+            {clean_present1, clean_present0, error_present1, error_present0,
+                     win_clean_ref, win_error_ref}
+        )) begin
+      p_window_lookup_exact :
+      assert ({clean_present1, clean_present0} == win_clean_ref &&
+              {error_present1, error_present0} == win_error_ref);
+    end
+  end
+
   // Check registered readiness against a retained-window retarget veto and
   // the full served/owed VA comparison after capture.
   logic window_ready_reference_q;
@@ -1570,6 +1648,9 @@ module fetch_provider #(
       assert ((&ask_pa0_q[OffsetBits-1:2]) ||
               (ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] ==
                ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits]));
+      // Each owed word is looked up through a fill candidate.
+      assert (cand_line_q[owed_parity0] == ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] &&
+              cand_line_q[owed_parity1] == ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits]);
       assert (ddr_word0 == direct_data_q[word0_pos[WordSelBits-1:0]][direct_idx0]);
       assert (ddr_word1 == direct_data_q[word1_pos[WordSelBits-1:0]][direct_idx1]);
       assert (ddr_sb0 == direct_sb_q[word0_pos[WordSelBits-1:0]][direct_idx0]);
@@ -1606,7 +1687,13 @@ module fetch_provider #(
   wire f_pair_raw_error1 = slot_valid_q[win_line1[0]] && slot_error_q[win_line1[0]] &&
       slot_line_q[win_line1[0]] == win_line1;
   wire f_pair_same_va = retarget_now && !i_invalidate && i_pc == ask_q;
-  wire f_pair_replace = f_pair_same_va && !o_instr_valid && window_ready &&
+  // The owed pair is ready without an error record, which a retarget expires.
+  wire f_pair_owed_ready = ask_pa_valid_q && words_ready(
+      owns_line0, ask_split_q,
+      !ask_need_word1_q && (LineAligned || (&ask_pa0_q[RealignOffsetBits-1:2])),
+      ask_fault0_q, 1'b0, clean_present0, ask_fault1_q, 1'b0, clean_present1
+  );
+  wire f_pair_replace = f_pair_same_va && !o_instr_valid && f_pair_owed_ready &&
       !window_fault0 && !window_fault1 && i_pa_valid && !i_fault0 && !i_fault1 &&
       (i_pa0 != ask_pa0_q || i_pa1 != ask_pa1_q);
   logic f_pair_invalidated_fault_q;
@@ -1686,6 +1773,10 @@ module fetch_provider #(
     if (f_pair_past_valid && !i_rst) begin
       // Check every pending line, including speculative and borrowed fills.
       p_pair_leading_line : assert (cand_line_q[fill_line0[0]] == fill_line0);
+      // The owed word 1 is looked up through the fill candidate of its parity.
+      p_pair_word1_line :
+      assert (cand_line_q[owed_parity1] == ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] &&
+              ask_pa1_q[OffsetBits] == owed_parity1);
       p_pair_fill0_owner :
       assert (!fill_busy_q[0] || (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
           riscv_pkg::XLEN'({fill_line_q[0], {OffsetBits{1'b0}}}))));
@@ -1852,6 +1943,15 @@ module fetch_provider #(
   always_ff @(posedge i_clk) begin
     f_error_past_valid <= 1'b1;
     if (!f_error_past_valid) assume (i_rst);
+    // Word 1 has the next word's page offset, and off a page's last word it
+    // lies in word 0's page (immu.sv p_word1_same_page).
+    assume (i_pa1[11:2] == 10'(i_pa0[11:2] + 1'b1));
+    if (!(&i_pa0[11:2]))
+      assume (i_pa1[riscv_pkg::PhysAddrBits-1:12] == i_pa0[riscv_pkg::PhysAddrBits-1:12]);
+    // The owed word 1 is looked up through the fill candidate of its parity.
+    if (f_error_past_valid)
+      assert (cand_line_q[owed_parity1] == ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] &&
+              ask_pa1_q[OffsetBits] == owed_parity1);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
 `ifndef FETCH_ACCEPTED
