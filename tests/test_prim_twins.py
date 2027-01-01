@@ -125,9 +125,10 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
 # that adds its check.
 NOT_COVERED: dict[str, str] = {}
 
-# Guards that instantiate no primitive: module attributes, INIT localparams and
+# Guards that instantiate no primitive include attributes, INIT localparams and
 # the selection of an XPM memory. They have no portable twin to compare.
 NON_LOGIC: dict[str, str] = {
+    'cpu_and_mem/cpu/control/trap_unit.sv::nonlogic:(* keep = "true" *)': "preserve the interrupt vector selects",
     'cpu_and_mem/cpu/cpu_ooo/branch_recovery/misprediction_flush_controller.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/csr/csr_file.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",
     'cpu_and_mem/cpu/ex_stage/alu/alu.sv::nonlogic:(* keep_hierarchy = "yes" *)': "module attribute under the macro",

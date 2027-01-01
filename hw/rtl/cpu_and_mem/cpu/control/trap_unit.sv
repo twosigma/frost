@@ -183,7 +183,7 @@ module trap_unit #(
     // Same-cycle OR of trap and all xRET takes, factored before arbitration.
     output logic o_trap_or_xret_taken,
     output logic [XLEN-1:0] o_trap_target,  // Trap vector, xRET/replay PC, or Debug Mode address
-    // Trap-entry target before xRET selection; meaningful on o_trap_taken.
+    // Trap entry excludes the xRET address. Valid on o_trap_taken.
     output logic [XLEN-1:0] o_trap_entry_target,
 
     // Trap-entry data for csr_file
@@ -861,23 +861,17 @@ module trap_unit #(
     low = {1'b0, tvec[5:2]} + {1'b0, offset[5:2]};
     vector_target = {low[4] ? tvec[XLEN-1:6] + 1'b1 : tvec[XLEN-1:6], low[3:0], 2'b00};
   endfunction
-  // Compute both targets before applying the common interrupt veto.
-  // The resume PC uses the entry target on a trap. The redirect
-  // also handles returns. Neither needs the shared take gates.
-  logic [XLEN-1:0] interrupt_target, exception_target, return_target;
-  logic use_return_target;
-  always_comb begin
-    // When an interrupt wins, debug has priority over M, then S.
-    // Only the winning class uses its own vector offset.
-    if (d_request)
-      interrupt_target = i_debug_mode ? i_dbg_go_target : XLEN'(riscv_pkg::DebugParkAddr);
-    else if (m_request)
-      interrupt_target = i_mtvec[1:0] == 2'b01 ?
-          vector_target(i_mtvec, m_vectored_offset) : {i_mtvec[XLEN-1:2], 2'b00};
-    else
-      interrupt_target = i_stvec[1:0] == 2'b01 ?
-          vector_target(i_stvec, s_vectored_offset) : {i_stvec[XLEN-1:2], 2'b00};
+  // Each class can prepare its target from the registered cause before
+  // the live interrupt check. Keep debug above M and M above S, including
+  // when a request withdraws on a return or replay boundary.
+  logic [XLEN-1:0] d_target, m_target, s_target, exception_target, return_target;
+  assign d_target = i_debug_mode ? i_dbg_go_target : XLEN'(riscv_pkg::DebugParkAddr);
+  assign m_target = i_mtvec[1:0] == 2'b01 ?
+      vector_target(i_mtvec, m_vectored_offset) : {i_mtvec[XLEN-1:2], 2'b00};
+  assign s_target = i_stvec[1:0] == 2'b01 ?
+      vector_target(i_stvec, s_vectored_offset) : {i_stvec[XLEN-1:2], 2'b00};
 
+  always_comb begin
     // Replay restarts the instruction. The assist performs it and
     // resumes past it. Either loses to an interrupt at this boundary.
     if (exception_replay) exception_target = exception_pc_q;
@@ -887,16 +881,31 @@ module trap_unit #(
     else if (exception_to_s) exception_target = {i_stvec[XLEN-1:2], 2'b00};
     else exception_target = {i_mtvec[XLEN-1:2], 2'b00};
   end
-  assign o_trap_entry_target = interrupt_ready ? interrupt_target : exception_target;
 
-  // The redirect uses the return address only if neither a trap nor
-  // the re-entry inhibit wins. Retain all bits for the fetch checks.
+  // Only the redirect uses the return address. Prepare both fallbacks
+  // independently of the live source checks, including all address bits.
   assign return_target = i_mret_start ? i_mepc : i_sret_start ? i_sepc : i_dpc;
   (* keep = "true" *) logic return_requested;
   assign return_requested = !exception_pending && !trap_taken_prev &&
       (i_mret_start || i_sret_start || i_dret_start);
-  assign use_return_target = return_requested && !interrupt_ready;
-  assign o_trap_target = use_return_target ? return_target : o_trap_entry_target;
+  logic [XLEN-1:0] sync_target;
+  assign sync_target = return_requested ? return_target : exception_target;
+
+  // Use the ready signals before the shared stall and store-drain gates.
+  // The address remains visible while entry waits for either gate.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic use_m_vector, use_s_vector, use_sync_target;
+  assign use_m_vector = !d_int_take_ready && m_int_take_ready;
+  assign use_s_vector = !d_int_take_ready && !m_int_take_ready && s_int_take_ready;
+  assign use_sync_target = !(d_int_take_ready || m_int_take_ready || s_int_take_ready);
+  logic [XLEN-1:0] selected_vector;
+  assign selected_vector = ({XLEN{d_int_take_ready}} & d_target) |
+                           ({XLEN{use_m_vector}} & m_target) |
+                           ({XLEN{use_s_vector}} & s_target);
+  assign o_trap_entry_target = selected_vector | ({XLEN{use_sync_target}} & exception_target);
+  assign o_trap_target = selected_vector | ({XLEN{use_sync_target}} & sync_target);
 
   // Prepare the masked exception value independently of the interrupt
   // select. Only the cause needs priority among Debug Mode, M and S.
