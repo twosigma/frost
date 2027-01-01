@@ -4377,6 +4377,14 @@ and nonzero `vstart`),
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
 strided runs into spans, as described below.
+At VLEN 128, 256 and 512 the head bench checks the two physical frame
+numbers and their conflict ranges for a word load crossing at byte 4088.
+The head issues one walk at a time. The integrated
+`test_reversed_page_replies` in `vec_unit_memorder_v*` uses the same mapping
+and holds the cached data replies until all sectors from both pages have
+issued. It returns them in reverse order and checks IDs, register bytes,
+write enables and the release of the tracking entry.
+
 The head tests also remap a page during its physical attribute check,
 verify both frames and the retry order of a split access, and switch
 between cached and uncached ports within one segment. They check the
@@ -6025,7 +6033,9 @@ The `vec_unit_memorder_v*`, `vec_unit_offhead_v*` and `vec_fp_vmu_v*` benches
 check retired vector loads with `FROST_VEC_EARLY_LOAD=0` and
 with `FROST_VEC_EARLY_LOAD=1`, the default. They read the setting from the design. With the
 option on, `test_early_load_write_order` requires a younger load into the same
-registers to be answered first and to write last.
+registers to be answered first and to write last. It holds the first
+sector for 128 cycles so a single-sector load can overlap its successor
+at VLEN 128. The remaining requests keep their random delays.
 `test_write_hold_survives_younger_flush` and
 `test_response_error_while_write_held` keep a load's register writes held
 across a younger flush and a response error. The runner applies the same value

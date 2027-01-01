@@ -82,6 +82,86 @@ FU_COMPLETE_FIELDS = [
 ]
 
 
+SPLIT_VPN = 0x400
+SPLIT_FRAMES = (0x83000, 0x83010)
+
+
+def split_leaf(vpn: int, fault: bool = False) -> int:
+    """Return one of two noncontiguous physical frames for the split load."""
+    assert vpn in (SPLIT_VPN, SPLIT_VPN + 1)
+    return pack_struct(
+        PTW_RESP_FIELDS,
+        {
+            "vpn": vpn,
+            "ppn": SPLIT_FRAMES[vpn - SPLIT_VPN],
+            "perm_r": 1,
+            "perm_w": 1,
+            "perm_d": 1,
+            "fault_kind": 2 if fault else 0,
+        },
+    )
+
+
+def check_split_descriptor(head: Any, size: int) -> None:
+    """Check both frame and conflict ranges for a word span starting at 4088."""
+    assert int(head.o_desc_page_offset.value) == 4088
+    assert int(head.o_desc_eew_log2.value) == 2
+    assert int(head.o_desc_first_elem.value) == 0
+    assert int(head.o_desc_last_elem.value) == size // 4 - 1
+    assert int(head.o_desc_free_vmt_on_done.value)
+    for page, ppn in enumerate(SPLIT_FRAMES):
+        assert int(getattr(head, f"o_desc_ppn{page}").value) == ppn
+        seg = getattr(head, f"o_desc_seg{page}")
+        lo, hi = (127, 127) if page == 0 else (0, (size - 9) // 32)
+        assert int(seg.value) == (1 << (len(seg) - 1)) | (ppn << 14) | (lo << 7) | hi
+
+
+class ReversedPageLoad:
+    """Check the head MMU through its attached VMU in the vec_unit bench.
+
+    Only one page walk can be outstanding. Hold the cached data replies
+    until both pages have issued and answer in reverse request order.
+    """
+
+    def __init__(self, size: int) -> None:
+        """Start a translated load of the given number of bytes."""
+        self.size = size
+        self.walks = 0
+        self.leaf: int | None = None
+        self.launched = False
+        self.replies: list[int] = []
+
+    def observe(self, dut: Any) -> None:
+        """Watch accepted walks and the handoff to the retired queue."""
+        if dut.o_walk_req_valid.value and dut.i_walk_req_ready.value:
+            vpn = int(dut.o_walk_vpn.value)
+            assert self.leaf is None and vpn == SPLIT_VPN + self.walks
+            self.leaf = split_leaf(vpn)
+            self.walks += 1
+        head = dut.u_head_mmu
+        if head.o_desc_valid.value:
+            assert self.walks == 2 and self.leaf is None and not self.launched
+            check_split_descriptor(head, self.size)
+            self.launched = True
+
+    def respond(self, pending: list[dict[str, int]]) -> dict[str, int]:
+        """Release the newest sector first, with its own ID and payload."""
+        if self.leaf is not None:
+            leaf, self.leaf = self.leaf, None
+            return {"i_walk_resp_valid": 1, "i_walk_resp": leaf}
+        count = 1 + (self.size - 8 + 31) // 32
+        if pending and len(pending) + len(self.replies) == count:
+            assert self.launched
+            reply = pending.pop()
+            self.replies.append(reply["id"])
+            return {
+                "i_lc_resp_valid": 1,
+                "i_lc_resp_id": reply["id"],
+                "i_lc_resp_data": reply["data"],
+            }
+        return {}
+
+
 @cocotb.test()
 async def test_translation_and_commit(dut: Any) -> None:
     """A stalled walk or SQ prevents launch, and Case C stops before page one."""
@@ -158,17 +238,7 @@ async def test_translation_and_commit(dut: Any) -> None:
                     put(
                         dut,
                         walk_resp_valid=1,
-                        walk_resp=pack_struct(
-                            PTW_RESP_FIELDS,
-                            {
-                                "vpn": vpn,
-                                "ppn": 0x83000 + page * 16,
-                                "perm_r": 1,
-                                "perm_w": 1,
-                                "perm_d": 1,
-                                "fault_kind": 2 if page == fault_page else 0,
-                            },
-                        ),
+                        walk_resp=split_leaf(vpn, page == fault_page),
                     )
                     response = None
                 if commit_at == cycle:
@@ -215,8 +285,7 @@ async def test_translation_and_commit(dut: Any) -> None:
                     assert int(dut.o_desc_first_elem.value) == 0
                     if fault_page < 0:
                         assert commit_at == cycle
-                        assert int(dut.o_desc_last_elem.value) == 3
-                        assert int(dut.o_desc_free_vmt_on_done.value)
+                        check_split_descriptor(dut, 16)
                     else:
                         assert fault_page == 1 and offset == 4088
                         assert int(dut.o_desc_last_elem.value) == 1
