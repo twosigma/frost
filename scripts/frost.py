@@ -114,6 +114,7 @@ TOOL_VERSION_ARGUMENTS = {
     "clang": "LLVM_VERSION",
     "clang_tidy": "LLVM_VERSION",
     "clang_format": "LLVM_VERSION",
+    "rvy_clang": "RVY_LLVM_VERSION",
     "python": "PYTHON_VERSION",
     "gcc": "GCC_VERSION",
     "cmake": "CMAKE_VERSION",
@@ -184,7 +185,16 @@ def install_path(command):
     return {"version": os.path.realpath(resolved) + "\n" + report["version"]}
 
 
+# The RVY compiler is off PATH; its version line names the commit it was
+# built from.
+rvy_llvm = os.environ.get("FROST_RVY_LLVM")
+
 tools = {
+    "rvy_clang": (
+        command_output([os.path.join(rvy_llvm, "bin", "clang"), "--version"])
+        if rvy_llvm
+        else {"error": "FROST_RVY_LLVM is not set"}
+    ),
     "verilator": command_output(["verilator", "--version"]),
     "yosys": command_output(["yosys", "-V"]),
     "sby": command_output(["sby", "--version"]),
@@ -396,15 +406,29 @@ def workflow_command(workflow: str, arguments: Sequence[str]) -> list[str]:
     raise ValueError(f"unknown workflow: {workflow}")
 
 
+def reaches_container(path: str) -> bool:
+    """Return whether a host setting for a directory also works in the container.
+
+    The checkout mounts at /workspace. An empty value names no directory.
+    """
+    return not path or path == "/workspace" or path.startswith("/workspace/")
+
+
 def forwarded_environment_names(
     environment: Mapping[str, str], *, workflow: str = "run"
 ) -> list[str]:
-    """Return the host variables this workflow inherits, sorted by name."""
+    """Return the host variables this workflow inherits, sorted by name.
+
+    The image sets FROST_RVY_LLVM to its own RVY compiler, and a directory of
+    the host would hide that, so the variable is inherited only when
+    ``reaches_container`` accepts it.
+    """
     allowed = FORWARDED_ENV_NAMES.union(WORKFLOW_ENV_NAMES.get(workflow, ()))
     return sorted(
         name
-        for name in environment
-        if name in allowed or name.startswith(FORWARDED_ENV_PREFIXES)
+        for name, value in environment.items()
+        if (name in allowed or name.startswith(FORWARDED_ENV_PREFIXES))
+        and (name != "FROST_RVY_LLVM" or reaches_container(value))
     )
 
 
@@ -1348,6 +1372,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             uid=uid,
             gid=gid,
             environment=os.environ,
+        )
+
+    rvy_llvm = os.environ.get("FROST_RVY_LLVM", "")
+    if not reaches_container(rvy_llvm):
+        print(
+            f"Note: FROST_RVY_LLVM={rvy_llvm} is not forwarded, so the container "
+            "uses the image's RVY compiler",
+            file=sys.stderr,
         )
 
     check_arguments = None

@@ -24,9 +24,27 @@ import subprocess
 
 import pytest
 
+from sw.apps import build_all_apps
+
 SW = Path(__file__).resolve().parents[1] / "sw"
 CC = "riscv64-linux-gcc"
 pytestmark = pytest.mark.skipif(not shutil.which(CC), reason="needs the RV64 toolchain")
+
+
+@pytest.mark.parametrize(("llvm", "built"), (("/opt/rvy-llvm", True), (" ", False)))
+def test_app_builder_builds_cap_test_with_a_compiler(
+    llvm: str,
+    built: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """cap_test requires a configured RVY LLVM compiler."""
+    monkeypatch.setenv("FROST_RVY_LLVM", llvm)
+
+    assert build_all_apps.main(["--list"]) == 0
+
+    selected = capsys.readouterr().out.split("Applications skipped:")[0]
+    assert ("  cap_test\n" in selected) is built
 
 
 def _link(

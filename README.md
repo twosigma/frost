@@ -80,10 +80,10 @@ docker build -t frost .                   # build the toolchain image
 ./scripts/frost.py cocotb hello_world     # simulate the SoC running Hello World
 ```
 
-The first image build compiles GCC, Verilator, Yosys and other tools from source,
-which takes about 75 minutes on GitHub's hosted runners. `frost.py` runs the
-tools inside this image. The last command prints `Frost: Hello, world!` from the
-simulated UART.
+The first image build compiles GCC, Verilator, Yosys, the RVY compiler and other
+tools from source, which takes about two hours on GitHub's hosted runners.
+`frost.py` runs the tools in the image. The last command prints
+`Frost: Hello, world!` from the simulated UART.
 
 `./scripts/frost.py cocotb --list-tests` lists the other programs and the tests
 of single modules. The [native simulator](hw/sim/native/README.md) runs the same
@@ -165,9 +165,9 @@ FROST_VERILATOR_EXTRA_ARGS='+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1' \
   ./scripts/frost.py cocotb rvy_inva_jump
 ```
 
-The Docker image has no compiler for capability programs, so the tests that need
-one do not run in CI. The [tooling guide](docs/tooling.md#rvy-compiler) shows how
-to build one and run a program with it.
+The
+[tooling guide](docs/tooling.md#rvy-compiler) shows how to use the image's RVY
+compiler or build it on the host for FPGA work.
 
 ## Guides
 

@@ -16,19 +16,20 @@
 # FROST_PURECAP=1. The integer GCC build is the default and does not read this
 # file.
 #
-# The purecap build needs the RVY LLVM (clang, lld); point FROST_RVY_LLVM at
-# its install prefix. There is no GNU compiler for RVY. The ELF is still
+# The purecap build needs the RVY LLVM (clang, lld). The Docker image has it
+# and sets FROST_RVY_LLVM to its install prefix; outside the image, set the
+# variable yourself. There is no GNU compiler for RVY. The ELF is still
 # converted by GNU objcopy: llvm-objcopy has neither Verilog output nor
 # --change-addresses, and objcopy does not decode instructions.
 
 ifeq ($(strip $(FROST_RVY_LLVM)),)
 ifneq ($(MAKECMDGOALS),clean)
-$(error FROST_PURECAP=1 needs FROST_RVY_LLVM set to the RVY LLVM install prefix)
+$(error FROST_PURECAP=1 needs FROST_RVY_LLVM set to the RVY LLVM install prefix, as the Docker image does)
 endif
 endif
 
 # Any GNU objcopy that reads 64-bit RISC-V ELF files.
-FROST_PURECAP_OBJCOPY ?= riscv64-unknown-elf-objcopy
+FROST_PURECAP_OBJCOPY ?= $(if $(strip $(RISCV_PREFIX)),$(RISCV_PREFIX)objcopy,riscv64-unknown-elf-objcopy)
 
 CC      := $(FROST_RVY_LLVM)/bin/clang --target=riscv64-unknown-elf
 OBJCOPY := $(FROST_PURECAP_OBJCOPY)

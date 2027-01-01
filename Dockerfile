@@ -64,6 +64,84 @@ RUN git clone https://github.com/chipsalliance/riscv-vector-tests.git /opt/riscv
     && make build \
     && rm -rf .git env/riscv-test-env/.git
 
+# The RVY compiler, which builds programs for capability pointers, builds in
+# its own stage: a change to another tool does not rebuild it, and only its
+# install tree goes into the image. It is the CHERI Alliance LLVM fork that
+# Capabilities Limited maintains, which has no binary release, at one commit of
+# its branch rvy-0910-upstream. It has the RISC-V target only and the tools
+# FROST's builds call, linked into one program, plus compiler-rt's builtins for
+# the two capability ABIs in sw/common/arch.mk.
+FROM ubuntu:26.04 AS rvy_llvm
+ARG RVY_LLVM_VERSION=0fe2e9c432335ff4f98ce92d5e92cc083d1becd0
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates git cmake ninja-build g++ python3 \
+    && rm -rf /var/lib/apt/lists/*
+# One RUN, so that the source and build trees stay out of the build cache.
+# Linking takes the most memory, so it is limited to two links at a time. The
+# one program (LLVM's driver) holds exactly the tools the distribution list
+# names, and their links, such as ld.lld and llvm-strip, install with it.
+RUN git init -q /tmp/rvy-llvm \
+    && cd /tmp/rvy-llvm \
+    && git remote add origin https://github.com/Capabilities-Limited/cheri-alliance-llvm-project.git \
+    && git fetch -q --depth 1 origin ${RVY_LLVM_VERSION} \
+    && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${RVY_LLVM_VERSION}" \
+    && cmake -G Ninja -S llvm -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/rvy-llvm \
+        -DLLVM_ENABLE_PROJECTS="clang;lld" \
+        -DLLVM_TARGETS_TO_BUILD=RISCV \
+        -DLLVM_DEFAULT_TARGET_TRIPLE=riscv64-unknown-elf \
+        -DLLVM_PARALLEL_LINK_JOBS=2 \
+        -DLLVM_TOOL_LLVM_DRIVER_BUILD=ON \
+        -DLLVM_DISTRIBUTION_COMPONENTS="llvm-driver;clang;lld;llvm-ar;llvm-nm;llvm-objcopy;llvm-objdump;llvm-size;clang-resource-headers" \
+        -DLLVM_TOOL_DSYMUTIL_BUILD=OFF -DLLVM_TOOL_LLVM_CGDATA_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_CXXFILT_BUILD=OFF -DLLVM_TOOL_LLVM_DEBUGINFOD_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_DEBUGINFOD_FIND_BUILD=OFF -DLLVM_TOOL_LLVM_DWP_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_GSYMUTIL_BUILD=OFF -DLLVM_TOOL_LLVM_IFS_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_LIBTOOL_DARWIN_BUILD=OFF -DLLVM_TOOL_LLVM_LIPO_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_ML_BUILD=OFF -DLLVM_TOOL_LLVM_MT_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_PROFDATA_BUILD=OFF -DLLVM_TOOL_LLVM_RC_BUILD=OFF \
+        -DLLVM_TOOL_LLVM_READOBJ_BUILD=OFF -DLLVM_TOOL_LLVM_SYMBOLIZER_BUILD=OFF \
+        -DLLVM_TOOL_SANCOV_BUILD=OFF -DCLANG_TOOL_CLANG_INSTALLAPI_BUILD=OFF \
+        -DCLANG_TOOL_CLANG_SCAN_DEPS_BUILD=OFF \
+        -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF \
+        -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
+        -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+        -DLLVM_ENABLE_LIBEDIT=OFF \
+    && cmake --build build --parallel $(nproc) --target install-distribution-stripped \
+    && for abi in rv64ymac:l64pc128 rv64ymafdc:l64pc128d; do \
+        flags="-march=${abi%:*}_zicsr_zifencei_zylg -mabi=${abi#*:} -mno-relax -ffreestanding -fno-stack-protector -O2" \
+        && cmake -G Ninja -S compiler-rt/lib/builtins -B build-${abi%:*} \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Generic \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_RUNTIMES_BUILD=ON \
+            -DCMAKE_INSTALL_PREFIX=/opt/rvy-llvm/lib/rvy-builtins/${abi%:*}-${abi#*:} \
+            -DCMAKE_C_COMPILER=/opt/rvy-llvm/bin/clang -DCMAKE_ASM_COMPILER=/opt/rvy-llvm/bin/clang \
+            -DCMAKE_AR=/opt/rvy-llvm/bin/llvm-ar -DCMAKE_RANLIB=/opt/rvy-llvm/bin/llvm-ranlib \
+            -DCMAKE_NM=/opt/rvy-llvm/bin/llvm-nm \
+            -DCMAKE_C_COMPILER_TARGET=riscv64-unknown-elf -DCMAKE_ASM_COMPILER_TARGET=riscv64-unknown-elf \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags" \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+            -DCOMPILER_RT_OS_DIR=baremetal -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
+            -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF \
+            -DCOMPILER_RT_INCLUDE_TESTS=OFF \
+        && cmake --build build-${abi%:*} --parallel $(nproc) --target install \
+        || exit 1; \
+    done \
+    && for project in llvm clang lld compiler-rt; do \
+        install -D -m 0644 $project/LICENSE.TXT /opt/rvy-llvm/share/doc/rvy-llvm/$project-LICENSE.TXT \
+        || exit 1; \
+    done \
+    && cd / && rm -rf /tmp/rvy-llvm \
+    && for tool in clang clang-cpp ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-size llvm-strip; do \
+        /opt/rvy-llvm/bin/$tool --version > /dev/null || exit 1; \
+    done \
+    && /opt/rvy-llvm/bin/clang --version | grep -F "${RVY_LLVM_VERSION}" \
+    && printf 'int main(void) { return 0; }\n' > /tmp/main.c \
+    && /opt/rvy-llvm/bin/clang --target=riscv64-unknown-elf -march=rv64ymac_zicsr_zifencei_zylg \
+        -mabi=l64pc128 -nostdlib -fuse-ld=lld -Wl,-e,main /tmp/main.c -o /tmp/main.elf \
+    && rm /tmp/main.c /tmp/main.elf
+
 # Development and CI image. The core tools use pinned upstream releases.
 FROM ubuntu:26.04
 
@@ -586,6 +664,15 @@ for path in [*out.iterdir(), out]:
     path.chmod(0o555 if path == out else 0o444)
 PY
 FROST_RT
+
+# The RVY compiler from its stage above. The builds of programs for capability
+# pointers take it from FROST_RVY_LLVM. It stays off PATH, so clang is still
+# the LLVM release installed above. Keep this late, so that a new compiler
+# rebuilds no tool layer.
+COPY --from=rvy_llvm /opt/rvy-llvm /opt/rvy-llvm
+ENV FROST_RVY_LLVM=/opt/rvy-llvm
+RUN linked_libraries="$(ldd /opt/rvy-llvm/bin/llvm)" \
+    && ! printf '%s\n' "$linked_libraries" | grep -F "not found"
 
 # Embed the exact inputs used by frost.py doctor and install the entrypoint.
 # Fix timestamps in this layer so checkouts and fresh runners produce the

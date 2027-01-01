@@ -197,6 +197,23 @@ def test_environment_forwarding_is_scoped_and_deterministic() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("value", "forwarded"),
+    (
+        ("", True),
+        ("/workspace/downloads/rvy-llvm/install", True),
+        ("/home/someone/rvy-llvm/install", False),
+        ("/workspace-copy/rvy-llvm/install", False),
+    ),
+)
+def test_a_host_rvy_compiler_path_is_not_forwarded(value: str, forwarded: bool) -> None:
+    """The image has its own compiler, so a directory of the host stays behind."""
+    names = forwarded_environment_names({"FROST_RVY_LLVM": value, "FROST_PURECAP": "1"})
+
+    assert ("FROST_RVY_LLVM" in names) is forwarded
+    assert "FROST_PURECAP" in names
+
+
 def test_simulator_environment_is_scoped_to_the_shortcut(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,6 +275,28 @@ def test_simulator_environment_is_scoped_to_the_shortcut(
         assert frost.main(argv) == 0
         env = [value for flag, value in pairwise(commands.pop()) if flag == "--env"]
         assert env[2:] == sorted(common | settings), argv
+
+
+def test_a_workflow_reports_an_unforwarded_rvy_compiler_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A run says that it leaves the host's RVY compiler behind."""
+    monkeypatch.setattr(
+        os, "environ", {"HOME": str(tmp_path), "FROST_RVY_LLVM": "/home/x/rvy"}
+    )
+    commands: list[list[str]] = []
+
+    def capture(command: Sequence[str]) -> int:
+        commands.append(list(command))
+        return 0
+
+    monkeypatch.setattr(frost, "run_streaming_command", capture)
+
+    assert frost.main(["run", "true"]) == 0
+    assert "FROST_RVY_LLVM" not in commands.pop()
+    assert "FROST_RVY_LLVM=/home/x/rvy is not forwarded" in capsys.readouterr().err
 
 
 def test_cocotb_workflow_forwards_app_compiler_flags() -> None:
@@ -380,6 +419,7 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
                 "ARG Z3_VERSION=5.1.0",
                 "ARG BOOLECTOR_VERSION=3.2.4",
                 "ARG LLVM_VERSION=23.1.1",
+                "ARG RVY_LLVM_VERSION=0fe2e9c432335ff4f98ce92d5e92cc083d1becd0",
                 "ARG PYTHON_VERSION=3.14.7",
                 "ARG GCC_VERSION=16.2.0",
                 "ARG CMAKE_VERSION=4.4.3",
@@ -424,6 +464,17 @@ def test_image_helpers_validate_fingerprints_versions_and_runtime(
     assert image_fingerprint_problems(tmp_path, probe) == []
     assert tool_version_problems(probe, pins) == []
     assert image_runtime_problems(probe) == []
+    # The RVY compiler is pinned by commit, which its version line names.
+    commit = pins["RVY_LLVM_VERSION"]
+    tools["rvy_clang"] = {
+        "version": f"clang version 20.0.0git (https://example.com/llvm.git {commit})"
+    }
+    assert tool_version_problems(probe, pins) == []
+    tools["rvy_clang"] = {"error": "FROST_RVY_LLVM is not set"}
+    assert tool_version_problems(probe, pins) == [
+        "rvy_clang is unavailable (FROST_RVY_LLVM is not set)"
+    ]
+    tools["rvy_clang"] = {"version": commit}
     tools["ninja"] = {"version": "1.13.2.git.kitware.jobserver-pipe-1"}
     assert tool_version_problems(probe, pins) == []
     tools["ninja"] = {"version": "1.13.20.git.kitware.jobserver-pipe-1"}
@@ -718,6 +769,7 @@ def test_doctor_successfully_aggregates_a_valid_image_inventory(
         "Z3_VERSION": "5.1.0",
         "BOOLECTOR_VERSION": "3.2.4",
         "LLVM_VERSION": "23.1.1",
+        "RVY_LLVM_VERSION": "0fe2e9c432335ff4f98ce92d5e92cc083d1becd0",
         "PYTHON_VERSION": "3.14.7",
         "GCC_VERSION": "16.2.0",
         "CMAKE_VERSION": "4.4.3",
