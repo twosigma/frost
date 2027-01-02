@@ -19,29 +19,66 @@ ASIDs with bits above the implemented width, and loads at the canonical edges of
 1 GiB and 2 MiB leaves. Slice 2 repeats the 16-entry NAPOT change with every invalidation
 instruction form (SFENCE.VMA, and the SFENCE.W.INVAL, SINVAL.VMA, SFENCE.INVAL.IR bracket, each
 with no operand, an address, an ASID, or both). Slice 3 loads through leaves with every Svade,
-reserved-bit, RSW, PBMT, N and permission variant and with four more pointer-masking tags.
+leaf-bit 54 to 60 (under RVY with mstatus.YRGE clear, bit 58 is pte.y and leaves ordinary
+access permissions unchanged while bits 54 to 57 and 59 to 60 still fault; with FROST_RVY=0,
+all seven fault), RSW, PBMT, N and permission variant and with four more pointer-masking tags.
 
 Every expectation comes from a little-endian Python image of the page tables and pads the program
-builds, an independent Sv39 translation (with Svnapot and Svade) and an independent model of the
-privilege-stack updates. The words the program records are only compared with that result, and
-the retirement order of every labeled probe site is checked in program order.
+builds, an independent Sv39 translation (with Svnapot, Svade and the build's RVY leaf-bit rule)
+and an independent model of the privilege-stack updates. The words the program records are only
+compared with that result, and the retirement order of every labeled probe site is checked in
+program order.
 """
 
 import copy
 import os
 import struct
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from .rva23_common import POISON, Layout
 from .rva23_order import Trial, equal, flip, pack, reject, sites
+
+_TESTS_DIR = Path(__file__).resolve().parents[2] / "tests"
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
+
+from sim_rvy import resolve_rvy_args, rvy_enabled  # noqa: E402
 
 NUMBER = 6
 APP = "walk_epoch_cross"
 SLICE = int(os.environ.get("FROST_RVA23_SLICE", "0"))
 assert SLICE in (0, 1, 2, 3), f"unknown slice {SLICE}"
 WATCHDOG = 450000
+
+# Sv39 PTE bits 60:54. Under RVY with mstatus.YRGE clear, leaf bit 58 (pte.y)
+# is defined and imposes no fault on ordinary integer accesses; bits 54..57 and
+# 59..60 remain reserved on leaves, and all of bits 54..60 remain reserved on
+# non-leaf PTEs and whenever RVY is disabled (FROST_RVY=0).
+PTE_RESERVED_BITS = tuple(range(54, 61))
+PTE_RESERVED_MASK = 0x7F
+PTE_RVY_LEAF_Y_BIT = 58
+PTE_RVY_LEAF_RESERVED_MASK = PTE_RESERVED_MASK & ~(1 << (PTE_RVY_LEAF_Y_BIT - 54))
+
+
+def simulation_rvy_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Report whether the selected Verilator build defines FROST_RVY."""
+    if env is None:
+        env = {
+            name: value
+            for name in ("FROST_RVY", "FROST_RVY_HYBRID")
+            if (value := os.environ.get(name)) is not None
+        }
+        extra_args = os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "")
+    else:
+        extra_args = env.get("FROST_VERILATOR_EXTRA_ARGS", "")
+    return rvy_enabled(resolve_rvy_args(extra_args, env))
+
+
+RVY = simulation_rvy_enabled()
 
 WINDOW = 0x40000000
 SEED = 0x5A00000000000000
@@ -116,7 +153,7 @@ VAR_FLAGS = (
     0xD9,
     0xC7,
     0xD6,
-    *(0xD7 | 1 << bit for bit in range(54, 61)),
+    *(0xD7 | 1 << bit for bit in PTE_RESERVED_BITS),
     0xD7 | 3 << 61,
     0xD7 | 1 << 63,
     0xDF,
@@ -393,8 +430,13 @@ def translate(
     priv: str = "S",
     sum_: bool = False,
     mxr: bool = False,
+    *,
+    rvy: bool = RVY,
 ) -> int:
-    """Bare or Sv39 with Svnapot and Svade: the physical address, or a FaultError of the access."""
+    """Bare or Sv39 with Svnapot, Svade and RVY leaf bit 58 (YRGE clear).
+
+    Returns the physical address, or raises FaultError for the access class.
+    """
     mode = satp >> 60
     if mode == 0:
         return va
@@ -405,13 +447,16 @@ def translate(
     table = (satp & ((1 << 44) - 1)) << 12
     for level in (2, 1, 0):
         pte = mem.get(table + 8 * ((va >> (12 + 9 * level)) & 511))
-        if not pte & 1 or pte & 6 == 4 or (pte >> 54) & 0x7F or (pte >> 61) & 3 == 3:
+        if not pte & 1 or pte & 6 == 4 or (pte >> 61) & 3 == 3:
             raise FaultError(cause)
         if not pte & 14:
-            if pte & 0xC0 or pte & 0x10 or pte >> 63:
+            if (pte >> 54) & PTE_RESERVED_MASK or pte & 0xC0 or pte & 0x10 or pte >> 63:
                 raise FaultError(cause)
             table = ((pte >> 10) & ((1 << 44) - 1)) << 12
             continue
+        reserved_mask = PTE_RVY_LEAF_RESERVED_MASK if rvy else PTE_RESERVED_MASK
+        if (pte >> 54) & reserved_mask:
+            raise FaultError(cause)
         ppn = (pte >> 10) & ((1 << 44) - 1)
         low = (1 << (9 * level)) - 1
         if ppn & low:
@@ -444,19 +489,21 @@ def mark_at(mem: Mem, pa: int) -> int:
     return word >> 20
 
 
-def fetch_mark(mem: Mem, satp: int, va: int) -> int:
+def fetch_mark(mem: Mem, satp: int, va: int, *, rvy: bool = RVY) -> int:
     """Marker fetched and executed at a virtual address."""
-    return mark_at(mem, translate(mem, satp, va, "fetch"))
+    return mark_at(mem, translate(mem, satp, va, "fetch", rvy=rvy))
 
 
-def load_dword(mem: Mem, satp: int, va: int, priv: str = "S") -> int:
+def load_dword(
+    mem: Mem, satp: int, va: int, priv: str = "S", *, rvy: bool = RVY
+) -> int:
     """Doubleword read by a load."""
-    return mem.get(translate(mem, satp, va, "load", priv))
+    return mem.get(translate(mem, satp, va, "load", priv, rvy=rvy))
 
 
-def load_vector(mem: Mem, satp: int, va: int) -> tuple[int, int]:
+def load_vector(mem: Mem, satp: int, va: int, *, rvy: bool = RVY) -> tuple[int, int]:
     """Four 32-bit elements as the two doublewords the program stores."""
-    pa = translate(mem, satp, va, "load")
+    pa = translate(mem, satp, va, "load", rvy=rvy)
     return mem.get(pa), mem.get(pa + 8)
 
 
@@ -869,12 +916,13 @@ def case_edge(p: int) -> Case:
     return Case([value, final, MENV, POISON], items, [(8, "u_done", 0, "S")], kind="u")
 
 
-def case_variant(v: int) -> Case:
-    """One user load through the leaf of flag variant v."""
-    mem, va = IMAGE, var_va(v)
+def case_variant(v: int, *, rvy: bool = RVY, mem: Mem | None = None) -> Case:
+    """One user load through the leaf of flag variant v for the selected build."""
+    image_mem = IMAGE if mem is None else mem
+    va = var_va(v)
     final = sat(rt(0), 1)
     try:
-        value = load_dword(mem, final, va, "U")
+        value = load_dword(image_mem, final, va, "U", rvy=rvy)
     except FaultError as fault:
         assert fault.cause == 13
         return Case(
@@ -888,14 +936,14 @@ def case_variant(v: int) -> Case:
     return Case([value, final, MENV, POISON], items, [(8, "u_done", 0, "S")], kind="u")
 
 
-def case_tag(p: int) -> Case:
+def case_tag(p: int, *, rvy: bool = RVY, mem: Mem | None = None) -> Case:
     """PMLEN 7 (p 0 and 1) and PMLEN 16 (p 2 and 3), tags all ones or alternating: the marker is read."""
     pmlen = 7 if p < 2 else 16
     env = MENV | (2 if p < 2 else 3) << 32
     tag = (0x7F << 57, 0x2A << 57, 0xA5C3 << 48, 0x5A5A << 48)[p]
     tagged = tag | var_va(0)
     ea = pmm_address(tagged, pmlen)
-    value = load_dword(IMAGE, sat(rt(0), 1), ea, "U")
+    value = load_dword(IMAGE if mem is None else mem, sat(rt(0), 1), ea, "U", rvy=rvy)
     assert ea == var_va(0) and value == VAR_MARK
     items = [("site_tag_load", value), ("site_tag_store", None)]
     return Case(
@@ -949,14 +997,17 @@ def case_inval(form: int, back: int) -> Case:
     return Case(words, items, [S_DONE])
 
 
-def build_cases(slice_id: int = SLICE) -> dict[str, Case]:
+def build_cases(slice_id: int = SLICE, *, rvy: bool = RVY) -> dict[str, Case]:
     """Every trial of one slice, with its words padded to the record size."""
     if slice_id == 1:
         cases = {f"610/{p}": case_asid(p) for p in range(len(ASIDS))}
         cases |= {f"611/{p}": case_edge(p) for p in range(len(EDGE_VA))}
     elif slice_id == 3:
-        cases = {f"630/{v}": case_variant(v) for v in range(len(VAR_FLAGS))}
-        cases |= {f"631/{p}": case_tag(p) for p in range(4)}
+        mem = IMAGE if slice_id == SLICE else image_of(slice_id)
+        cases = {
+            f"630/{v}": case_variant(v, rvy=rvy, mem=mem) for v in range(len(VAR_FLAGS))
+        }
+        cases |= {f"631/{p}": case_tag(p, rvy=rvy, mem=mem) for p in range(4)}
     elif slice_id == 2:
         cases = {
             f"620/{2 * form + back}": case_inval(form, back)

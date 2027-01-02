@@ -92,7 +92,7 @@ Open coverage includes multi-hart ordering and fairness, other engine modes and 
 
 [walk_epoch_cross](cocotb_tests/rva23_walk_epoch.py) checks 15 records per reset epoch in slice 0, the CI selection.
 Bare and Sv39 root changes with ASID reuse, MODE 9 and 10 writes that leave `satp` alone, a 64 KiB Svnapot group replaced under global and VA-and-ASID invalidations, Svade repair of sixteen entries, nested supervisor and machine traps with a younger illegal instruction, a split fetch, `MRET` from M to M and tagged pointers after a root change use one ordered trap log.
-Slices 1 to 3 (ASIDs 0, 511 and raw ASIDs, canonical edges and the leaf-size matrix, every invalidation form, the Svade, reserved-bit, RSW and PBMT variants) are DDR-only manual runs, and the local bench `rva23_walk_edges` checks page-table entries at both physical extremes of coherent DDR.
+Slices 1 to 3 (ASIDs 0, 511 and raw ASIDs, canonical edges and the leaf-size matrix, every invalidation form, the Svade, leaf-bit 54 to 60 where bit 58 follows the RVY build with `mstatus.YRGE` clear, RSW and PBMT variants) are DDR-only manual runs, and the local bench `rva23_walk_edges` checks page-table entries at both physical extremes of coherent DDR.
 Open coverage includes the privileged CSR form ledger, the pointer-masking matrix beyond tagged user loads at PMLEN 7 and 16, store, fetch, SUM and MXR variants of the flag sweep, a walker reply after `SFENCE.VMA` retired, and the allocation overlap of an older fault with a younger instruction.
 
 [parcel_publish_16_32](cocotb_tests/rva23_publish.py) checks 34 records per reset epoch.

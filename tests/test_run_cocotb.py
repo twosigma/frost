@@ -2112,7 +2112,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="walk_epoch_cross",
-        description="Sv39 root and ASID changes, satp MODE 9 and 10 writes, a 64 KiB Svnapot group through an L0 rollover, Svade repair, an older load fault with a younger illegal instruction between nested supervisor and machine traps, and the privilege-stack status words use one ordered trap log.",
+        description=(
+            "Sv39 root and ASID changes, satp MODE 9 and 10 writes, a 64 KiB Svnapot "
+            "group through an L0 rollover, Svade repair, an older load fault with a "
+            "younger illegal instruction between nested supervisor and machine traps, "
+            "and the privilege-stack status words use one ordered trap log; manual DDR "
+            "slices 1 to 3 (FROST_RVA23_SLICE) cover ASID/edge, invalidation, and "
+            "leaf-bit 54 to 60 variants (bit 58 follows the RVY build with "
+            "mstatus.YRGE clear)."
+        ),
         include_in_pytest=True,
         rerun_after_reset=True,
         nic_mac_clocks=False,
