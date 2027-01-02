@@ -18,4 +18,9 @@ and <<PASS>>. The 64-byte store comparison detects a changed byte at offset
 earlier field of segment 3, so expected/hybrid/h_vec_seg.console fails both
 [FIELDS] checks at 0x0c and 0x18 and ends in <<FAIL>>. FROST's whole console under the ruling is
 expected/ruled/h_vec_seg.console; the lane passes only when its console
-equals that file. The cause, the trap value and vstart are the model's.
+equals that file.
+
+The S-mode DDC covers only segment 0. Both fields of segment 1 are out of
+bounds. Both consoles expect cause 33 for a load or 34 for a store, vstart 1
+and only segment 0 transferred. RVV leaves field order unspecified. FROST
+reports the first refused field's address in mtval.

@@ -4,8 +4,8 @@
 #   <source>  <profiles>  [RULED  CONSOLE[=<profiles>]]
 # Profiles: rvy0 (no RVY), hybrid, and hybridcap (a purecap program
 # on the hybrid build, entered through a switch to capability pointer mode).
-# Every program is referenced on Sail profiles with Zicbom, Zicboz and
-# misaligned accesses supported, as FROST implements them. The RVY reference
+# The reference model profiles support Zicbom, Zicboz and misaligned
+# accesses, matching the implemented features. The RVY reference
 # profiles use the local extensions.Zicbom.inval_as_flush setting. In every
 # FROST build (rvy0 and hybrid), CBIE retains both 01 and 11 as
 # written. Every permitted cbo.inval executes as cbo.flush in both pointer
@@ -14,7 +14,9 @@
 # The programs of tests/vector need the vector unit: their reference profiles
 # add V with VLEN 256 (128 for vec_unit_v128), F and D, and their lanes build
 # the design with that VLEN.
-# The tile programs (vec_tile, h_vec_tile) are the exception: the reference
+# The capmem, traps, vec_seg and h_vec_seg consoles include checks derived
+# from the source. Their records in references.json say source_derived.
+# The tile programs (vec_tile, h_vec_tile) use program checks. The reference
 # model has no Zvvm tile loads and stores, so their expected consoles are not
 # from a reference run. They list every check of the program as passed.
 # The RVY profiles set extensions.Y.invalidate_ddc_with_invalid_addr false:
@@ -23,7 +25,7 @@
 # RULED marks a program whose
 # expected result on FROST rests on an approved FROST ruling that differs
 # from the reference model; expected/ruled/<program>.txt states the ruling,
-# and expected/<profile>/ holds the reference model's result unchanged.
+# and expected/<profile>/ holds the expectation before the ruling.
 # CONSOLE declares that expected/ruled/<program>.console is required for all
 # listed profiles, or CONSOLE=<profiles> for the named profiles only. Default
 # builds compare each boot's UART output from its banner through the verdict

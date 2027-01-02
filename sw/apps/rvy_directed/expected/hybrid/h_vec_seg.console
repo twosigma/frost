@@ -13,4 +13,18 @@ h_vec_seg: integer-pointer-mode segment accesses under ddc
   PASS: vlseg2e32.v from x0: vstart
   PASS: vlseg2e32.v, exact bounds: no trap
   PASS: vlseg2e32.v, exact bounds: data
+  PASS: S Y=0 vlseg2e32.v: S auipc tag
+  PASS: S Y=0 vlseg2e32.v: M auipc tag
+  PASS: S Y=0 vlseg2e32.v: cause
+  PASS: S Y=0 vlseg2e32.v: tval
+  PASS: S Y=0 vlseg2e32.v: mepc
+  PASS: S Y=0 vlseg2e32.v: vstart
+  PASS: S Y=0 vlseg2e32.v: data
+  PASS: S Y=0 vsseg2e32.v: S auipc tag
+  PASS: S Y=0 vsseg2e32.v: M auipc tag
+  PASS: S Y=0 vsseg2e32.v: cause
+  PASS: S Y=0 vsseg2e32.v: tval
+  PASS: S Y=0 vsseg2e32.v: mepc
+  PASS: S Y=0 vsseg2e32.v: vstart
+  PASS: S Y=0 vsseg2e32.v: memory
 <<FAIL>>
