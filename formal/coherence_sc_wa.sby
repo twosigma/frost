@@ -78,8 +78,8 @@ general_bmc: opt -fast -keepdc
 setundef -anyseq
 opt_clean -purge
 select -assert-none t:$check r:FLAVOR=assume %i
-s0_proof: select -assert-count 183 t:$check r:FLAVOR=assert %i
-staged_proof: select -assert-count 192 t:$check r:FLAVOR=assert %i
+s0_proof: select -assert-count 184 t:$check r:FLAVOR=assert %i
+staged_proof: select -assert-count 193 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 14 t:$check r:FLAVOR=cover %i
 general_bmc: select -assert-count 4 t:$check r:FLAVOR=assert %i
 general: select -assert-count 8 t:$check r:FLAVOR=cover %i

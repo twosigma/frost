@@ -130,6 +130,8 @@ module coherence_home_engine #(
   } probe_phase_t;
   // One-hot, so the home's decision reads the idle state as one flop.
   (* fsm_encoding = "one_hot" *) phase_t phase_q;
+  // This copy of the Free state drives only the write byte enables.
+  (* keep = "true" *) logic write_free_q;
   probe_phase_t probe_phase_q;
   coh_d_t request_q, work_in;
   coh_p_t probe_q;
@@ -376,10 +378,17 @@ module coherence_home_engine #(
   // Dispatch targets a free engine. Only a servicing DMA write reads
   // the data, so the free engine can sample it alongside arbitration.
   // Its final free edge takes the same packet as the control fields.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) write_free_q <= 1'b1;
+    else if (run)
+      write_free_q <= (write_free_q && !i_work_valid) ||
+          (deciding && i_decision_valid && !i_decision_resident && !prefetch) ||
+          (phase_q == Result && result_taken_q);
+  end
   coh_d_t request_next;
   always_comb begin
     request_next = run && i_work_valid ? work_in : request_q;
-    request_next.wdata = o_idle ? work_in.wdata : request_q.wdata;
+    request_next.wdata = write_free_q ? work_in.wdata : request_q.wdata;
   end
   always_ff @(posedge i_clk) begin
     request_q <= i_rst ? '0 : request_next;
@@ -593,6 +602,10 @@ module coherence_home_engine #(
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst) begin
+`ifndef COHERENCE_HOME_CONTROL
+      // Check this local invariant in simulation and the engine proof.
+      assert (write_free_q == o_idle);
+`endif
       assert (!read_done_q || read_sent_q);
       // A quick service has no probe, so it is clean and error-free.
       if (quick_q && phase_q == Service)

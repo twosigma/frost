@@ -43,8 +43,9 @@ select -assert-none i:* o:* %i
 # The release mask now also clears the ordering rows. Only the put-sector
 # comparison used by o_put_busy drops out here.
 # Only the four-way home needs repinned_q for streaming retries.
-small: select -assert-count 323 t:$dff
-four: select -assert-count 516 t:$dff
+# One local copy of the Free bit per engine drives the write bytes.
+small: select -assert-count 325 t:$dff
+four: select -assert-count 519 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i
@@ -79,8 +80,8 @@ small: select -assert-count 2 a:init
 four: select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 # The primitive form must keep the same registers as the portable form.
-small: select -assert-count 323 t:$dff
-four: select -assert-count 516 t:$dff
+small: select -assert-count 325 t:$dff
+four: select -assert-count 519 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home/w:*
 select -assert-none coherence_home/t:$dff %co:+[Q] coherence_home/w:* %i %co1 coherence_home/t:* %i

@@ -2586,6 +2586,10 @@ module coherence_sc_wa_formal #(
             (!home_r_obs.absorbed ||
              (home_r_obs.data_valid && home_r_obs.opcode == coherence_pkg::ProbeData)));
       end
+      // The engine's local copy of Free enables its write bytes. Without this
+      // link an arbitrary start state could replace them during service.
+      p_inv_eng_write_free :
+      assert (home.gen_engine[0].service.write_free_q == eng_idle);
       if (eng_serving) begin
         p_inv_engine_comp :
         assert (eng_tid < 6'd2 &&
