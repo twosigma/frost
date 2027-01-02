@@ -301,8 +301,8 @@ selects the buffered route.
 The direct path avoids waiting for the last sector to close before a fence
 or a vector memory operation.
 It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
-buffer sees neither a request nor a response and passes the SQ payload
-through its idle drain mux. The wrapper enables the write port for a
+idle buffer passes data and flags; the wrapper takes sector, class and
+enable from SQ copies. The wrapper enables the write port for a
 registered drain or an SQ write that goes direct or cannot be absorbed.
 Only buffered intervals use the following absorption and drain rules.
 

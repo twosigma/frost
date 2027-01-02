@@ -6969,8 +6969,8 @@ marked for distributed RAM with a whole-beat asynchronous read and
 a synchronous write.
 
 `test_completion_dispatch_storage` checks the 24-slot completion table
-with delayed D data. One distributed memory stores the 256-bit payload
-and 32-bit mask together, with one read at dispatch and one write.
+with delayed D data. Four 72-bit distributed memories hold 64 data and
+8 mask bits each, with one read at dispatch and one write per bank.
 
 `test_nic_byte_buffer_paths` checks the eight single-read, single-write byte
 banks in the transmit header and the logic feeding the receive window
