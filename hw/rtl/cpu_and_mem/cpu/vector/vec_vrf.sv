@@ -61,22 +61,35 @@ module vec_vrf #(
     end
   end
 
-  // Per-byte live-value tables: one shared write-address decode feeds each
-  // byte's DEPTH-entry table of last writers and registered read selectors
-  // (used only with NW > 1).
+  // Each eight-byte bank factors one address bit into its byte enables.
+  // Match the remaining bits once for each pair of rows. Rotate the bit
+  // across banks so the same address leg need not reach every byte.
   if (NW > 1) begin : gen_lvt
     localparam int unsigned WriterCodes = 1 << PortBits;
-    logic [DEPTH-1:0] wsel[NW];
-    always_comb begin
-      for (int w = 0; w < int'(NW); w++)
-      for (int e = 0; e < int'(DEPTH); e++) wsel[w][e] = i_we[w] && (i_waddr[w] == AddrBits'(e));
+    localparam int unsigned Banks = (Bytes + 7) / 8;
+    (* keep = "true", dont_touch = "true" *) logic [DEPTH-1:0] wsel[Banks][NW];
+    for (genvar bank = 0; bank < Banks; bank++) begin : gen_bank
+      localparam logic [AddrBits-1:0] Mask = ~(AddrBits'(1) << (bank % AddrBits));
+      for (genvar w = 0; w < NW; w++) begin : gen_writer
+        for (genvar e = 0; e < DEPTH; e++) begin : gen_entry
+          assign wsel[bank][w][e] = (i_waddr[w] & Mask) == (AddrBits'(e) & Mask);
+        end
+      end
     end
 
     for (genvar b = 0; b < Bytes; b++) begin : gen_b
+      localparam int unsigned BitIndex = (b / 8) % AddrBits;
+      (* keep = "true" *) logic [1:0] byte_write[NW];
+      for (genvar w = 0; w < NW; w++) begin : gen_enable
+        assign byte_write[w][0] = i_we[w] && i_wbe[w][b] && !i_waddr[w][BitIndex];
+        assign byte_write[w][1] = i_we[w] && i_wbe[w][b] && i_waddr[w][BitIndex];
+      end
+
       logic [PortBits-1:0] lvt[DEPTH];
       always_ff @(posedge i_clk) begin
         for (int e = 0; e < int'(DEPTH); e++)
-        for (int w = 0; w < int'(NW); w++) if (wsel[w][e] && i_wbe[w][b]) lvt[e] <= PortBits'(w);
+        for (int w = 0; w < int'(NW); w++)
+        if (wsel[b/8][w][e] && byte_write[w][e[BitIndex]]) lvt[e] <= PortBits'(w);
       end
       for (genvar r = 0; r < NR; r++) begin : gen_r
         logic [PortBits-1:0] sel_q;

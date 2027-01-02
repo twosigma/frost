@@ -57,9 +57,9 @@
 //   vec_ghash_karatsuba_equiv, and proves i_rdata is never sampled before
 //   age 2).
 // - gen_lanes[*].u_lane: discharged by vec_int_lane_opt_equiv_prove.
-// - vec_engine.e0_gmask_full: identical combinational shift expression on both
-//   sides, shared by congruence only when e0_valid_q holds and both shift
-//   inputs (rf_rdata_q[3], e0_gbase_q) are asserted equal.
+// - vec_engine.e0_gmask_full: the two logical shifts in the engine compose
+//   to the reference shift, including overshift. Share their result only
+//   when e0_valid_q holds and rf_rdata_q[3] and e0_gbase_q are equal.
 
 localparam int EngLanes = VLEN / 64;
 

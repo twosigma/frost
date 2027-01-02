@@ -454,9 +454,23 @@ module vec_engine #(
   assign rf_we[0] = !crypto_idle ? crypto_we : fp_wr_sel ? fp_we : aux_idle ? int_we : aux_we;
   assign rf_waddr[0] = !crypto_idle ? crypto_waddr :
       fp_wr_sel ? fp_waddr : aux_idle ? int_waddr : aux_waddr;
-  assign rf_wdata[0] = !crypto_idle ? crypto_wdata :
-      fp_wr_sel ? fp_wdata : aux_idle ? int_wdata : aux_wdata;
-  assign rf_wbe[0] = !crypto_idle ? crypto_wbe : fp_wr_sel ? fp_wbe : aux_idle ? int_wbe : aux_wbe;
+  // Each group of data and byte enables uses a local decode of the
+  // arithmetic write port. Ownership follows the same priority as the
+  // address even when the selected unit leaves its write slot empty.
+  for (genvar g = 0; g < VLEN / 32; g++) begin : gen_write_group
+    (* dont_touch = "yes" *) vec_write_group u_write_group (
+        .i_crypto_idle(crypto_idle),
+        .i_fp_sel(fp_wr_sel),
+        .i_mx_idle(mx_idle),
+        .i_exec_idle(int_exec_idle),
+        .i_crypto({crypto_wbe[4*g+:4], crypto_wdata[32*g+:32]}),
+        .i_fp({fp_wbe[4*g+:4], fp_wdata[32*g+:32]}),
+        .i_mx({mx_wbe[4*g+:4], mx_wdata[32*g+:32]}),
+        .i_exec({int_exec_wbe[4*g+:4], int_exec_wdata[32*g+:32]}),
+        .i_group({int_wbe[4*g+:4], int_wdata[32*g+:32]}),
+        .o_write({rf_wbe[0][4*g+:4], rf_wdata[0][32*g+:32]})
+    );
+  end
 
   // --------------------------------------------------------------------------
   // Pipelined group-ALU sequencer (Stage R): pre-decoded on seq_accept
@@ -878,7 +892,12 @@ module vec_engine #(
   logic [Lanes-1:0][63:0] lane_a, lane_b, lane_res;
   logic [Lanes-1:0][7:0] lane_min, lane_mout;
   logic [VLEN-1:0] e0_gmask_full;
-  assign e0_gmask_full = rf_rdata_q[3] >> e0_gbase_q;
+  // Only the low Bytes mask bits feed the lanes and E1. Select whole
+  // chunks first so the final shift needs at most 2*Bytes-1 input bits.
+  // Keep the high offset bits so a shift past the register returns zero.
+  logic [VLEN-1:0] e0_mask_window;
+  assign e0_mask_window = rf_rdata_q[3] >> {e0_gbase_q[15:ByteBits], {ByteBits{1'b0}}};
+  assign e0_gmask_full  = e0_mask_window >> e0_gbase_q[ByteBits-1:0];
 
   always_comb begin
     for (int l = 0; l < Lanes; l++) begin
@@ -1169,6 +1188,17 @@ module vec_engine #(
   always @(posedge i_clk) begin
     if (i_rst) eng_reset_seen_q <= 1'b1;
     if (eng_reset_seen_q && !i_rst) begin
+      // An unmasked operation may read an unwritten mask register.
+      if (e0_valid_q && ((^rf_rdata_q[3]) !== 1'bx)) begin
+        p_group_mask_window : assert (e0_gmask_full === (rf_rdata_q[3] >> e0_gbase_q));
+      end
+      // Disabled bytes may carry unspecified data.
+      if (rf_we[0]) begin
+        p_write_groups_match :
+        assert ({rf_wbe[0], rf_wdata[0]} ===
+            (!crypto_idle ? {crypto_wbe, crypto_wdata} : fp_wr_sel ? {fp_wbe, fp_wdata} :
+             aux_idle ? {int_wbe, int_wdata} : {aux_wbe, aux_wdata}));
+      end
       // Check all eight relative offsets against the decoded group range.
       // One assertion outside the loop keeps its name unique for the readers
       // that unroll procedural loops.
@@ -1284,4 +1314,38 @@ module vec_engine #(
 `endif
 `endif
 
+endmodule
+
+// Decode priority next to the four byte enables and their data. Keeping
+// the group boundary prevents identical owner decodes from being shared
+// across the full vector.
+(* keep_hierarchy = "yes" *)
+module vec_write_group (
+    input logic i_crypto_idle,
+    input logic i_fp_sel,
+    input logic i_mx_idle,
+    input logic i_exec_idle,
+    input logic [35:0] i_crypto,
+    input logic [35:0] i_fp,
+    input logic [35:0] i_mx,
+    input logic [35:0] i_exec,
+    input logic [35:0] i_group,
+    output logic [35:0] o_write
+);
+  // The last mux takes FP, matrix or the selected integer/crypto
+  // result. Neither FP nor matrix ownership feeds the first mux.
+  (* keep = "true" *) logic use_crypto, use_exec, use_group;
+  (* keep = "true" *) logic [35:0] int_or_crypto;
+  assign use_crypto = !i_crypto_idle;
+  assign use_exec = i_crypto_idle && !i_exec_idle;
+  assign use_group = i_crypto_idle && i_exec_idle;
+  assign int_or_crypto = ({36{use_crypto}} & i_crypto) | ({36{use_exec}} & i_exec) |
+      ({36{use_group}} & i_group);
+
+  (* keep = "true" *) logic use_fp, use_mx, use_int_or_crypto;
+  assign use_fp = i_crypto_idle && i_fp_sel;
+  assign use_mx = i_crypto_idle && !i_fp_sel && !i_mx_idle;
+  assign use_int_or_crypto = !i_crypto_idle || (!i_fp_sel && i_mx_idle);
+  assign o_write = ({36{use_fp}} & i_fp) | ({36{use_mx}} & i_mx) |
+      ({36{use_int_or_crypto}} & int_or_crypto);
 endmodule
