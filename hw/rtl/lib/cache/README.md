@@ -1244,13 +1244,15 @@ contract replaces: a legal hart demand, never `DMAWrite`, whose identity no live
 slot holds (simulation checks each one). A free slot's order state
 (predecessors, CMO dependence, no-fill mark) is cleared on every cycle, so the
 demand takes none on its admission edge, and on the next cycle the completions
-capture its order and its CMO dependence from the registered request. With `FAST_TAG_LAUNCH` the demand is also
-selected on its admission edge. A comparison of fifteen block-address bits
-with each live, unhanded main slot, registered on that edge in groups of five,
-holds for every earlier request that orders it; any group cancels the dispatch
-and the selection on the next cycle, and the demand then waits in the table
-with its exact order (without `FAST_TAG_LAUNCH` the group keeps the slot out of
-the table's eligibility for that cycle). No work is dispatched on the cycle
+capture its order and its CMO dependence from the registered request.
+With `FAST_TAG_LAUNCH` the demand is also selected on its admission edge.
+The home compares up to fifteen block-address bits with each live, unhanded
+main slot, three bits at a time. It registers the combined matches on that
+edge in groups of five slots. Every earlier request that orders the demand is
+a match. Any group with a match cancels dispatch and selection on the next
+cycle. The demand then waits in the table with its exact order. Without
+`FAST_TAG_LAUNCH` the group keeps the slot out of the table's eligibility
+for that cycle. No work is dispatched on the cycle
 after a fast admission but the demand itself, so the no-fill marks it sets on
 live prefetches of its block, also on that cycle, precede every prefetch
 dispatch. Write data and byte masks follow every header by one cycle

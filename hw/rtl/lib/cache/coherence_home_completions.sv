@@ -548,19 +548,32 @@ module coherence_home_completions #(
         ADDR_WIDTH - OffsetBits : 15;
     localparam int unsigned FastGroupSize = 5;
     localparam int unsigned FastGroups = (MainSlots + FastGroupSize - 1) / FastGroupSize;
-    logic [MainSlots-1:0] fast_may_order;
+    (* keep = "true" *) logic [MainSlots-1:0] fast_may_order;
     logic [FastGroups-1:0] fast_order_q;
+    // The demand arbiter supplies the fast address late. Compare up to
+    // three pairs per group. At most five results and the independent
+    // slot qualification feed each potential order match.
+    localparam int unsigned CompareGroups = (FastCompareBits + 2) / 3;
     for (genvar slot = 0; slot < MainSlots; slot++) begin : gen_may_order
-      assign fast_may_order[slot] = live[slot] && !handed_q[slot] && !slot_prefetch[slot] &&
-          work_address[slot][OffsetBits+:FastCompareBits] ==
-          fast_in.addr[OffsetBits+:FastCompareBits];
+      (* keep = "true" *) wire [CompareGroups-1:0] same;
+      (* keep = "true" *) wire eligible;
+      assign eligible = live[slot] && !handed_q[slot] && !slot_prefetch[slot];
+      for (genvar part = 0; part < CompareGroups; part++) begin : gen_part
+        localparam int unsigned Low = OffsetBits + 3 * part;
+        localparam int unsigned Left = FastCompareBits - 3 * part;
+        localparam int unsigned Width = Left < 3 ? Left : 3;
+        assign same[part] = work_address[slot][Low+:Width] == fast_in.addr[Low+:Width];
+      end
+      assign fast_may_order[slot] = eligible && (&same);
     end
     for (genvar group_index = 0; group_index < FastGroups; group_index++) begin : gen_order
       localparam int unsigned Base = FastGroupSize * group_index;
       localparam int unsigned Width = MainSlots - Base < FastGroupSize ? MainSlots - Base :
           FastGroupSize;
-      always_ff @(posedge i_clk)
-        fast_order_q[group_index] <= !i_rst && accept_fast && |fast_may_order[Base+:Width];
+      always_ff @(posedge i_clk) begin
+        if (i_rst) fast_order_q[group_index] <= 1'b0;
+        else fast_order_q[group_index] <= accept_fast && |fast_may_order[Base+:Width];
+      end
     end
     assign fast_blocked = |fast_order_q;
     assign fast_cancel = FAST_TAG_LAUNCH && fast_blocked;
@@ -725,6 +738,17 @@ module coherence_home_completions #(
         assign pos_no_spec[pos] = no_spec_opcode(request_opcode(work[pos]));
       end
     end
+    // Decode each source before selecting its header. A selected
+    // table position excludes both incoming headers. Otherwise the
+    // regular port takes precedence, as it does for presented.
+    (* keep = "true" *) wire take_fast_header;
+    (* keep = "true" *) wire other_cmo, other_no_spec;
+    wire take_normal_header = !work_found && (!FAST_D || i_d_valid);
+    assign take_fast_header = !work_found && FAST_D && !i_d_valid;
+    assign other_cmo = |(work_position_selected & pos_cmo) ||
+        (take_normal_header && coherence_pkg::is_cmo(incoming.opcode));
+    assign other_no_spec = |(work_position_selected & pos_no_spec) ||
+        (take_normal_header && no_spec_opcode(incoming.opcode));
     always_comb begin
       pick_work_addr = work_found ? '0 : presented.addr;
       for (int pos = 0; pos < WorkPositions; pos++)
@@ -733,10 +757,8 @@ module coherence_home_completions #(
            work_address[pos < int'(MainSlots) ? pos : 0]);
       pick_work_error = |(work_position_selected & pos_error);
       pick_work_prefetch = |(work_position_selected & pos_prefetch);
-      pick_work_cmo = |(work_position_selected & pos_cmo) ||
-          (!work_found && coherence_pkg::is_cmo(presented.opcode));
-      pick_work_no_spec = |(work_position_selected & pos_no_spec) ||
-          (!work_found && no_spec_opcode(presented.opcode));
+      pick_work_cmo = other_cmo || (take_fast_header && coherence_pkg::is_cmo(fast_in.opcode));
+      pick_work_no_spec = other_no_spec || (take_fast_header && no_spec_opcode(fast_in.opcode));
     end
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
