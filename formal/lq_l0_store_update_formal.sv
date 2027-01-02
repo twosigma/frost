@@ -306,6 +306,8 @@ module lq_l0_store_update_formal #(
       .i_lookup_addr(lookup_addr),
       .i_lookup_cap(lookup_cap),
       .o_lookup_hit(lookup_hit),
+      .o_lookup_valid(),
+      .o_lookup_match(),
       .o_lookup_data(lookup_data),
       .i_fill_valid(fill_write && !fill_kill),
       .i_fill_write(fill_write),

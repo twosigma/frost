@@ -49,9 +49,9 @@ FROST passes a 512-entry L0 when Normal read caching is enabled; the raw LQ
 and strict CPU profile retain the 128-entry default. Cache depth does not
 change the number of in-flight loads or coherence observation entries.
 
-The L0 valid-bit read selects the indexed bit. The selected bit is qualified
-by MMIO, store and line-invalidation permissions independently of the tag
-comparison. The lookup is combinational. Primitive builds select among up to
+The L0 reads the indexed valid bit while the tag comparison, memory type
+and invalidations determine whether the access can hit. Both results must
+be true for a hit. The lookup is combinational. Primitive builds select among up to
 32 bits per level within one slice, four-way LUT6 selections feeding MUXF7,
 MUXF8 and MUXF9, so a 512-entry L0 takes two levels; they keep the selection
 hierarchy and the selector pin assignments.
@@ -253,8 +253,12 @@ L0-hit eligibility.
 Staging captures misalignment with the address and size. Fault checks apply
 the live trap setting to that captured result. Candidate presence is
 independent of age ordering and the selected payload.
-The coherent L0 computes lookup permission from validity, memory type and
-invalidation independently of the tag comparison. A hit requires both.
+For a staged cache hit, the queue combines the tag match, permission and
+completion eligibility while L0 selects the valid bit. Separate gates use
+that bit to capture the issue tag and the CDB payload. Both also admit the
+same non-cache completions, including forwarded results and faults.
+The result RAM also applies the selected valid bit at the write enable.
+Each 32-bit group makes its own selection between cache and forwarded data.
 Each entry's data-valid update selects its local result and qualifies the
 memory reply in parallel. The final selector combines the two results and
 clears data-valid if either allocation port takes the entry. The primitive

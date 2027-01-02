@@ -843,6 +843,7 @@ module load_queue #(
   // PROBE_LAUNCH: the staged load may launch during its probe (see below).
   logic probe_launch_ok;
   logic cache_lookup_hit, resp_bypass_ok, sq_check_cacheable;
+  logic cache_lookup_valid, cache_lookup_match;
 
   // The fast_* tracker owns the single uncached response. The legacy local
   // path returns one cycle after router acceptance and permits consecutive
@@ -3471,6 +3472,11 @@ module load_queue #(
       (STORE_STRB_PMA_CHECKED || riscv_pkg::pma_writethrough_ok(cache_invalidate_addr)) ?
       i_cache_store_strb : 8'b0;
 
+`ifdef F_LQ_MERGED_REPLACE_LOCAL_PROOF
+  // The replacement proof removes the cache. Keep its hit equation at
+  // the queue boundary so the two arbitrary lookup bits agree with hit.
+  assign cache_lookup_hit = cache_lookup_valid && cache_lookup_match;
+`endif
 `ifdef L0_STORE_BOUNDARY_PROOF
   l0_store_observation observe (
 `else
@@ -3488,7 +3494,13 @@ module load_queue #(
 
       // sq_can_issue qualifies hits, so stale lookup addresses are harmless.
       .i_lookup_addr(sq_check_addr_q),
+`ifdef F_LQ_MERGED_REPLACE_LOCAL_PROOF
+      .o_lookup_hit (),
+`else
       .o_lookup_hit (cache_lookup_hit),
+`endif
+      .o_lookup_valid(cache_lookup_valid),
+      .o_lookup_match(cache_lookup_match),
       .o_lookup_data(cache_lookup_data),
 
       // Fill: on memory response
@@ -3977,19 +3989,30 @@ module load_queue #(
   // A payload needs to equal the architectural write only when its port fires.
   // Keep response acceptance and SQ age/issue guards on the write enables,
   // rather than using them to zero every address and data bit while idle.
-  logic ram_cache_payload_select;
-  logic [ValW-1:0] ram_sq_payload;
+  localparam int unsigned PayloadGroupWidth = 32;
+  localparam int unsigned PayloadGroups = (ValW + PayloadGroupWidth - 1) / PayloadGroupWidth;
+  (* keep = "true" *) logic ram_cache_payload_ready;
+  (* keep = "true", dont_touch = "true" *) logic [PayloadGroups-1:0] ram_cache_payload_select;
+  logic [ValW-1:0] ram_sq_payload, cache_payload, forward_payload;
   // sq_head_amo_clear implies sq_check_is_amo_q, which excludes both
   // cache and forward writes. Its ROB-head comparison is not a data select.
-  assign ram_cache_payload_select = ENABLE_L0_FAST_PATH &&
-      sq_check_cacheable && !i_flush_all && !i_flush_en && !l0_lookup_busy && cache_lookup_hit &&
+  assign ram_cache_payload_ready = ENABLE_L0_FAST_PATH &&
+      sq_check_cacheable && !i_flush_all && !i_flush_en && !l0_lookup_busy && cache_lookup_match &&
       (sq_no_older_store || (i_sq_all_older_addrs_known && !i_sq_forward.match));
-  assign ram_sq_payload = ram_cache_payload_select ?
-      ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
-       ValW'(cache_lookup_data) : ValW'(lu_cache_out)) :
-      (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
+  assign cache_payload = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
+      ValW'(cache_lookup_data) : ValW'(lu_cache_out);
+  assign forward_payload = (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
        ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out));
+  // Each group makes the last selection when the indexed valid bit arrives.
+  for (genvar g = 0; g < PayloadGroups; g++) begin : gen_result_payload
+    localparam int unsigned First = g * PayloadGroupWidth;
+    localparam int unsigned Width = (ValW - First < PayloadGroupWidth) ?
+        ValW - First : PayloadGroupWidth;
+    assign ram_cache_payload_select[g] = cache_lookup_valid && ram_cache_payload_ready;
+    assign ram_sq_payload[First+:Width] = ram_cache_payload_select[g] ?
+        cache_payload[First+:Width] : forward_payload[First+:Width];
+  end
 
   // Apply the L0 hit after the other write permissions. Reset clears every
   // valid bit, so a write in a reset cycle reaches no live entry.
@@ -4001,7 +4024,7 @@ module load_queue #(
   wire amo_port_select = amo_state == AMO_WRITE_ACTIVE;
 `endif
   (* keep = "true" *) wire ram_hit_write_eligible;
-  assign ram_hit_write_eligible = cache_hit_eligible;
+  assign ram_hit_write_eligible = cache_hit_eligible && cache_lookup_match;
   (* keep = "true" *) wire ram_non_hit_write;
   assign ram_non_hit_write = !i_flush_all && (sq_do_forward || amo_data_wr_fire);
 
@@ -4012,7 +4035,7 @@ module load_queue #(
         (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
         ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
-    lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
+    lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_valid);
 `ifdef FROST_RVY
     lq_data_wr_addr[1] = amo_port_select ? amo_entry_idx : sq_check_idx;
     // AMOSWAP.Y keeps the filtered read result until the write finishes.
@@ -4379,7 +4402,6 @@ module load_queue #(
 
 `ifdef F_LQ_RESPONSE_BYPASS_PROOF
   always_comb begin
-    p_tag_capture_exact : assert (o_fu_complete_tag_fire == (issue_cdb_fire || bypass_fire));
     p_cached_store_compare : assert (resp_inval_now == cs_inval_now[resp_slot]);
     p_fast_store_compare : assert (fast_line_invalidate_now ==
         (i_cache_invalidate_valid && cache_invalidate_addr[XLEN-1:6] == fast_addr[XLEN-1:6] &&
@@ -4499,12 +4521,24 @@ module load_queue #(
   assign bypass_tag = resp_bypass_data_sel ? issued_rob_tag : sq_check_rob_tag_q;
   // The early issue tags need only the capture decision. A queued
   // completion takes priority but also fires, so it need not mask the
-  // other sources. Apply the late L0 lookup in the last gate.
+  // other sources. Prepare tag match, permission and availability while
+  // the L0 reads its valid bit. Only that bit reaches the last gate.
   (* keep = "true" *) logic tag_fire_without_hit, tag_hit_ready;
   assign tag_fire_without_hit = completion_ready &&
       (issue_cdb_found || resp_bypass_ok || sq_check_misaligned || sq_do_forward);
-  assign tag_hit_ready = completion_ready && cache_hit_eligible;
-  assign o_fu_complete_tag_fire = tag_fire_without_hit || (cache_lookup_hit && tag_hit_ready);
+  assign tag_hit_ready = completion_ready && cache_hit_eligible && cache_lookup_match;
+  // Separate the issue tag selects from the queue's payload enables.
+  (* keep = "true", dont_touch = "true" *) logic issue_tag_capture;
+  (* keep = "true", dont_touch = "true" *) logic cdb_stage_capture;
+  assign issue_tag_capture = tag_fire_without_hit || (cache_lookup_valid && tag_hit_ready);
+  assign cdb_stage_capture = tag_fire_without_hit || (cache_lookup_valid && tag_hit_ready);
+  assign o_fu_complete_tag_fire = issue_tag_capture;
+`ifdef F_LQ_RESPONSE_BYPASS_PROOF
+  always_comb begin
+    p_tag_capture_exact :
+    assert ({o_fu_complete_tag_fire, cdb_stage_capture} == {2{issue_cdb_fire || bypass_fire}});
+  end
+`endif
   assign o_fu_complete_tag_fired = issue_cdb_found ? issue_cdb_result.tag : bypass_tag;
   assign o_fu_complete_tag_next = o_fu_complete_tag_fire ? o_fu_complete_tag_fired :
       cdb_stage_data.tag;
@@ -4600,7 +4634,7 @@ module load_queue #(
   always_comb begin
     if (!sq_check_is_fp_q && !is_load_misaligned(sq_check_size_q, sq_check_addr_q))
       p_hit_extension : assert (cache_hit_bypass_value == f_hit_value &&
-          (!ram_cache_payload_select || ram_sq_payload == f_hit_value));
+          (!(|ram_cache_payload_select) || ram_sq_payload == f_hit_value));
     if (!issued_is_fp && !is_load_misaligned(riscv_pkg::mem_size_e'(issued_size), issued_addr))
       p_read_extension : assert (resp_bypass_value == f_read_value &&
           lq_data_wd[0] == f_read_value);
@@ -4640,6 +4674,9 @@ module load_queue #(
   always @(posedge i_clk)
 `endif
   if (sim_reset_seen_q) begin
+`ifndef FORMAL
+    p_cdb_capture_exact : assert (cdb_stage_capture == (issue_cdb_fire || bypass_fire));
+`endif
     p_free_mask_exact : assert (coherent_free_entry ==
         (free_entry_en ? (DEPTH'(1) << free_entry_idx) : '0));
   end
@@ -6541,16 +6578,15 @@ module load_queue #(
     end
   end
 
-  // Queued results and bypasses both set valid. Keep their priority on
-  // the payload path so a late hit only joins the ready and hold terms.
+  // Queued results and bypasses share one capture decision. A held
+  // completion remains valid until it transfers or is flushed.
   (* keep = "true" *) wire cdb_stage_hold;
   assign cdb_stage_hold = !cdb_stage_slot_available && !cdb_stage_result_flushed;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       cdb_stage_valid <= 1'b0;
     end else begin
-      cdb_stage_valid <= cdb_stage_hold ||
-          (completion_ready && (issue_cdb_found || bypass_source));
+      cdb_stage_valid <= cdb_stage_hold || cdb_stage_capture;
     end
   end
 
@@ -6592,7 +6628,7 @@ module load_queue #(
     if (cdb_stage_slot_available) begin
       cdb_stage_data.value <= cdb_value_next;
     end
-    if (issue_cdb_fire || bypass_fire) begin
+    if (cdb_stage_capture) begin
       cdb_stage_data.exc_cause <= coherent_cdb_cause_next;
       if (issue_cdb_found) begin
         cdb_stage_data.tag       <= issue_cdb_result.tag;

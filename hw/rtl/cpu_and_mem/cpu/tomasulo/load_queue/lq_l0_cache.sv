@@ -79,6 +79,10 @@ module lq_l0_cache #(
     // Lookup (combinational read)
     input  logic [                  XLEN-1:0] i_lookup_addr,
     output logic                              o_lookup_hit,
+    // Complete the valid-bit read in parallel with the tag and all vetoes.
+    // A hit is the conjunction. Completion can use the two parts directly.
+    output logic                              o_lookup_valid,
+    output logic                              o_lookup_match,
     output logic [riscv_pkg::MemDataBits-1:0] o_lookup_data,  // aligned dword line
 
     // Fill (write on memory response)
@@ -597,7 +601,7 @@ module lq_l0_cache #(
       (i_lookup_invalidate_valid && i_lookup_invalidate_block &&
        (lookup_inv_index >> 3) == (lookup_index >> 3));
   if (1'b1) begin : gen_coherent_lookup_permission
-    wire permitted;
+    wire unblocked;
     lq_l0_lookup_permission #(
         .DEPTH(DEPTH)
     ) u_permission (
@@ -607,10 +611,12 @@ module lq_l0_cache #(
         .i_invalidated(lookup_invalidated),
         .i_line_invalidated(lookup_line_invalidated),
         .i_pending(lookup_pending),
-        .o_permitted(permitted)
+        .o_selected_valid(o_lookup_valid),
+        .o_unblocked(unblocked)
     );
-    assign o_lookup_hit = permitted && (&lookup_tag_groups) &&
+    assign o_lookup_match = unblocked && (&lookup_tag_groups) &&
         !(riscv_pkg::RVY && i_lookup_cap);
+    assign o_lookup_hit = o_lookup_valid && o_lookup_match;
 `ifndef SYNTHESIS
     always @(posedge i_clk)
       if (sim_reset_seen_q) begin
@@ -947,8 +953,9 @@ module lq_l0_cache #(
 
 endmodule
 
-// Lookup permission applies to the selected valid bit independently of the
-// tag comparison. In the Xilinx build each level selects among up to 32 valid
+// The indexed valid bit and permission are independent. The caller can
+// combine permission with its tag comparison during the valid read.
+// In the Xilinx build each level selects among up to 32 valid
 // bits within one slice: four-way LUT6 selections feed the slice's MUXF7,
 // MUXF8 and MUXF9, so five index bits cost one LUT and three dedicated
 // multiplexers instead of three LUT levels.
@@ -966,9 +973,9 @@ module lq_l0_lookup_permission #(
     input logic i_line_invalidated,
     // STORE_DEFER: a pending store write or clear of the looked-up dword.
     input logic i_pending = 1'b0,
-    output logic o_permitted
+    output logic o_selected_valid,
+    output logic o_unblocked
 );
-  logic selected_valid;
 `ifdef FROST_XILINX_PRIMS
   // Level l selects with index bits [5l+4:5l] among the previous level's
   // outputs, in groups of up to 32.
@@ -1060,22 +1067,9 @@ module lq_l0_lookup_permission #(
       assign selected[level+1][spare] = 1'b0;
     end
   end
-  assign selected_valid = selected[Levels][0];
-  // The fifth input costs no level: one LUT6 site takes five inputs.
-  (* dont_touch = "true" *)
-  LUT5 #(
-      .INIT(32'h0000_0100)
-  ) u_permission (
-      .I0(i_mmio),
-      .I1(i_invalidated),
-      .I2(i_line_invalidated),
-      .I3(selected_valid),
-      .I4(i_pending),
-      .O (o_permitted)
-  );
+  assign o_selected_valid = selected[Levels][0];
 `else
-  assign selected_valid = i_valid[i_index];
-  assign o_permitted = selected_valid && !i_mmio && !i_invalidated && !i_line_invalidated &&
-      !i_pending;
+  assign o_selected_valid = i_valid[i_index];
 `endif
+  assign o_unblocked = !i_mmio && !i_invalidated && !i_line_invalidated && !i_pending;
 endmodule
