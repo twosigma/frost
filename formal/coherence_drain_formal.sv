@@ -21,6 +21,7 @@ module coherence_drain_formal (
     i_rst,
     i_fatal_stop,
     coherent_cut_hold,
+    input logic sq_copies_match,
     input logic amo,
     atomic,
     drain,
@@ -65,7 +66,9 @@ module coherence_drain_formal (
   // port address on both paths and XOR the bank bits with the physical tag.
   wire [8:0] selected = {l1_addr[11:6], l1_addr[5:3] ^ l1_addr[14:12]};
   always_ff @(posedge i_clk) begin
+    // The SQ is free. Its two write ports agree after one edge.
     if (!start) assume (i_rst);
+    if (start) assume (sq_copies_match);
     start <= 1;
     if (start && !i_rst && reset_n) begin
       if (plain) begin
@@ -99,6 +102,10 @@ bind frost_hart coherence_drain_formal store_crossing (
     .i_clk,
     .i_rst,
     .i_fatal_stop,
+    .sq_copies_match({cpu_inst.u_tomasulo.sq_route_en, cpu_inst.u_tomasulo.sq_route_cached,
+                       cpu_inst.u_tomasulo.sq_route_sector} ==
+                      {cpu_inst.u_tomasulo.sq_wr_en, cpu_inst.u_tomasulo.sq_wr_is_cached,
+                       cpu_inst.u_tomasulo.sq_wr_addr[riscv_pkg::XLEN-1:5]}),
     .coherent_cut_hold,
     .amo(cpu_inst.data_mem_request_router_inst.amo_cached_write_launch),
     .atomic(gen_coherent_tier.hart_cache.l1d.atomic_q),

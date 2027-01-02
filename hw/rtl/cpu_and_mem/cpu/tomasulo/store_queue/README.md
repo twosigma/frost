@@ -249,6 +249,11 @@ Launching the last write for an entry or draining a Zicbom operation sets
 the sent bit at the drain cursor. Either takes priority over an allocation
 that clears the previous owner's sent bit on the same edge.
 
+With the write buffer enabled, the SQ registers the write pulse, cached
+flag and sector address separately for the router on the original launch
+edge. The local outputs still serve the buffer. A drain replaces the same
+fields together with the rest of its packet.
+
 Each cached write carries `o_coherent_write_more` when another unsent
 plain store waits behind it. The SQ registers `o_coherent_next_same` when
 its next committed cached plain store matches the sector of its last plain

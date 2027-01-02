@@ -1885,6 +1885,8 @@ module tomasulo_wrapper #(
   // With STORE_WBUF the SQ's registered write can reach the router through
   // the coalescing buffer or directly. The SQ's buffered flag permits L0 overlap.
   logic sq_wr_en;
+  logic sq_route_en, sq_route_cached;
+  logic [riscv_pkg::XLEN-1:5] sq_route_sector;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
   logic [riscv_pkg::MemStrbBits-1:0] sq_wr_byte_en;
@@ -1918,8 +1920,9 @@ module tomasulo_wrapper #(
   logic [1:0] f_held_beat;
   logic f_fill_run_q = 1'b0;
   always_ff @(posedge i_clk) f_fill_run_q <= 1'b1;
-  wire f_write_class_ok = !sq_wr_en ||
-      (sq_wr_is_cached == riscv_pkg::pma_cached_ok(sq_wr_addr));
+  wire f_write_class_ok = {sq_route_en, sq_route_cached, sq_route_sector} ==
+      {sq_wr_en, sq_wr_is_cached, sq_wr_addr[riscv_pkg::XLEN-1:5]} &&
+      (!sq_wr_en || (sq_wr_is_cached == riscv_pkg::pma_cached_ok(sq_wr_addr)));
   always_comb begin
     if (f_fill_run_q && i_rst_n) begin
 `ifdef WBUF_FILL_FREE_SQ
@@ -6765,6 +6768,7 @@ module tomasulo_wrapper #(
   // Store Queue Instance
   // ===========================================================================
   store_queue #(
+      .STORE_WBUF(STORE_WBUF),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .CMO_HOME(CMO_HOME),
       .PRECISE_UNCACHED(MEM_RESPONSE_ERRORS),
@@ -6872,6 +6876,9 @@ module tomasulo_wrapper #(
       .o_mem_write_is_mmio          (o_sq_mem_write_is_mmio),
       .o_mem_write_is_cached        (o_sq_mem_write_is_cached),
 `else
+      .o_route_write_en             (sq_route_en),
+      .o_route_write_cached         (sq_route_cached),
+      .o_route_write_sector         (sq_route_sector),
       .o_mem_write_en               (sq_wr_en),
       .o_mem_write_addr             (sq_wr_addr),
       .o_mem_write_data             (sq_wr_data),
@@ -6974,7 +6981,13 @@ module tomasulo_wrapper #(
     // No absorbed acknowledgement or buffer forward is possible in direct mode.
     // The buffer passes every non-gather write. Select the registered drain
     // or SQ pulse here so returning credit need not traverse the absorb logic.
-    assign o_sq_mem_write_en = wbuf_drain_write || (sq_wr_en && (direct_q || !gather_store));
+    // Route the address and tier here too. The buffer keeps the original
+    // sector for gathering. The router and L0 take the matching SQ copy.
+    assign o_sq_mem_write_addr = wbuf_drain_write ? wbuf_drain_addr :
+        {sq_route_sector, sq_wr_addr[4:0]};
+    assign o_sq_mem_write_is_cached = wbuf_drain_write || sq_route_cached;
+    wire route_gather = sq_route_cached && !sq_wr_sc && !sq_wr_is_mmio;
+    assign o_sq_mem_write_en = wbuf_drain_write || (sq_route_en && (direct_q || !route_gather));
     assign o_coherent_next_same = direct_q ? sq_wr_next_same : buffer_next_same;
     assign sq_wr_done = direct_q ? i_sq_mem_write_done : buffer_done;
     assign sq_wr_error = direct_q ? i_sq_mem_write_error : buffer_error;
@@ -6983,7 +6996,8 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
     // Random start leaves direct_q, the buffer and reset arbitrary, and a clock
     // edge can come before reset: check the direct route only after reset has
-    // been sampled. Formal starts in reset. p_write_route holds in any state.
+    // been sampled. Formal starts in reset. The SQ proves the copies equal
+    // after one edge.
 `ifdef FORMAL
     wire route_reset_seen_q = 1'b1;
 `else
@@ -6991,7 +7005,7 @@ module tomasulo_wrapper #(
     always_ff @(posedge i_clk) if (!i_rst_n) route_reset_seen_q <= 1'b1;
 `endif
     always_ff @(posedge i_clk) begin
-      if (i_rst_n)
+      if (route_reset_seen_q && i_rst_n)
         p_write_route : assert (o_sq_mem_write_en == (unused_wbuf_en || (direct_q && sq_wr_en)));
       if (route_reset_seen_q && i_rst_n && direct_q) begin
         p_bypass_idle :
@@ -7038,13 +7052,13 @@ module tomasulo_wrapper #(
         .i_l1d_store_ready    (i_coherent_store_ready),
         .i_l1d_store_pending  (i_coherent_store_pending),
         .o_write_en           (unused_wbuf_en),
-        .o_write_addr         (o_sq_mem_write_addr),
+        .o_write_addr         (),
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
         .o_write_size         (o_sq_mem_write_size),
         .o_write_buffered     (normal_write_buffered),
         .o_write_is_mmio      (o_sq_mem_write_is_mmio),
-        .o_write_is_cached    (o_sq_mem_write_is_cached),
+        .o_write_is_cached    (),
         .o_write_sc           (o_coherent_write_sc),
         .o_write_zero         (o_coherent_write_zero),
         .o_write_more         (o_coherent_write_more),
@@ -7083,7 +7097,7 @@ module tomasulo_wrapper #(
         (sq_cache_invalidate_valid &&
          !(sq_wr_en && !direct_q && gather_store));
     // The router already selects the drain address when draining and
-    // sq_wr_addr otherwise. The SQ also uses sq_wr_addr for invalidation,
+    // the matching SQ address otherwise. The SQ uses sq_wr_addr for invalidation,
     // including a maintenance operation without a data write.
     assign l0_inv_addr = o_sq_mem_write_addr;
     assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :

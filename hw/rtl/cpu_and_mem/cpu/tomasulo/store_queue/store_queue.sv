@@ -68,6 +68,8 @@ module store_queue #(
     output logic fire,
 `else
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
+    // Mirrors the wrapper's buffer configuration.
+    parameter bit STORE_WBUF = 1'b0,
     parameter int unsigned DEPTH = riscv_pkg::SqDepth,  // 16
     // Rely on dispatch to check SQ room. Its conservative registered full flags
     // give no credit for same-cycle frees, so !dispatch_full_q implies !full.
@@ -226,7 +228,13 @@ module store_queue #(
     // Memory Write Interface (to data memory bus)
     // =========================================================================
 `endif
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic o_mem_write_en,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic [riscv_pkg::XLEN-1:0] o_mem_write_addr,
     output logic [riscv_pkg::MemDataBits-1:0] o_mem_write_data,
     output logic [riscv_pkg::MemStrbBits-1:0] o_mem_write_byte_en,
@@ -236,9 +244,16 @@ module store_queue #(
     output logic o_mem_write_is_mmio,
     // Registered cached-tier flag of the write on the bus (parallels is_mmio).
     // The router steers the store's byte-write enables to the cached tier when set.
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic o_mem_write_is_cached,
 
 `ifndef L0_STORE_BOUNDARY_PROOF
+    // Separate destinations for the direct route and the gathering buffer.
+    output logic o_route_write_en,
+    output logic o_route_write_cached,
+    output logic [riscv_pkg::XLEN-1:5] o_route_write_sector,
     // RVY: the write is a capability store (SY or successful SC.Y). Its address is
     // the 16-byte granule's and its byte enables are all ones:
     // o_mem_write_data is the granule's low dword, o_mem_write_hi its high
@@ -1764,6 +1779,9 @@ module store_queue #(
   logic                mem_write_completes_stg;
   wire mem_write_writethrough_next = riscv_pkg::pma_writethrough_ok(mem_write_addr_next);
 
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       o_mem_write_en <= 1'b0;
@@ -1772,6 +1790,10 @@ module store_queue #(
     end
 
     o_mem_write_addr <= mem_write_addr_next;
+    o_mem_write_is_cached <= mem_write_is_cached_next;
+  end
+
+  always_ff @(posedge i_clk) begin
     // A Normal SC can update L0 unless a full clear takes priority. With
     // Normal caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even
     // on success. A precise error arms the LQ to invalidate the saved
@@ -1783,7 +1805,6 @@ module store_queue #(
     o_mem_write_is_mmio <= mem_write_is_mmio_next;
     o_mem_write_buffered <= PRECISE_UNCACHED && CACHE_NORMAL_MEMORY &&
         !sq_is_sc[drain_idx_q] && !mem_write_is_mmio_next && mem_write_writethrough_next;
-    o_mem_write_is_cached <= mem_write_is_cached_next;
     // RVY: a capability store writes both dwords of its granule. Its pulse
     // covers the whole block, so every dword-wide compare of the pulse (the
     // L0 cache, in-flight loads, the reservation) sees the high dword too.
@@ -1795,6 +1816,50 @@ module store_queue #(
       mem_write_completes_stg <= mem_write_completes_next;
     end
   end
+
+`ifndef L0_STORE_BOUNDARY_PROOF
+  // The cache route and the buffer need the same write on the same edge.
+  // Only the valid pulse resets. Address and attributes sample every edge.
+  if (STORE_WBUF) begin : gen_store_copies
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+    logic route_en_q, route_cached_q;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+    logic [riscv_pkg::XLEN-1:5] sector_q;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || i_flush_all) route_en_q <= 1'b0;
+      else route_en_q <= mem_write_fire_next;
+      route_cached_q <= mem_write_is_cached_next;
+      sector_q <= mem_write_addr_next[riscv_pkg::XLEN-1:5];
+    end
+    assign o_route_write_en = route_en_q;
+    assign o_route_write_cached = route_cached_q;
+    assign o_route_write_sector = sector_q;
+`ifdef FORMAL
+    always_comb
+      if (!$initstate)
+        assert ({route_en_q, route_cached_q, sector_q} ==
+                {o_mem_write_en, o_mem_write_is_cached, o_mem_write_addr[riscv_pkg::XLEN-1:5]});
+`else
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk)
+      if (reset_seen_q)
+        assert ({route_en_q, route_cached_q, sector_q} ==
+                {o_mem_write_en, o_mem_write_is_cached, o_mem_write_addr[riscv_pkg::XLEN-1:5]});
+`endif
+`endif
+  end else begin : gen_single_write
+    assign o_route_write_en = o_mem_write_en;
+    assign o_route_write_cached = o_mem_write_is_cached;
+    assign o_route_write_sector = o_mem_write_addr[riscv_pkg::XLEN-1:5];
+  end
+`endif
 
   // The store's L0 index bits [2:0]: its dword bits with the L0's three
   // lowest tag bits folded in, from the registered write address (one XOR

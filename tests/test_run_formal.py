@@ -18992,22 +18992,22 @@ TWIN_COMPARISONS = {
     ),
     ("store_queue_twin", "sq_twin_cpu"): TwinComparison(
         primitive_points=1414,
-        all_points=12912,
+        all_points=15888,
         top="store_queue",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv "
             "sq_forwarding_unit.sv store_queue.sv",
             "chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 "
-            "-set CACHE_NORMAL_MEMORY 1 store_queue",
+            "-set CACHE_NORMAL_MEMORY 1 -set STORE_WBUF 1 store_queue",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
             "vec_hold_rows.sv sdp_dist_ram.sv sq_forwarding_unit.sv store_queue.sv",
             "chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 "
-            "-set CACHE_NORMAL_MEMORY 1 store_queue",
+            "-set CACHE_NORMAL_MEMORY 1 -set STORE_WBUF 1 store_queue",
         ),
-        registers=175,
+        registers=178,
         clock="i_clk",
         gold_only_free=317,
         gate_only_free=317,

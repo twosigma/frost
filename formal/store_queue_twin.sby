@@ -1,6 +1,6 @@
 [tasks]
 sq_twin sq
-# The CPU's store-queue settings, as sq_next_same's bmc_cpu sets them.
+# CPU write routing, including the separate outputs for the cache and buffer.
 sq_twin_cpu sq cpu
 
 [options]
@@ -16,7 +16,7 @@ smtbmc boolector
 [script]
 # Compare every named point with arbitrary inputs and paired register state.
 read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv sq_forwarding_unit.sv store_queue.sv
-cpu: chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 -set CACHE_NORMAL_MEMORY 1 store_queue
+cpu: chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 -set CACHE_NORMAL_MEMORY 1 -set STORE_WBUF 1 store_queue
 hierarchy -check -top store_queue
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -34,7 +34,7 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 select -assert-count 32 a:init
 select -assert-none i:* o:* %i
 ~cpu: select -assert-count 171 t:$dff
-cpu: select -assert-count 175 t:$dff
+cpu: select -assert-count 178 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut store_queue/w:*
 select -assert-none store_queue/t:$dff %co:+[Q] store_queue/w:* %i %co1 store_queue/t:* %i
@@ -45,7 +45,7 @@ design -stash gold
 design -reset
 read_verilog -formal +/xilinx/cells_sim.v
 read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv sq_forwarding_unit.sv store_queue.sv
-cpu: chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 -set CACHE_NORMAL_MEMORY 1 store_queue
+cpu: chparam -set TRUST_DISPATCH_VALID 1 -set PRECISE_UNCACHED 1 -set CACHE_NORMAL_MEMORY 1 -set STORE_WBUF 1 store_queue
 hierarchy -check -top store_queue
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -64,7 +64,7 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 select -assert-count 32 a:init
 select -assert-none i:* o:* %i
 ~cpu: select -assert-count 171 t:$dff
-cpu: select -assert-count 175 t:$dff
+cpu: select -assert-count 178 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut store_queue/w:*
 select -assert-none store_queue/t:$dff %co:+[Q] store_queue/w:* %i %co1 store_queue/t:* %i
@@ -95,7 +95,7 @@ select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 # o_cache_invalidate_valid ORs two registers (Zicbom's pulse), so it is no point.
 select -assert-min 1414 @blk
 ~cpu: select -assert-min 12903 t:$equiv
-cpu: select -assert-min 12912 t:$equiv
+cpu: select -assert-min 15888 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

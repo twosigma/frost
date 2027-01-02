@@ -32,7 +32,7 @@ opt_clean -purge
 prep -top frost_hart -flatten
 check -assert
 select -assert-count 8 t:$check r:FLAVOR=assert %i
-select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 prove: chformal -cover -remove
 cover: chformal -assert -remove
