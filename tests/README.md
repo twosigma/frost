@@ -2544,9 +2544,11 @@ reads the stored value, and that an SC passes no L0 strobes. The CLI-only
 `l0_cached_store_race` runs every offset with and without the DMA strobe
 covering the store's bytes.
 
-The `speculative_dma` case of `l1d_lookup_cpu` runs eight rounds of a fetched
-program. Without Zyhybrid, `l1d_lookup_cpu` skips this case. Running it alone
-or as `coherent_dma_random` then fails because no test ran.
+The `speculative_dma` case of `l1d_lookup_cpu` runs 24 rounds of a fetched
+program. Without RVY, the full suite skips this case. The standalone
+`coherent_dma_random` run then has no executed test and the runner rejects
+its report. Forcing `--testcase speculative_dma` bypasses the skip and
+traps on a capability register read.
 After an AMO, cache maintenance and a store burst, the device
 offers a coherent read one cycle after the fence retires. It checks all
 64 bytes in two 32-byte requests. Writes use the same sector size, with
@@ -2570,6 +2572,15 @@ for the fixed sequence. `./scripts/frost.py cocotb coherent_dma_random`
 runs 64 rounds. Set `FROST_DMA_SEED` to replay a different program and
 bus schedule. The log gives the seed, fence PCs, write masks and overlap
 counts.
+
+The test counts 13 events across the run. The fixed program requires
+at least eight occasions when a DMA write is accepted with a load in
+flight. At least four of those loads must later be cancelled. It also
+requires seven cancelled device loads, 14 probes of modified sectors,
+eight writes to buffered sectors and eight fences waiting for stores.
+Both programs require full and partial writes and delays on all five
+AXI channels. The 64-round program requires each event at least once.
+The predictor's initial state can affect the counts in either program.
 
 Unit Tests H runs `l0_cached_store_vector` at VLEN 256. It checks 72
 combinations of six scalar store cases, three access orders and gaps of
@@ -9514,7 +9525,7 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 77 | 2,434 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,512 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,562 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 69 | 2,891 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |

@@ -38,6 +38,7 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import unpack
 from config import RVY_HYBRID
 
 HELD = 1 << 40
+DIRECTED_ROUNDS = 24
 
 
 class Traffic(Machine):
@@ -310,22 +311,26 @@ class Traffic(Machine):
             self.register_reads,
             self.cycle,
         )
-        for name in (
-            "in_flight",
-            "cancelled",
-            "cancelled_io",
-            "owned",
-            "buffered",
-            "fence_wait",
-            "full",
-            "partial",
-            "ar_stall",
-            "aw_stall",
-            "w_stall",
-            "r_delay",
-            "b_delay",
+        # The short program fixes the instruction stream and the bus delay
+        # seed. Initial predictor state can still change the overlap counts.
+        fixed = len(self.plan.rounds) == DIRECTED_ROUNDS
+        for name, minimum in (
+            ("in_flight", 8),
+            ("cancelled", 4),
+            ("cancelled_io", 7),
+            ("owned", 14),
+            ("buffered", 8),
+            ("fence_wait", 8),
+            ("full", 1),
+            ("partial", 1),
+            ("ar_stall", 1),
+            ("aw_stall", 1),
+            ("w_stall", 1),
+            ("r_delay", 1),
+            ("b_delay", 1),
         ):
-            assert self.events[name], (name, self.events)
+            required = minimum if fixed else 1
+            assert self.events[name] >= required, (name, required, self.events)
 
 
 @cocotb.test(skip=not RVY_HYBRID)
@@ -333,6 +338,6 @@ async def speculative_dma(dut: Any) -> None:
     """Check the fixed smoke program or a longer reproducible random program."""
     extended = os.environ.get("FROST_DMA_RANDOM") == "1"
     seed = int(os.environ.get("FROST_DMA_SEED", "0xC07E"), 0) if extended else 0xD1A
-    rounds = 64 if extended else 8
+    rounds = 64 if extended else DIRECTED_ROUNDS
     dut._log.info("DMA seed=%#x rounds=%d", seed, rounds)
     await Traffic(dut, Program(seed, rounds), Random(seed ^ 0xA51)).run()

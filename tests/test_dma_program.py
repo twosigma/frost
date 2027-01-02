@@ -35,7 +35,8 @@ from cocotb_tests.integration.dma_program import (
 
 def test_generated_retirements() -> None:
     """Every load on the selected path is checked, including both LY halves."""
-    program = Program(0xD1A, 8)
+    rounds = 24
+    program = Program(0xD1A, rounds)
     reads = {
         BOOT + i * 4
         for i, op in enumerate(program.words)
@@ -47,8 +48,8 @@ def test_generated_retirements() -> None:
     addresses = {row.speculative.address for row in program.rounds}
     assert len(addresses) > 1 and PUBLISH not in addresses
     assert all(address % 64 == 0 for address in addresses)
-    assert sum(load.capability for load in program.loads.values()) == 8 * 12
-    assert len(program.pops) == 24
+    assert sum(load.capability for load in program.loads.values()) == rounds * 12
+    assert len(program.pops) == rounds * 3
     assert len({value for _, _, value in program.pops}) == len(program.pops)
     assert all(program.loads[pc].value == value for pc, _, value in program.pops)
     for i, row in enumerate(program.rounds):
