@@ -1439,14 +1439,18 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
     """A warm ordinary descriptor reads and decodes in two cycles beside older work."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    for change in (None, "head", "vtype", "flush", "interrupt", "x0"):
+    changes = [None, "head", "vtype", "flush", "interrupt", "x0"]
+    if RVY:
+        changes.append("capability x0")
+    for change in changes:
         await reach_preparation(b, PREPARED, translated=False)
         assert int(dut.decode_valid_q.value) & 1
         # Cancel the unpublished attempt; the decoded attributes remain valid.
         epoch = int(dut.prepare_epoch_q.value)
         # Reuse the decoded shape with x0 as the new base. The scalar
         # port still carries the previous cached address.
-        insn = 0x02006407 if change == "x0" else 0x0200E407
+        use_x0 = change in ("x0", "capability x0")
+        insn = 0x02006407 if use_x0 else 0x0200E407
         mode = INTEGER_POINTER_INPUTS if change == "x0" else {}
         await b.tick(i_flush_en=1, i_head_insn=insn, **mode)
         assert int(dut.state_q.value) == IDLE
@@ -1491,10 +1495,10 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
                     break
             else:
                 raise AssertionError("cached span failed to reach its admission wait")
-            if change == "x0":
+            if use_x0:
                 assert int(dut.va_first_q.value) == 0
                 assert int(dut.prepared_resume_q.value) == RUN_SEEK
-                if RVY and not RVY_HYBRID:
+                if change == "capability x0":
                     for _ in range(40):
                         assert not int(dut.o_unc_req_valid.value)
                         await b.tick(i_vec_idle=1, i_unc_port_ready=1)

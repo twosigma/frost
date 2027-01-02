@@ -23,9 +23,9 @@ The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
 
-The RVY warm reset cases use the core's reset parameters. To exercise the
-four settings, append the following to FROST_VERILATOR_EXTRA_ARGS with L
-and A each set to 0 or 1 alongside +define+FROST_RVY=1:
+The RVY warm reset cases use the core's reset parameters. Keep the default
+RVY options and append the following to FROST_VERILATOR_EXTRA_ARGS with
+L and A each set to 0 or 1.
 
     +define+TEST_RESET_LEAVES=L +define+TEST_RESET_ASYNC_SET=A
     ../verif/cocotb_tests/cpu_ooo/cpu_reset_leaves.sv
@@ -54,7 +54,7 @@ from config import (
 )
 from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
-from models.rvy_cap_model import ROOT_META
+from models.rvy_cap_model import ROOT_META, ROOT_META_PURECAP
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
 from cocotb_tests.test_state import TestState
 from cocotb_tests.test_common import (
@@ -137,18 +137,19 @@ class _ProgramTrace:
         assert -2048 <= value < 2048
         return self.emit(I_ALU["addi"][0](rd, 0, value), rd, value)
 
-    def pointers(self, root: int, regs: dict[int, int]) -> None:
+    def pointers(self, root: int, regs: dict[int, int], *, force: bool = False) -> None:
         """RVY purecap: make each register, holding its address, a pointer.
 
         The sequence of rvy_pointer_instructions; root is overwritten. Nothing
-        is placed in the other builds.
+        is placed in the other builds unless force is true.
         """
-        if not _CAP_MODE:
+        if not (_CAP_MODE or force):
             return
+        meta = ROOT_META_PURECAP if force else ROOT_META
         auipc, *yaddrw = rvy_pointer_instructions(root, tuple(regs))
-        self.emit(auipc, root, rvy_pack(self.pc))
+        self.emit(auipc, root, rvy_pack(self.pc, meta))
         for word, (reg, addr) in zip(yaddrw, regs.items(), strict=True):
-            self.emit(word, reg, rvy_pack(addr))
+            self.emit(word, reg, rvy_pack(addr, meta))
 
     def pad(self, count: int) -> None:
         """Unmapped words are NOPs and must still retire in order."""
@@ -264,7 +265,7 @@ class _ProgramTrace:
         self.redirect(handler)
 
 
-if _CAP_MODE:
+if RVY:
 
     @cocotb.test()
     async def test_directed_rvy_bounded_memory(dut: Any) -> None:
@@ -279,7 +280,7 @@ if _CAP_MODE:
         # last byte. The next instruction is a legal byte store there via
         # the original pointer. Neither instruction may write memory.
         base = 0x5000
-        meta = ROOT_META | (1 << 26) | 0x1000 | (0x20 << 14)
+        meta = ROOT_META_PURECAP | (1 << 26) | 0x1000 | (0x20 << 14)
         for word, cause in (
             (0x01F52603, 33),  # lw a2, 31(a0)
             (0x00B52FA3, 34),  # sw a1, 31(a0)
@@ -288,10 +289,11 @@ if _CAP_MODE:
         ):
             trace = _ProgramTrace(interface)
             await trace.reset(config.reset_cycles)
+            trace.emit(0x5600007B)  # ymodeswy enters Capability Pointer Mode
             for reg, addr in ((1, _MTVEC), (11, base)):
                 trace.marker(reg, addr >> 8)
                 trace.emit(I_ALU["slli"][0](reg, reg, 8), reg, addr)
-            trace.pointers(30, {1: _MTVEC, 11: base})
+            trace.pointers(30, {1: _MTVEC, 11: base}, force=True)
             trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
             trace.marker(12, 0x235)
             trace.emit(0xE205D57B, 10, rvy_pack(base, meta))  # ybndswi a0, a1, 32

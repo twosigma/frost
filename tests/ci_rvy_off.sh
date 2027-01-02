@@ -31,6 +31,7 @@ test -z "${FROST_PURECAP+x}"
 test -z "${FROST_CI_PROFILE+x}"
 test -z "${EXTRA_CFLAGS+x}"
 test -z "${RVY_DIRECTED_ASFLAGS+x}"
+unset FROST_SIM_MODELS FROST_SIM_IMPORT
 export FROST_COCOTB_MEM_CONFIG=bram FROST_VERILATOR_THREADS=1
 export ROOT="$PWD"
 cache=$(mktemp -d "$PWD/tests/.rvy-off-XXXXXXXX")

@@ -263,7 +263,7 @@ IMEM_SCALAR_INIT_FILES := \
 	$(IMEM_EVEN_SLOT2_START_VALID_LO_FILE) $(IMEM_ODD_SLOT2_START_VALID_LO_FILE)
 IMEM_INIT_SCRIPT        := ../../common/generate_imem_predecode_init.py
 # Both designs boot integer code. RVY predecode also serializes YMODESW.
-FROST_RVY ?= $(if $(filter 1,$(FROST_PURECAP)),1,0)
+override FROST_RVY := $(if $(strip $(FROST_RVY)),$(strip $(FROST_RVY)),$(if $(filter 1,$(FROST_PURECAP)),1,0))
 FROST_RVY_HYBRID ?= $(FROST_RVY)
 ifneq ($(FROST_RVY),$(FROST_RVY_HYBRID))
 $(error FROST_RVY and FROST_RVY_HYBRID must match)

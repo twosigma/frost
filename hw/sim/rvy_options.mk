@@ -19,7 +19,8 @@ rvy_selector := $(dir $(lastword $(MAKEFILE_LIST)))../../tests/sim_rvy.py
 rvy_quote = '$(subst ','"'"',$(1))'
 rvy_args := $(shell python3 -B $(call rvy_quote,$(rvy_selector)) \
     $(call rvy_quote,$(FROST_VERILATOR_EXTRA_ARGS)) \
-    $(call rvy_quote,$(origin FROST_RVY)) $(call rvy_quote,$(FROST_RVY)))
+    $(call rvy_quote,$(origin FROST_RVY)) $(call rvy_quote,$(FROST_RVY)) \
+    $(call rvy_quote,$(origin FROST_RVY_HYBRID)) $(call rvy_quote,$(FROST_RVY_HYBRID)))
 ifneq ($(.SHELLSTATUS),0)
 $(error Cannot resolve RVY simulation options)
 endif

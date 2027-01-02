@@ -1554,6 +1554,7 @@ def test_rvy_off_script_stops_on_failure(tmp_path: Path) -> None:
     runner.write_text(
         "#!/bin/bash\n"
         "[[ $FROST_RVY == 0 && -d $FROST_COCOTB_LOCAL_CACHE ]] || exit 2\n"
+        "[[ -z ${FROST_SIM_MODELS+x} && -z ${FROST_SIM_IMPORT+x} ]] || exit 3\n"
         'echo "ran $1"\n'
         "if [[ $1 == id_stage ]]; then exit 71; fi\n"
     )
@@ -1563,7 +1564,13 @@ def test_rvy_off_script_stops_on_failure(tmp_path: Path) -> None:
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        env={"PATH": str(fake_bin), "FROST_RVY": "0", "FROST_RVY_LLVM": str(tmp_path)},
+        env={
+            "PATH": str(fake_bin),
+            "FROST_RVY": "0",
+            "FROST_RVY_LLVM": str(tmp_path),
+            "FROST_SIM_MODELS": "1",
+            "FROST_SIM_IMPORT": "/nonexistent",
+        },
     )
     assert run.returncode == 71, run.stderr
     assert re.findall("^ran (.*)$", run.stdout, re.MULTILINE) == [
