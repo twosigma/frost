@@ -704,8 +704,8 @@ def test_mem_auth_boundary_rejects_mutation(
     (
         # A refused op allowed through the issue bypass.
         (
-            "assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va) || i_iss_cheri;",
-            "assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);",
+            "assign iss_bypass_allowed = !i_iss_cheri && !iss_y.cap && !i_iss_range_pending;",
+            "assign iss_bypass_allowed = !iss_y.cap && !i_iss_range_pending;",
             "p_rvy_refused_no_bypass",
         ),
         # A refused op resolved in S1 as if its authority allowed it.

@@ -938,6 +938,27 @@ async def test_mixed_or_denied_winner_precedes_clean_overlap(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_entry_bypass_canonical_sum(dut: Any) -> None:
+    """A carry into either Sv39 sign has to agree with every upper sum bit."""
+    await _setup(dut)
+    for va, ppn in ((0, 0x80000), ((1 << 64) - (1 << 38), 0x40000)):
+        leaf = Leaf(vpn=(va >> 12) & VPN_MASK, ppn=ppn)
+        await _install(dut, leaf)
+        for offset in (1, -1):
+            # Keep the same VPN while breaking sign extension immediately
+            # above the sign or at the far end of the address.
+            for flip in (0, 1 << 39, 1 << 63):
+                op = Op(va=va ^ flip, tag=5, offset=offset)
+                _issue(dut, op)
+                await _paired_cycle(dut)
+                dut.i_iss_valid.value = 0
+                if flip:
+                    assert not int(dut.o_iss_out_valid.value)
+                    await _paired_cycle(dut)
+                _check(dut, op, leaf)
+
+
+@cocotb.test()
 async def test_entry_bypass_permission_mismatch_fault_precision(dut: Any) -> None:
     """Store to read-only page does not bypass, preserving exact page fault."""
     await _setup(dut)

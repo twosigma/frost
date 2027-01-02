@@ -18906,8 +18906,8 @@ TWIN_COMPARISONS = {
         clean_hidden=True,
     ),
     ("dmmu_twin", "dmmu_twin"): TwinComparison(
-        primitive_points=600,
-        all_points=28926,
+        primitive_points=622,
+        all_points=29293,
         top="dmmu",
         gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv dmmu.sv",),
         gate_inputs=(

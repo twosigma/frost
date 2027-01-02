@@ -1,0 +1,7 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_dmmu_refusal_proof_rejects_mutation[assign iss_bypass_allowed = !i_iss_cheri && !iss_y.cap && !i_iss_range_pending;-assign iss_bypass_allowed = !iss_y.cap && !i_iss_range_pending;-p_rvy_refused_no_bypass]": {
+    "seconds": 3.476,
+    "source": "local-dmmu-refusal",
+    "memory_peak_bytes": 156774400
+  }
+}

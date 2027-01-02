@@ -942,12 +942,14 @@ module dmmu (
     endcase
   end
 
-  logic iss_noncanonical;
-  if (riscv_pkg::RVY) begin : gen_rvy_iss_auth
-    assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va) || i_iss_cheri;
-  end else begin : gen_no_rvy_iss_auth
-    assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);
-  end
+  // An all-zero high sum requires the incoming carry at every bit
+  // to match the operand XOR. Its outgoing carry is the operand OR.
+  // For all ones the incoming carry is the opposite of the XOR and
+  // the outgoing carry is the AND. Bit 38 selects the required sign.
+  wire [24:0] high_xor = i_iss_base[63:39] ^ i_iss_offset[63:39];
+  wire high_zero = high_xor == (i_iss_base[62:38] | i_iss_offset[62:38]);
+  wire high_one = ~high_xor == (i_iss_base[62:38] & i_iss_offset[62:38]);
+  wire issue_canonical = iss_in.va[38] ? high_one : high_zero;
 
   // For an expected sum bit T, its carry-in must be A ^ B ^ T and its
   // carry-out is (A & B) | ((A ^ B) & ~T). Compare adjacent carries in
@@ -1088,14 +1090,15 @@ module dmmu (
   assign iss_bypass_qual = i_iss_valid && i_active && !i_flush_all && !iss_killed &&
       !i_tlb_invalidate && !i_tlb_flush.en && !tlb_install && !s1c_refill_valid_q &&
       !s0_valid_q && (!s1_valid_q || s1_killed) &&
-      !(i_trap_misaligned && iss_misaligned) && !iss_noncanonical;
+      !(i_trap_misaligned && iss_misaligned) && issue_canonical;
   logic bypass_mmio, iss_can_bypass;
   assign bypass_mmio = !iss_in.atomic && iss_bypass_device_hit;
   // S1 applies the leaf's capability field and takes any pending bounds
-  // answer. Neither operation may take the issue bypass.
+  // answer. A refused access must also go through S1 to report its
+  // fault. Check these three restrictions independently of the address.
 `ifdef FROST_RVY
   logic iss_bypass_allowed;
-  assign iss_bypass_allowed = !iss_y.cap && !i_iss_range_pending;
+  assign iss_bypass_allowed = !i_iss_cheri && !iss_y.cap && !i_iss_range_pending;
   assign iss_can_bypass = iss_bypass_qual && iss_bypass_clean_hit && iss_bypass_allowed;
 `else
   assign iss_can_bypass = iss_bypass_qual && iss_bypass_clean_hit;
@@ -1530,7 +1533,7 @@ module dmmu (
   assign o_iss_out_amo_rs2 = s2_amo_rs2_q;
 
   // RVY: the refusal bit of each payload, loaded with it. A refused op never
-  // bypasses to S2 (iss_noncanonical), so S2's bit comes from S1 alone.
+  // bypasses to S2 (iss_bypass_allowed), so S2's bit comes from S1 alone.
   if (riscv_pkg::RVY) begin : gen_rvy_auth_pipe
     always_ff @(posedge i_clk) begin
       if (!s0_valid_q) gen_rvy_auth.s0_cheri_q <= i_iss_cheri;

@@ -1059,6 +1059,13 @@ On Sv39 issue the data MMU compares the address base and offset with all
 carry required at every bit. Adjacent carry checks run in parallel, with
 one shared carry into each field. The leaf level selects which fields must
 match. The lowest matching slot has the same priority as the S1 lookup.
+
+The bypass checks sign extension in parallel with the tag comparisons.
+For each possible sign, the two operands determine what carry each high
+bit needs and what it passes to the next bit. The sign bit of the sum
+selects the result, so the check can finish before the upper sum bits.
+A capability refusal independently blocks the bypass.
+
 On Xilinx the two matches in each pair select the clean and device verdicts
 in one LUT each. The IO bit follows the PPN in parallel with these checks.
 
