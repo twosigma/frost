@@ -364,7 +364,8 @@ Only buffered intervals use the following absorption and drain rules.
   zero entry is held, because the sets name only the low sector of its block.
   The sets follow the entries by one cycle, both for a new entry and for a
   merge that adds a dword. The SQ still holds a store in the cycle after its
-  absorption, so a load's own sets name the store until the buffer's sets do.
+  absorption, so the load's sampled dependencies include the store until
+  the buffer's sets name it.
   In every other cycle with a low veto, a beat missing from either set is not
   buffered. A beat leaves the sets one cycle after its entry frees.
 - **RVY capability lanes.** With RVY each entry also holds a capability lane

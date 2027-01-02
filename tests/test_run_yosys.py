@@ -1552,6 +1552,13 @@ def test_vec_sha2_group_lut_budget() -> None:
 
 
 @pytest.mark.synthesis
+def test_lq_sq_exclusion_lut_budget() -> None:
+    """Map all copies of the per-load reductions and the shared store tests."""
+    top = "lq_sq_exclusion"
+    _evaluate_module("read_slang", top, [], {}, [], _mapped_budget(top, "LUT", 1000))
+
+
+@pytest.mark.synthesis
 def test_vec_div_lane_carry4_budget() -> None:
     """Limit carry chains by sharing the preparation and trial adders."""
     vector = "hw/rtl/cpu_and_mem/cpu/vector"

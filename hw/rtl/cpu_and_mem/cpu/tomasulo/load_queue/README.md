@@ -346,15 +346,18 @@ a free slot, so a gap in validity separates successive owners. An invalid
 load rearms all slots. A surviving load retains this history across a
 partial flush.
 
-One cycle before address delivery, `lq_sq_exclusion` registers two sets
-of absent store address values per load, for bits `[6:3]` and `{[8:7],[5:4]}`.
+One cycle before address delivery, `lq_sq_exclusion` records each store's
+address bits `[8:3]` and single-beat status once. For each load it records
+the remaining dependencies and whether the load is eligible. On address
+delivery, all loads share the store comparisons for bits `[6:3]` and
+`{[8:7],[5:4]}`. The tests for the common bits `[5:4]` feed both groups.
 Both queues supply physical addresses, with or without Sv39. All six
 key bits lie in the page offset. Two virtual aliases of the same beat
-therefore match both sets, regardless of their page numbers.
+therefore match both groups, regardless of their page numbers.
 These registers have no reset. The LQ clears its address pre-match on reset
 and full flush so `i_match` is zero on the following cycle.
 An unknown address, a block operation, SC, MMIO or a misaligned store
-blocks both sets. An absent value in either set proves a different beat.
+matches every key. A miss across all dependencies in either group proves a different beat.
 Two stores matching different groups can force an unnecessary full probe.
 A known store address cannot change, and later stores are younger, so
 a waiting load can retain a proven miss with its address.
@@ -362,8 +365,8 @@ a waiting load can retain a proven miss with its address.
 Every store in the write buffer is older than every load, so the buffer
 supplies one pair of sets for all loads, over the same two bit groups. A
 [veto](../store_queue/README.md#write-buffer) covers a zero block, which
-the sets name only in part. The arriving address is looked up in
-the load's own sets and in the buffer's, and must miss in both pairs. A store
+the sets name only in part. The arriving address must miss both the
+load's dependencies and the buffer. A store
 keeps its SQ slot until the buffer's sets or the veto name its beat, so it is
 never missing from both. Capture does not look at the buffer again: an older
 store absorbed in the meantime was in the SQ with a known, different beat when
