@@ -347,7 +347,7 @@ module vec_vmu #(
   logic [NumSlots-1:0] buf_valid_q, buf_ready_q, buf_ctx_q, buf_store_q, buf_rec_q;
   logic [NumSlots-1:0] buf_sector_q, buf_stride2_q, buf_odd_word_q;
   logic [4:0] buf_vd_q[NumSlots];
-  logic [SectorBits-1:0] buf_data_q[NumSlots];
+  logic [SectorBits-1:0] saved_data_q[NumSlots];
   logic [SectorBytes-1:0] buf_mask_q[NumSlots];
   logic signed [14:0] buf_vrf_base_q[NumSlots];
   logic [2:0] buf_reg_lo_q[NumSlots], buf_reg_hi_q[NumSlots];
@@ -681,19 +681,40 @@ module vec_vmu #(
       !buf_store_any[resp_slot] && !wb_block[buf_ctx_any[resp_slot]];
   assign wb_start_slot = wb_pick_valid ? wb_pick_slot : resp_slot;
 
+  // Consume every reply on arrival. Its slot already reserves storage.
+  // Resolve cancellation, error, ownership and writeback priority now, but
+  // cross into the slot RAM through a single registered sector. Record the
+  // stride selection with the data, before that identity can be reused.
+  logic return_store_q, return_stride_q, return_odd_q;
+  logic [SlotBits-1:0] return_slot_q;
+  logic [SectorBits-1:0] return_data_q, returned_data;
+  always_ff @(posedge i_clk) begin
+    return_slot_q   <= resp_slot;
+    return_stride_q <= buf_stride2_any[resp_slot];
+    return_odd_q    <= buf_odd_word_any[resp_slot];
+    return_data_q   <= i_lc_resp_data;
+    if (return_store_q) saved_data_q[return_slot_q] <= returned_data;
+  end
+
   // Four fixed word selectors compact the response's stride-8 sector.
-  // Both forms use the same single write port and contiguous byte mapping.
-  logic [SectorBits-1:0] response_load_data;
   always_comb begin
-    response_load_data = i_lc_resp_data;
-    if (buf_stride2_any[resp_slot]) begin
-      response_load_data = '0;
+    returned_data = return_data_q;
+    if (return_stride_q) begin
+      returned_data = '0;
       for (int w = 0; w < 4; w++) begin
-        response_load_data[32*w+:32] = buf_odd_word_any[resp_slot] ?
-            i_lc_resp_data[64*w+32+:32] : i_lc_resp_data[64*w+:32];
+        returned_data[32*w+:32] = return_odd_q ?
+            return_data_q[64*w+32+:32] : return_data_q[64*w+:32];
       end
     end
   end
+
+  // The selected slot reads its new value even before the RAM write.
+  // An idle writeback can also start directly from the arriving reply.
+  logic [SectorBits-1:0] buffered_data, wb_saved_q;
+  logic wb_return_q;
+  assign buffered_data = return_store_q && return_slot_q == wb_pick_slot ?
+      returned_data : saved_data_q[wb_pick_slot];
+  assign wb_data_q = wb_return_q ? returned_data : wb_saved_q;
 
   // Keep a free selection through stalls and store gather. Pick its replacement
   // in parallel with allocation, excluding the slot consumed on this edge.
@@ -1029,6 +1050,7 @@ module vec_vmu #(
       g_last_cap_q       <= 1'b0;
       buf_valid_q        <= '0;
       buf_ready_q        <= '0;
+      return_store_q     <= 1'b0;
       xw_en_q            <= 1'b0;
       fatal_q            <= 1'b0;
       fatal_addr_q       <= '0;
@@ -1057,6 +1079,7 @@ module vec_vmu #(
       cmd_clear_q <= !cmd_conflict;
       cmd_fwd_q <= i_cmd_valid && !cmd_accept && (EARLY_LOAD || i_is_store) && i_free_vmt_on_done;
       xw_en_q <= 1'b0;
+      return_store_q <= 1'b0;
 
       if (i_fatal_stop || resp_error_now || fatal_q) begin
         issue_state_q <= VMU_FATAL;
@@ -1078,7 +1101,7 @@ module vec_vmu #(
         end
       end else begin
         ctx_cancel_q <= ctx_cancel_now;
-        // 1. The response data takes one indexed write, preserving RAM inference.
+        // 1. Arm a slot write only for a load whose data must be retained.
         if (i_lc_resp_valid) begin
           if (buf_sector_any[resp_slot] && i_lc_resp_error) begin
             ctx_error_q[buf_ctx_any[resp_slot]] <= 1'b1;
@@ -1093,7 +1116,7 @@ module vec_vmu #(
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
           end else begin
-            buf_data_q[resp_slot]  <= response_load_data;
+            return_store_q         <= 1'b1;
             buf_ready_q[resp_slot] <= 1'b1;
           end
         end
@@ -1414,6 +1437,9 @@ module vec_vmu #(
     end
     // Only WB_BEAT consumes this payload. Sample it whenever idle so
     // only the state transition depends on reply and hold timing.
+    wb_return_q <= wb_state_q == WB_IDLE && !wb_pick_valid;
+    if (wb_state_q == WB_IDLE) wb_saved_q <= buffered_data;
+    else if (wb_return_q) wb_saved_q <= returned_data;
     if (wb_state_q == WB_IDLE) begin
       wb_slot_q     <= wb_start_slot;
       wb_ctx_q      <= buf_ctx_q[wb_start_slot];
@@ -1421,7 +1447,6 @@ module vec_vmu #(
       wb_reg_hi_q   <= buf_reg_hi_q[wb_start_slot];
       wb_vrf_base_q <= buf_vrf_base_q[wb_start_slot];
       wb_mask_q     <= buf_mask_q[wb_start_slot];
-      wb_data_q     <= wb_pick_valid ? buf_data_q[wb_pick_slot] : response_load_data;
       wb_abs_reg_q  <= buf_abs_lo_q[wb_start_slot];
     end else if ((wb_state_q == WB_BEAT) && !wb_last_beat) begin
       wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
@@ -1826,6 +1851,12 @@ module vec_vmu #(
 `endif
 
 `ifdef VEC_SECTOR_PROOF
+  // Prove the contents of every ready slot, including the pending write.
+  logic [SectorBits-1:0] buf_data_q[NumSlots];
+  for (genvar s = 0; s < NumSlots; s++) begin : gen_slot_view
+    assign buf_data_q[s] = return_store_q && return_slot_q == SlotBits'(s) ?
+        returned_data : saved_data_q[s];
+  end
   `include "vec_sector_memory.svh"
   `include "vec_sector_mask.svh"
 `endif

@@ -1128,11 +1128,11 @@ An assertion checks the address of every accepted grant.
 Source 2 and class 3 identify
 DMA, whose four-bit ingress ID occupies q.id. `coherence_dma_ingress` has
 `SLOTS` admission credits, eight in the cluster, and holds each opaque ID
-until its slot frees. Each slot decodes readiness and the free slot index
-ahead of request valid. Four banks write the packet on the same acceptance
-edge. In the FPGA implementation, a separate two-input LUT drives each
-bank. The ingress presents requests in acceptance order without waiting for
-earlier grants or releases. Each slot independently owns its request, grant, completion,
+until its slot frees. For DMA, each slot decodes readiness and the free
+slot index ahead of request valid. Four banks write the DMA packet on the
+acceptance edge. In the FPGA implementation, a separate two-input LUT
+drives each bank. The ingress presents requests in acceptance order without
+waiting for earlier grants or releases. Each slot independently owns its request, grant, completion,
 release and external response. G matches a slot by q alone: every live slot's q holds the
 ingress's source, class and epoch 0 with a distinct ID. U also matches the
 granted tid. An assertion checks that a matched G or U carries its slot's
@@ -1158,6 +1158,21 @@ A read grant supplies the final data and error status. A write becomes
 eligible on release. The ingress still sends each eligible response once
 with its original ID, even if stop coincides with selection or the pulse
 itself. Reset cancels any work still outstanding.
+
+The hart line client reserves the slot and ID on the request handshake.
+It captures the packet, destination slot and acceptance bit together.
+The same four bank gates use this saved transfer one clock later, even
+when the next request stalls or is cancelled. A request that becomes
+the head immediately uses the captured packet on D. If D stalls, the
+slot supplies the same bits on the following clocks. The register uses
+the reserved slot's credit. It adds neither a credit nor a cycle before D.
+
+On a hart response the client registers the selected slot alongside the
+ID, error and valid bits. The selected grant data stay stable through the
+response edge. Only a slot in Sent can take new data, and the selected slot
+must be in HaveGrant or WaitRelease at selection. This keeps the same
+response cycles for both the vector unit and the misaligned-access engine.
+The SoC DMA port still registers the complete response data.
 
 Channel arbiters capture the payload with the selected input and hold both
 through a stalled presentation.
@@ -2965,7 +2980,7 @@ to answer.
 | `coherence_cbo_zero*` | Line-scope cbo.zero on the hart-and-home cluster with one and three L1D endpoints and 64- and 32-byte home lines: zero fills that read no memory, upper-sector DMA reads and writes at unit-cycle offsets after a cbo.zero, with whole-sector values constrained by home order and installation, a stale Shared copy that the twin upgrades to Modified zeros, dirty resident blocks, and back-to-back blocks with stores and loads in program order |
 | `coherence_cbo_zero_misses`, `coherence_cbo_zero_links`, `coherence_cbo_zero_equal_lines` | With three endpoints, compare a DMA read queued behind the zero grant with a read after eviction. Cover direct and two-stage links and the separate upper acquisition with 32-byte lines |
 | `coherence_stale_line_prefetch_l2` | `cbo.zero` twin beside an L1D stream or flushed load retry on the cluster with eight L1D request endpoints, stream prefetching and a 64 KiB home: no stream prefetch acquires a sector held by a pending store record or waiting twin (including a `cbo.zero` pushed during the prefetch lookup); while an eighth-slot `cbo.zero`'s twin still waits behind an older head twin, look-ahead requests neither sector of its block, so a dropped wrong-path load retry cannot overwrite the zeroed twin sector, and the block acquires with `GetMZero` once its own twin allocates; no request for the upper sector is accepted while an endpoint holds `GetMZero` through Done |
-| `coherence_line_client*` | At zero and one link stage, the hart's line client reads dirty L1D bytes and replaces selected bytes visible to later scalar reads. Tests cover eight outstanding IDs, stalled reuse, replies before and after a DMA grant and random line and L1D traffic against a byte reference. Disjoint line and DMA writes to one dirty sector precede recall of both sectors and a full writeback. |
+| `coherence_line_client*` | At zero and one link stage, the hart's line client reads dirty L1D bytes and replaces selected bytes visible to later scalar reads. Tests cover eight outstanding IDs, reset with a packet pending, a change of input while the last packet reaches its banks, stalled reuse, replies before and after a DMA grant and random line and L1D traffic against a byte reference. Disjoint line and DMA writes to one dirty sector precede recall of both sectors and a full writeback. |
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA reads and writes at unit-cycle offsets around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |
 | `coherence_full_line*` | Full-line store checks on the hart-and-home cluster cover one or three L1D endpoints and 64- or 32-byte home lines. The pressure case uses a 128-byte direct-mapped L1D with four 32-byte sets. Stores at the SQ cadence and back to back fill blocks without memory reads. A burst into the upper sector starts the lower lookup early and a delayed partial burst preserves the unwritten dword. The same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA writes at unit-cycle offsets with and without an intervening DMA read, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at eight records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
 | `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster runs in the default configuration and in variants covering eight endpoints, link stages and L1D stream prefetch. The pressure case uses a 128-byte direct-mapped L1D with four 32-byte sets. Seeded programs mix memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores. The tests exercise the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets. The tests check each load against its program-order value and verify every byte at the end |

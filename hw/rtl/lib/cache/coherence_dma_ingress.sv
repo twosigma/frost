@@ -105,7 +105,10 @@ module coherence_dma_ingress #(
   phase_t phase_q[SLOTS];
   localparam int unsigned PacketBits = ADDR_WIDTH + coherence_pkg::ChDBits;
   localparam int unsigned BankBits   = (PacketBits + 3) / 4;
-  logic [PacketBits-1:0] packet_q[SLOTS];
+  logic [PacketBits-1:0] stored_q[SLOTS], packet_q[SLOTS];
+  logic [PacketBits-1:0] bank_data;
+  logic [SlotBits-1:0] bank_slot;
+  logic bank_valid;
   logic [255:0] data_q[SLOTS];
   logic [1:0] ctag_q[SLOTS];
   logic [5:0] tid_q[SLOTS];
@@ -160,7 +163,35 @@ module coherence_dma_ingress #(
       end
     end
   end
-  assign demand = packet_q[queue_q[head_q]];
+  // The hart reserves the slot and ID on acceptance. Carry the packet,
+  // destination and acceptance bit to the bank gates together. A later
+  // stall, cancellation or stop cannot revoke this write.
+  if (SOURCE < 2) begin : gen_hart_packet
+    logic [PacketBits-1:0] arrival_q;
+    logic [SlotBits-1:0] slot_q;
+    logic pending_q;
+    always_ff @(posedge i_clk) begin
+      pending_q <= accept_request;
+      slot_q    <= free_slot;
+      arrival_q <= incoming;
+    end
+    assign bank_valid = pending_q;
+    assign bank_slot  = slot_q;
+    assign bank_data  = arrival_q;
+    for (genvar s = 0; s < SLOTS; s++) begin : gen_contents
+      assign packet_q[s] = pending_q && slot_q == SlotBits'(s) ? arrival_q : stored_q[s];
+    end
+    // Select the bypass once for D, even if the previous head just drained.
+    assign demand = pending_q && slot_q == queue_q[head_q] ? arrival_q : stored_q[queue_q[head_q]];
+  end else begin : gen_dma_packet
+    assign bank_valid = i_req_valid;
+    assign bank_slot  = free_slot;
+    assign bank_data  = incoming;
+    for (genvar s = 0; s < SLOTS; s++) begin : gen_contents
+      assign packet_q[s] = stored_q[s];
+    end
+    assign demand = packet_q[queue_q[head_q]];
+  end
   assign grant_in = i_g;
   assign release_in = i_u;
   // The requester's reset can release an edge before this one.
@@ -193,12 +224,14 @@ module coherence_dma_ingress #(
       grant_in.q.epoch == 1'b0;
   wire identity_fields_u = release_in.q.src == SOURCE && release_in.q.port_class == PORT_CLASS &&
       release_in.q.epoch == 1'b0;
+`ifdef FORMAL
+  logic f_past_valid = 1'b0;
+`endif
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_slot
-    // Prepare the destination before the requester qualifies the transfer.
-    // Each bank samples the live valid on the acceptance edge, so a cancelled
-    // request cannot write any part of the packet. Ready excludes reset.
+    // DMA qualifies the free slot with live ready. A hart has already
+    // checked ready and reserved the slot on the previous edge.
     (* keep = "true" *) wire slot_ready;
-    assign slot_ready = o_req_ready && free_slot == SlotBits'(slot);
+    assign slot_ready = (SOURCE < 2 || o_req_ready) && bank_slot == SlotBits'(slot);
     for (genvar bank = 0; bank < 4; bank++) begin : gen_packet_bank
       localparam int unsigned Lo = bank * BankBits;
       localparam int unsigned Width = bank == 3 ? PacketBits - Lo : BankBits;
@@ -209,17 +242,24 @@ module coherence_dma_ingress #(
           .INIT(4'h8)
       ) u_write_bank (
           .I0(slot_ready),
-          .I1(i_req_valid),
+          .I1(bank_valid),
           .O (write_bank)
       );
 `ifdef COHERENCE_DMA_INGRESS_CONTRACT
-      always_comb assert (write_bank == (accept_request && free_slot == SlotBits'(slot)));
+      if (SOURCE < 2) begin : gen_hart_gate_check
+        always_ff @(posedge i_clk) begin
+          if (f_past_valid)
+            assert (write_bank == $past(accept_request && free_slot == SlotBits'(slot)));
+        end
+      end else begin : gen_dma_gate_check
+        always_comb assert (write_bank == (accept_request && free_slot == SlotBits'(slot)));
+      end
 `endif
 `else
-      assign write_bank = slot_ready && (* keep = "true", dont_touch = "true" *) i_req_valid;
+      assign write_bank = slot_ready && (* keep = "true", dont_touch = "true" *) bank_valid;
 `endif
       always_ff @(posedge i_clk) begin
-        if (write_bank) packet_q[slot][Lo+:Width] <= incoming[Lo+:Width];
+        if (write_bank) stored_q[slot][Lo+:Width] <= bank_data[Lo+:Width];
       end
     end
 
@@ -261,10 +301,9 @@ module coherence_dma_ingress #(
     };
   end
 
-  // One response per cycle: the U's slot first, so no response is later than
-  // the cycle after its U; otherwise the lowest-numbered early read. The U's
-  // slot and the early read each select their own payload, and the U's
-  // presence chooses between the two selections last.
+  // U takes priority over the first early read. Each response follows
+  // its U by at most one cycle. DMA selects both candidate payloads
+  // in parallel, then chooses between them when the priority is known.
   logic release_pick;
   logic [SlotBits-1:0] release_slot, early_slot;
   logic [255:0] release_data, early_data;
@@ -304,6 +343,31 @@ module coherence_dma_ingress #(
     pick_id = release_pick ? release_id : early_id;
     pick_error = release_pick ? release_error : early_error;
   end
+
+  // A grant writes data only in Sent. A response can select only HaveGrant
+  // or WaitRelease, so its data cannot change on the selection edge. Hold
+  // the selected slot with the response header and let the vector receiver
+  // capture the sector. A late U now selects slots instead of data bits.
+  if (SOURCE < 2) begin : gen_hart_reply
+    logic [SLOTS-1:0] select_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) select_q <= '0;
+      else select_q <= pick_onehot;
+    end
+    always_comb begin
+      o_resp_data = '0;
+      for (int slot = 0; slot < SLOTS; slot++) begin
+        o_resp_data |= data_q[slot] & {256{select_q[slot]}};
+      end
+    end
+  end else begin : gen_dma_reply
+    // The DMA port registers the whole sector with the header.
+    always_ff @(posedge i_clk) begin
+      if (i_rst) o_resp_data <= '0;
+      else o_resp_data <= pick_data;
+    end
+  end
+
   // The response pulse frees a slot whose U has already been accepted.
   assign pulse_free = o_resp_valid && phase_q[response_slot_q] == Respond;
   // A slot offering C stays in HaveGrant until its C is accepted.
@@ -335,7 +399,6 @@ module coherence_dma_ingress #(
       response_slot_q <= '0;
       o_resp_valid <= 1'b0;
       o_resp_id <= '0;
-      o_resp_data <= '0;
       o_resp_error <= 1'b0;
       for (int slot = 0; slot < SLOTS; slot++) begin
         phase_q[slot] <= Free;
@@ -349,7 +412,6 @@ module coherence_dma_ingress #(
         if (release_due[slot] || (early_first[slot] && !release_pick)) responded_q[slot] <= 1'b1;
       end
       o_resp_id <= pick_id;
-      o_resp_data <= pick_data;
       o_resp_error <= pick_error;
       if (pulse_free) begin
         occupied_q[o_resp_id] <= 1'b0;
@@ -443,7 +505,6 @@ module coherence_dma_ingress #(
   end
 `endif
 `ifdef FORMAL
-  logic f_past_valid = 1'b0;
   logic [CountBits-1:0] f_outstanding;
   logic [15:0] f_occupied;
   logic [SLOTS-1:0] f_queued, f_sent, f_granted, f_completed, f_released;
