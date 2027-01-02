@@ -57,7 +57,8 @@ WATCHDOG = 450000
 # Sv39 PTE bits 60:54. Under RVY with mstatus.YRGE clear, leaf bit 58 (pte.y)
 # is defined and imposes no fault on ordinary integer accesses; bits 54..57 and
 # 59..60 remain reserved on leaves, and all of bits 54..60 remain reserved on
-# non-leaf PTEs and whenever RVY is disabled (FROST_RVY=0).
+# non-leaf PTEs and whenever RVY is disabled (FROST_RVY=0). Non-leaf PTEs also
+# reserve N and PBMT (bits 63:61).
 PTE_RESERVED_BITS = tuple(range(54, 61))
 PTE_RESERVED_MASK = 0x7F
 PTE_RVY_LEAF_Y_BIT = 58
@@ -450,7 +451,8 @@ def translate(
         if not pte & 1 or pte & 6 == 4 or (pte >> 61) & 3 == 3:
             raise FaultError(cause)
         if not pte & 14:
-            if (pte >> 54) & PTE_RESERVED_MASK or pte & 0xC0 or pte & 0x10 or pte >> 63:
+            # Non-leaf PTEs reserve N and PBMT (bits 63:61), 60:54, D, A and U.
+            if (pte >> 54) & PTE_RESERVED_MASK or pte & 0xC0 or pte & 0x10 or pte >> 61:
                 raise FaultError(cause)
             table = ((pte >> 10) & ((1 << 44) - 1)) << 12
             continue
