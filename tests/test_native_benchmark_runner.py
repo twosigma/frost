@@ -41,6 +41,7 @@ import ci_sim_plan  # noqa: E402
 import ddr_timing  # noqa: E402
 import native_benchmark_runner as runner  # noqa: E402
 import native_result  # noqa: E402
+from native_result import RESET_CYCLES, STARTUP_SMOKE_CYCLES  # noqa: E402
 import random_start_sweep as sweep  # noqa: E402
 from test_run_cocotb import CocotbRunner, TEST_REGISTRY  # noqa: E402
 
@@ -593,9 +594,9 @@ if "--startup-smoke" in args:
     summary = {{
         "stop_reason": "startup_smoke_failed" if fail_seed else "startup_smoke",
         "reset_cycles": 20,
-        "cycles": 620,
+        "cycles": {RESET_CYCLES + STARTUP_SMOKE_CYCLES},
         "wall_seconds": 0.01,
-        "cycles_per_second": 32000.0,
+        "cycles_per_second": 62000.0,
         "threads": int(flag_val("--threads")),
         "assertions_compiled": True,
         "assertions_armed": True,
@@ -1937,7 +1938,7 @@ def test_native_smoke_requires_both_assertions_and_the_reverse_control(
             failed=failed,
             assertions_armed=armed,
             assertions_compiled=True,
-            cycles=620,
+            cycles=RESET_CYCLES + STARTUP_SMOKE_CYCLES,
             reset_synchronized=0,
             total_retired=2,
             retired_pcs=[0, 0],
