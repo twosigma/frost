@@ -345,6 +345,30 @@ module nic_dma_front #(
   assign o_idle = !(|ent_valid_q) && !(|rq_valid_q) && !(|err_pending_q);
 
   // ---- state -------------------------------------------------------------------
+  // A request can load only into an empty slot. Sample the input while
+  // empty and hold it while occupied, even if the port changes its choice.
+  // Admission, aperture checks and stop still control the valid bits.
+  always_ff @(posedge i_clk) begin
+    for (int e = 0; e < 2; e++) begin
+      if (!rq_valid_q[e]) begin
+        rq_write_q[e] <= i_req_write[e];
+        rq_addr_q[e]  <= i_req_addr[e];
+        rq_wdata_q[e] <= i_req_wdata[e];
+        rq_wstrb_q[e] <= i_req_wstrb[e];
+        rq_kind_q[e]  <= i_req_kind[e];
+        rq_tag_q[e]   <= i_req_tag[e];
+      end
+    end
+    // The line check uses only live entries. A fire chooses an entry
+    // already free before this edge, never one just freed by a response.
+    for (int k = 0; k < int'(NUM_ENTRIES); k++) begin
+      if (!ent_valid_q[k]) begin
+        ent_write_q[k] <= rq_write_q[sel];
+        ent_line_q[k]  <= rq_addr_q[sel][ADDR_WIDTH-1:OffsetBits];
+      end
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       ent_valid_q    <= '0;
@@ -374,14 +398,6 @@ module nic_dma_front #(
           err_pending_q[e] <= 1'b0;
       end
       for (int e = 0; e < 2; e++) begin
-        if (load[e]) begin
-          rq_write_q[e] <= i_req_write[e];
-          rq_addr_q[e]  <= i_req_addr[e];
-          rq_wdata_q[e] <= i_req_wdata[e];
-          rq_wstrb_q[e] <= i_req_wstrb[e];
-          rq_kind_q[e]  <= i_req_kind[e];
-          rq_tag_q[e]   <= i_req_tag[e];
-        end
         if (refuse[e]) begin
           err_pending_q[e] <= 1'b1;
           err_kind_q[e]    <= i_req_kind[e];
@@ -390,8 +406,6 @@ module nic_dma_front #(
       end
       if (fire) begin
         ent_owner_q[free_idx] <= sel;
-        ent_write_q[free_idx] <= rq_write_q[sel];
-        ent_line_q[free_idx]  <= rq_addr_q[sel][ADDR_WIDTH-1:OffsetBits];
         ent_kind_q[free_idx]  <= rq_kind_q[sel];
         ent_tag_q[free_idx]   <= rq_tag_q[sel];
       end

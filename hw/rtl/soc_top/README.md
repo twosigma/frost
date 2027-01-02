@@ -124,6 +124,14 @@ size, protection bits and decode error. The AXI slave checks whether each
 candidate can use data BRAM before arbitration. The winning request can
 access BRAM on the same edge that the local port accepts it.
 
+The local port clears its response data when it accepts a request.
+Each returning 64-bit word updates one lane. A narrow read fills the
+lowest lane and an instruction line read fills consecutive lanes.
+A capability read captures its low word when the second BRAM access
+issues and its high word when that access returns. The controller
+waits for the required words and holds the completed response until
+the slave accepts it.
+
 An uncached DDR alias access uses the local port until the coherent DMA
 reply returns. Both BRAM fetch IDs can queue during that wait, leaving AXI AR
 free for the cache fill that the alias may need. A valid DDR line read

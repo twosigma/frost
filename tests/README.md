@@ -6957,6 +6957,16 @@ a synchronous write.
 with delayed D data. One distributed memory stores the 256-bit payload
 and 32-bit mask together, with one read at dispatch and one write.
 
+`test_nic_byte_buffer_paths` checks the eight single-read, single-write byte
+banks in the transmit header and the logic feeding the receive window
+and DMA write data registers. The oldest receive beat comes from a
+dedicated register. An empty request slot samples DMA write data while
+the admission checks decide whether to set its valid bit.
+
+`test_local_response_inputs` checks that the local response data register
+uses the registered read source and leaves the device handshakes to
+the controller.
+
 `test_cache_flash_valid_storage` checks that the 64 KiB instruction
 cache stores its per-way valid bits in one distributed memory. One
 read supplies the lookup and the other preserves the untouched bits
