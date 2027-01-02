@@ -1384,7 +1384,7 @@ async def test_debug_progbuf_sw_ndmreset_sync(dut: Any) -> None:
     """A core reset with W buffered preserves the Debug-Mode patch."""
     # The reset reaches the core seven clocks after its trigger. It must follow
     # the acceptance of the store's AW, 21 or 22 clocks after the fetch of the
-    # work line, and end Debug Mode before W drains three clocks later.
+    # work line, and end Debug Mode on or before W drains three clocks later.
     await _run_progbuf_sw_case(
         dut,
         pulse_ndmreset=True,

@@ -1356,8 +1356,10 @@ $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv 
 	echo 'bind xilinx_frost_subsystem xilinx_bram_loader #(.DRAIN_CYCLES(16)) programming (.i_clk, .i_clk_div4, .i_rst_n, .i_core_rst(o_ecc_consumer_rst),' >> $@
 	echo '`ifdef FROST_RVY' >> $@
 	echo '.i_ddr_load_busy, .o_ddr_load_enable,' >> $@
-	echo '`endif' >> $@
+	echo '.i_ddr_write_waiting(o_ddr_axi_arvalid || o_ddr_axi_awvalid || o_ddr_axi_wvalid));' >> $@
+	echo '`else' >> $@
 	echo '.i_ddr_write_waiting(o_ddr_axi_awvalid || o_ddr_axi_wvalid));' >> $@
+	echo '`endif' >> $@
 
 # Exercise EarlyJalrRecovery=0 with EarlyJalRecovery=1 on unmodified RTL sources.
 $(EARLY_JALR_OFF_PKG): $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv | $(SIM_BUILD)

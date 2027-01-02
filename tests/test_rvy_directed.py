@@ -17,9 +17,11 @@
 The lanes and time limits for both RVY configurations are checked here too.
 """
 
+from collections.abc import Iterator
 import importlib.util
 import json
 import lzma
+import os
 import re
 import shutil
 import sys
@@ -27,6 +29,7 @@ from pathlib import Path
 from math import ceil
 from types import ModuleType
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -52,6 +55,13 @@ from test_run_cocotb import (
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
 REFERENCES_PATH = SUITE / "expected/references.json"
+
+
+@pytest.fixture(autouse=True)
+def _restore_env() -> Iterator[None]:
+    """Keep CocotbRunner.for_test() environment edits inside each test."""
+    with patch.dict(os.environ):
+        yield
 
 
 def _load_validate_references() -> ModuleType:
