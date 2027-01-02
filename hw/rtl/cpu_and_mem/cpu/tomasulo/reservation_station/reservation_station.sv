@@ -1623,16 +1623,20 @@ module reservation_station #(
 `endif
 
   logic [DEPTH-1:0] coherent_alloc1_target, coherent_alloc2_target;
-  // MEM_RS uses the same one-hot allocation as INT_RS, independently of
-  // how it selects an instruction to issue. Speculative tag writes also
-  // check capacity, whereas a committed allocation uses dispatch_fire.
-  localparam bit LocalTagWrites = ONEHOT_INDEX_ISSUE && SPECULATIVE_DATA_WRITES &&
-      ALLOC_INDEXED_REPAIR && !HAS_SRC3;
+  // MEM_RS and MUL_RS use the same one-hot allocation as INT_RS. They
+  // qualify speculative tag writes with capacity independently of issue.
+  // A committed allocation still requires dispatch_fire.
+  localparam bit LocalMulWrites = PREPARE_ISSUE_CONTROLS && DIVIDE_ISSUE_GATE &&
+      SPECULATIVE_DATA_WRITES && ALLOC_INDEXED_REPAIR && !BROADCAST_FREE_SOURCE_VALUES &&
+      !HAS_SRC3 && !FWD_WAKE;
+  localparam bit LocalTagWrites = LocalMulWrites || (ONEHOT_INDEX_ISSUE &&
+      SPECULATIVE_DATA_WRITES && ALLOC_INDEXED_REPAIR && !HAS_SRC3);
   localparam bit OnehotAllocation = PREPARE_ISSUE_CONTROLS || LocalTagWrites;
-  logic [DEPTH-1:0] tag_write_1, tag_write_2;
+  logic [DEPTH-1:0] tag_write_1, tag_write_2, tag_write_pair;
   if (!LocalTagWrites) begin : gen_no_tag_writes
     assign tag_write_1 = '0;
     assign tag_write_2 = '0;
+    assign tag_write_pair = '0;
   end
   if (OnehotAllocation) begin : gen_coherent_allocation_targets
     (* keep = "true" *) logic [DEPTH-1:0] first_target, second_target;
@@ -1659,6 +1663,7 @@ module reservation_station #(
         assign paired = !full_for_2 && second_target[row];
         assign tag_write_1[row] = alone;
         assign tag_write_2[row] = i_intent_1 ? paired : alone;
+        assign tag_write_pair[row] = paired;
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
@@ -5421,8 +5426,8 @@ module reservation_station #(
   endfunction
 
   // A bank has a pair of selects, one per dispatch slot. INT_RS banks the
-  // repair choice and MEM_RS banks the prefill choice. The first copy
-  // supplies any common write enable.
+  // repair choice. MEM_RS and MUL_RS bank the dispatch choice. The first
+  // copy supplies any common write enable.
   localparam int unsigned WriteBanks = DUAL_ISSUE || LocalTagWrites ? 3 : 1;
   localparam int unsigned BankBits = (ValW + WriteBanks - 1) / WriteBanks;
 
@@ -5456,9 +5461,41 @@ module reservation_station #(
   logic [ValW-1:0] indexed_src3_write_data[DEPTH];
 `ifdef FROST_RVY
   logic [DEPTH-1:0] indexed_src1_enable, indexed_src2_enable;
+  localparam int unsigned LastBank = (WriteBanks - 1) * BankBits;
+  logic [WriteBanks-1:0] mul_src1_write[DEPTH], mul_src2_write[DEPTH];
 `endif
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_indexed_value_write
 `ifdef FROST_RVY
+    if (LocalMulWrites) begin : gen_mul_writes
+      // With slot 1 held, both speculative writes address the first
+      // row. Only the paired row depends on the hold-qualified intent.
+      (* keep = "true" *) wire first_or_waiting_1, first_or_waiting_2;
+      assign first_or_waiting_1 = tag_write_1[entry] || src1_cdb_pend[entry] ||
+          (rs_valid[entry] && !rs_src1_ready[entry]);
+      assign first_or_waiting_2 = tag_write_1[entry] || src2_cdb_pend[entry] ||
+          (rs_valid[entry] && !rs_src2_ready[entry]);
+      for (genvar bank = 0; bank < WriteBanks; bank++) begin : gen_bank
+`ifdef FROST_XILINX_PRIMS
+        (* keep = "true" *) wire write1, write2;
+        (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_write1 (
+            .I0(first_or_waiting_1), .I1(tag_write_pair[entry]), .I2(i_intent_1), .O(write1)
+        );
+        (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_write2 (
+            .I0(first_or_waiting_2), .I1(tag_write_pair[entry]), .I2(i_intent_1), .O(write2)
+        );
+        assign mul_src1_write[entry][bank] = write1;
+        assign mul_src2_write[entry][bank] = write2;
+`else
+        assign mul_src1_write[entry][bank] =
+            first_or_waiting_1 || (tag_write_pair[entry] && i_intent_1);
+        assign mul_src2_write[entry][bank] =
+            first_or_waiting_2 || (tag_write_pair[entry] && i_intent_1);
+`endif
+      end
+    end else begin : gen_other_writes
+      assign mul_src1_write[entry] = '0;
+      assign mul_src2_write[entry] = '0;
+    end
     if (ALLOC_INDEXED_REPAIR && SPECULATIVE_DATA_WRITES && !HAS_SRC3 && !FWD_WAKE)
         begin : gen_prefill_enable
       // Give a waiting operand a write every cycle. With no qualified
@@ -5468,10 +5505,10 @@ module reservation_station #(
       // an uncached store response delays the staged load.
       wire dispatch_write = BROADCAST_FREE_SOURCE_VALUES ? !rs_valid[entry] :
           indexed_dispatch1_write[entry] || indexed_dispatch2_write[entry];
-      assign indexed_src1_enable[entry] = dispatch_write || src1_cdb_pend[entry] ||
-          (rs_valid[entry] && !rs_src1_ready[entry]);
-      assign indexed_src2_enable[entry] = dispatch_write || src2_cdb_pend[entry] ||
-          (rs_valid[entry] && !rs_src2_ready[entry]);
+      assign indexed_src1_enable[entry] = LocalMulWrites ? mul_src1_write[entry][0] :
+          dispatch_write || src1_cdb_pend[entry] || (rs_valid[entry] && !rs_src1_ready[entry]);
+      assign indexed_src2_enable[entry] = LocalMulWrites ? mul_src2_write[entry][0] :
+          dispatch_write || src2_cdb_pend[entry] || (rs_valid[entry] && !rs_src2_ready[entry]);
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n) begin
@@ -5912,8 +5949,23 @@ module reservation_station #(
     for (int i = 0; i < DEPTH; i++) begin
       if (ALLOC_INDEXED_REPAIR) begin
 `ifdef FROST_RVY
-        if (indexed_src1_enable[i]) rs_src1_value[i] <= indexed_src1_write_data[i];
-        if (indexed_src2_enable[i]) rs_src2_value[i] <= indexed_src2_write_data[i];
+        if (LocalMulWrites) begin
+          for (int bank = 0; bank < int'(WriteBanks) - 1; bank++) begin
+            if (mul_src1_write[i][bank])
+              rs_src1_value[i][bank*BankBits+:BankBits] <=
+                  indexed_src1_write_data[i][bank*BankBits+:BankBits];
+            if (mul_src2_write[i][bank])
+              rs_src2_value[i][bank*BankBits+:BankBits] <=
+                  indexed_src2_write_data[i][bank*BankBits+:BankBits];
+          end
+          if (mul_src1_write[i][WriteBanks-1])
+            rs_src1_value[i][ValW-1:LastBank] <= indexed_src1_write_data[i][ValW-1:LastBank];
+          if (mul_src2_write[i][WriteBanks-1])
+            rs_src2_value[i][ValW-1:LastBank] <= indexed_src2_write_data[i][ValW-1:LastBank];
+        end else begin
+          if (indexed_src1_enable[i]) rs_src1_value[i] <= indexed_src1_write_data[i];
+          if (indexed_src2_enable[i]) rs_src2_value[i] <= indexed_src2_write_data[i];
+        end
 `else
         if (|indexed_src1_write_sel[i]) rs_src1_value[i] <= indexed_src1_write_data[i];
         if (|indexed_src2_write_sel[i]) rs_src2_value[i] <= indexed_src2_write_data[i];

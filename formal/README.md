@@ -3932,7 +3932,7 @@ reaching port-0 ALU2 redirect (`p_alu_held_result_presents_via_alu2`,
 `p_alu_redirect_port1_idle`, `p_alu_redirect_packet`), held-ALU-result commit
 stalls (`p_commit_waits_for_held_alu_result`,
 `p_commit_2_waits_for_held_alu_result`), and staged faulting loads in
-`mem_wakeup_merge`. `bmc_depth6` checks all 807 station and non-commit-bus
+`mem_wakeup_merge`. `bmc_depth6` checks all 815 station and non-commit-bus
 wrapper assertions with 63 assumptions and free `i_fu_complete_*` ports.
 The wrapper and `tomasulo_wbuf` both count seven input equalities for the
 station copies. Each of the three stations receives matching bypass valid
@@ -4027,7 +4027,7 @@ same limits.
 
 | Task | Depth | Assertions | Covers | Allowance (s) |
 | --- | ---: | ---: | ---: | ---: |
-| `bmc` | 4 | 825 | 21 | 2,400 |
+| `bmc` | 4 | 833 | 21 | 2,400 |
 | `cover` | 4 | 0 | 9 | 2,400 |
 | `wbuf_bmc` | 12 | 13 | 0 | 14,340 |
 | `wbuf_unchecked_bmc` | 12 | 2 | 0 | 13,080 |
@@ -6100,8 +6100,9 @@ identities inside INT_RS and two exported-copy identities in the wrapper) and
 three MUL_RS early-load assertions (`p_mul_early_load_matches_mem` and two
 issue-tag copy identities). MEM_RS checks the two allocation targets and,
 for each of eight entries, both speculative tag writes and the slot 2
-prefill selection. The full depth-6 counts are 807 assertions (843
-with dispatch repair). The concrete counts are 821 and 857. The assumption
+prefill selection. MUL_RS checks both speculative tag writes in each of
+its four entries. The full depth-6 counts are 815 assertions (851
+with dispatch repair). The concrete counts are 829 and 865. The assumption
 counts are 63 and 69 in the depth-6 models. Three admission covers increase the
 concrete inventory to 21, or 18 after the three separately checked ALU-result
 covers are removed. Proof depths, assumptions and partitions stay the
