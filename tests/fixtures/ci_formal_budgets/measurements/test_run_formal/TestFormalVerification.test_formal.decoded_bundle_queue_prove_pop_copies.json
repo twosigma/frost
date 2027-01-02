@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_bundle_queue_prove_pop_copies]": {
+    "seconds": 4.09,
+    "source": "local-decoded-bundle-queue-prove-pop-copies",
+    "memory_peak_bytes": 347738112,
+    "memory_source": "local-decoded-bundle-queue-prove-pop-copies"
+  }
+}

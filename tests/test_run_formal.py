@@ -4097,6 +4097,12 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_queued", "bmc_queued_vector"),
     ),
     FormalTarget(
+        "reservation_station_full_copies.sby",
+        "All nine floating-point dispatch full copies equal the primary "
+        "after one clock edge from any initial state",
+        tasks=("prove",),
+    ),
+    FormalTarget(
         "dispatch_station_bypass_copies.sby",
         "All three station bypass valid and tag copies equal the generic requests "
         "after one clock edge from any initial state",
@@ -4363,8 +4369,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "decoded_bundle_queue.sby",
         "Decoded bundles preserve FIFO order through bypass, backpressure, flush, and "
-        "wraparound",
-        tasks=("prove", "prove_depth2", "cover"),
+        "wraparound with shared or separate head and mirror pop inputs",
+        tasks=("prove", "prove_depth2", "prove_pop_copies", "cover"),
     ),
     FormalTarget(
         "id_stage_kill_equiv.sby",
@@ -11793,6 +11799,7 @@ SBY_TASKS = [
     ),
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
+    ("prove_pop_copies", "Unbounded queue proof with separate, equal pop inputs"),
     (
         "bmc_no_prepare_busy_amo",
         "Load-queue AMO assertions with busy-port preparation disabled",

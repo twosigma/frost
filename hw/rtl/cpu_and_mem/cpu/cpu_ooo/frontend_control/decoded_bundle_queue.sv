@@ -25,6 +25,9 @@
 // its next-edge value. o_shadow_next lets consumers keep same-edge copies.
 module decoded_bundle_queue #(
     parameter int unsigned DEPTH = 4,
+    // First pop strobe for control and shadow, last for the packet mirror.
+    // All copies must agree on the same edge.
+    parameter int unsigned POP_COPIES = 1,
     parameter int unsigned WIDTH = 32,
     parameter int unsigned SHADOW_WIDTH = 1,
     // Keep the producer's two next values separate from its stall terms.
@@ -49,7 +52,7 @@ module decoded_bundle_queue #(
     input logic [STALL_LATE_COPIES-1:0] i_stall_late,
     input logic i_stall_flush,
     input logic i_indirect,
-    input logic i_pop,
+    input logic [POP_COPIES-1:0] i_pop,
     output logic o_full,
     output logic o_valid,
     output logic [WIDTH-1:0] o_packet,
@@ -92,8 +95,8 @@ module decoded_bundle_queue #(
   assign o_indirect_pending = |(indirect_q & live_q);
   // Full uses registered occupancy only: no dispatch-to-fetch ready path.
   assign accept = input_valid && !o_full && !i_flush;
-  assign push = accept && ((count_q != '0) || !i_pop);
-  assign pop = i_pop && (count_q != '0);
+  assign push = accept && ((count_q != '0) || !i_pop[0]);
+  assign pop = i_pop[0] && (count_q != '0);
 
   // After a pop, read the next stored row when count > 1; otherwise use the
   // producer packet. An empty queue also loads that packet. The mirror is
@@ -102,7 +105,7 @@ module decoded_bundle_queue #(
       packet_q[PtrBits'(head_q + 1'b1)] : i_packet;
   // The same selection for the shadow slice, then the output-side bypass
   // select one edge early: nonempty_next is nonempty_q's D.
-  assign head_shadow_next = i_pop ?
+  assign head_shadow_next = i_pop[0] ?
       ((count_q > (PtrBits + 1)'(1)) ? shadow_q[PtrBits'(head_q + 1'b1)] : i_shadow) :
       ((count_q == '0) ? i_shadow : head_shadow_q);
   // The output shadow has no reset and follows the producer through this select.
@@ -230,7 +233,8 @@ module decoded_bundle_queue #(
     (* dont_touch = "true" *) logic nonempty_copy_q;
     always_ff @(posedge i_clk) begin
       nonempty_copy_q <= nonempty_next;
-      if (i_pop || !nonempty_copy_q) head_packet_q[Lo+:Bits] <= head_packet_load_data[Lo+:Bits];
+      if (i_pop[POP_COPIES-1] || !nonempty_copy_q)
+        head_packet_q[Lo+:Bits] <= head_packet_load_data[Lo+:Bits];
     end
 `ifndef SYNTHESIS
     // Both registers take nonempty_next, so they agree from the first edge.
@@ -291,10 +295,10 @@ module decoded_bundle_queue #(
       // Integration contracts: consume only a candidate and never overwrite
       // an unaccepted producer image. Flush/reset independently kill both.
 `ifdef FORMAL
-      assume (!i_pop || o_valid);
+      assume (!i_pop[0] || o_valid);
       assume (!i_advance || !input_valid || accept);
 `else
-      assert (!i_pop || o_valid);
+      assert (!i_pop[0] || o_valid);
       assert (!i_advance || !input_valid || accept);
 `endif
     end
@@ -321,6 +325,11 @@ module decoded_bundle_queue #(
       assert (shadow_armed_q);
     end
   end
+  // Dispatch proves identical local admissions. The CPU applies the same
+  // flush veto to both the head control and the packet mirror.
+  if (POP_COPIES > 1) begin : gen_pop_contract
+    always_comb assume (i_pop == {POP_COPIES{i_pop[0]}});
+  end
   always_comb assume (i_shadow == i_packet[SHADOW_WIDTH-1:0]);
   always_ff @(posedge i_clk) begin
     if (i_rst || i_flush) begin
@@ -346,19 +355,19 @@ module decoded_bundle_queue #(
       assert (tail_q == PtrBits'(head_q + count_q));
       if (i_advance) f_consumed <= 1'b0;
       else if (f_accept) f_consumed <= 1'b1;
-      if (i_pop && f_count != 0) begin
+      if (i_pop[0] && f_count != 0) begin
         for (int k = 0; k < DEPTH - 1; k++) begin
           f_packets[k]  <= f_packets[k+1];
           f_indirect[k] <= f_indirect[k+1];
         end
         f_indirect[DEPTH-1] <= 1'b0;
       end
-      if (f_accept && (f_count != 0 || !i_pop)) begin
-        f_packets[f_count-((i_pop && f_count != 0) ? 1 : 0)]  <= i_packet;
-        f_indirect[f_count-((i_pop && f_count != 0) ? 1 : 0)] <= i_indirect;
+      if (f_accept && (f_count != 0 || !i_pop[0])) begin
+        f_packets[f_count-((i_pop[0] && f_count != 0) ? 1 : 0)]  <= i_packet;
+        f_indirect[f_count-((i_pop[0] && f_count != 0) ? 1 : 0)] <= i_indirect;
       end
       case ({
-        f_accept, i_pop
+        f_accept, i_pop[0]
       })
         2'b10:   f_count <= f_count + 1'b1;
         2'b01:   f_count <= f_count - 1'b1;
@@ -366,7 +375,7 @@ module decoded_bundle_queue #(
       endcase
       cover (o_full);
       cover (count_q == DEPTH - 1 && push && pop);
-      cover (i_pop && count_q == 0);
+      cover (i_pop[0] && count_q == 0);
       cover (head_q > tail_q && count_q != 0);
     end
     cover (!i_rst && i_flush && count_q != 0);

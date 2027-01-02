@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_full_copies_prove]": {
+    "seconds": 9.41,
+    "source": "local-reservation-station-full-copies-prove",
+    "memory_peak_bytes": 435396608,
+    "memory_source": "local-reservation-station-full-copies-prove"
+  }
+}

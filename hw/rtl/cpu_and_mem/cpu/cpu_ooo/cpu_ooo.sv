@@ -604,6 +604,15 @@ module cpu_ooo #(
   riscv_pkg::reorder_buffer_alloc_req_t rob_alloc_req_2_raw;
   riscv_pkg::reorder_buffer_alloc_req_t rob_alloc_req_2;
   riscv_pkg::reorder_buffer_alloc_resp_t rob_alloc_resp_2;
+  // All local allocation strobes honor the same final flush veto as the ROB.
+  logic [1:0] queue_pop_raw, dir_fire_raw, ras_fire_raw, vector_fire_raw;
+  logic [1:0] queue_pop, dir_fire, ras_fire, vector_fire;
+  logic rename_fire_raw, rename_fire;
+  assign queue_pop = queue_pop_raw & {2{!full_flush_side_effect_kill}};
+  assign dir_fire = dir_fire_raw & {2{!full_flush_side_effect_kill}};
+  assign ras_fire = ras_fire_raw & {2{!full_flush_side_effect_kill}};
+  assign vector_fire = vector_fire_raw & {2{!full_flush_side_effect_kill}};
+  assign rename_fire = rename_fire_raw && !full_flush_side_effect_kill;
   logic [1:0] rob_alloc_q;  // ROB allocations on the last edge (bit 1: slot 2)
 
   logic rob_checkpoint_valid;
@@ -2243,6 +2252,7 @@ module cpu_ooo #(
       end
 
       decoded_bundle_queue #(
+          .POP_COPIES(2),
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
           .SHADOW_WIDTH(ShadowWidth),
@@ -2263,7 +2273,7 @@ module cpu_ooo #(
           .i_stall_late(fetch_pa_hold_copy),
           .i_stall_flush(flush_pipeline),
           .i_indirect(input_indirect),
-          .i_pop(rob_alloc_req.alloc_valid),
+          .i_pop(queue_pop),
           .o_full(decoded_queue_full),
           .o_valid(queue_valid),
           .o_packet({queue_packet_2, queue_packet}),
@@ -2785,10 +2795,10 @@ module cpu_ooo #(
 
   // Save each slot's prediction index; the slots predicted different PCs.
   always_ff @(posedge i_clk) begin
-    if (rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready) begin
+    if (dir_fire[0] && rob_alloc_resp.alloc_ready) begin
       branch_dir_idx_table[rob_alloc_resp.alloc_tag] <= from_id_to_ex.bp_dir_idx;
     end
-    if (rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready) begin
+    if (dir_fire[1] && rob_alloc_resp_2.alloc_ready) begin
       branch_dir_idx_table[rob_alloc_resp_2.alloc_tag] <= from_id_to_ex_2.bp_dir_idx;
     end
   end
@@ -2934,8 +2944,19 @@ module cpu_ooo #(
   // Resource status
   logic rob_full, rob_empty;
   logic int_rs_full, mul_rs_full, mem_rs_full;
-  logic fp_rs_full;
+  logic [9:0] fp_rs_full;
   logic lq_full, sq_full;
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self) begin
+      assert (fp_rs_full == {10{fp_rs_full[0]}});
+      assert (queue_pop == {2{rob_alloc_req.alloc_valid}});
+      assert (rename_fire == rob_alloc_req.alloc_valid);
+      assert ({dir_fire, ras_fire, vector_fire} ==
+              {3{rob_alloc_req_2.alloc_valid, rob_alloc_req.alloc_valid}});
+    end
+  end
+`endif
 
   // Slot-2 "room for 2" status from the wrapper.  Used by dispatch to gate
   // slot-2 fire when slot-1 is also targeting the same structure.
@@ -3353,6 +3374,7 @@ module cpu_ooo #(
   wire coherent_store_push = (|o_data_mem_cached_byte_wr_en && !o_coherent_write_atomic) ||
       i_coherent_twin_push;
   tomasulo_wrapper #(
+      .FP_FULL_COPIES($bits(fp_rs_full)),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
@@ -3734,7 +3756,7 @@ module cpu_ooo #(
       .i_checkpoint_save_for_slot2(checkpoint_save_for_slot2),
 
       // Early allocation candidates and the bundle fire they combine with
-      .i_alloc_fire(rob_alloc_req.alloc_valid),
+      .i_alloc_fire(rename_fire),
       .i_alloc_has_dest(alloc_has_dest),
       .i_alloc_has_dest_2(alloc_has_dest_2),
       .i_checkpoint_slot2_candidate(checkpoint_slot2_candidate),
@@ -4166,6 +4188,11 @@ module cpu_ooo #(
       .i_mul_rs_full(mul_rs_full),
       .i_mem_rs_full(mem_rs_full),
       .i_fp_rs_full(fp_rs_full),
+      .o_queue_pop(queue_pop_raw),
+      .o_dir_fire(dir_fire_raw),
+      .o_ras_fire(ras_fire_raw),
+      .o_vector_fire(vector_fire_raw),
+      .o_rename_fire(rename_fire_raw),
       .i_lq_full(lq_full),
       .i_sq_full(sq_full),
 
@@ -5141,8 +5168,8 @@ module cpu_ooo #(
         .i_clk,
         .i_rst(rst_leaf[RstLeafTageHistory]),
         .i_allocate({
-          rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready,
-          rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready
+          ras_fire[1] && rob_alloc_resp_2.alloc_ready,
+          ras_fire[0] && rob_alloc_resp.alloc_ready
         }),
         .i_alloc_tag({rob_alloc_resp_2.alloc_tag, rob_alloc_resp.alloc_tag}),
         .i_snapshot({
@@ -8234,7 +8261,7 @@ module cpu_ooo #(
     logic [riscv_pkg::VmtDepth-1:0] vec_vmt_done_mask;
     logic [VecSegW-1:0] vec_vmt_range_seg0, vec_vmt_range_seg1;
 
-    assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
+    assign vec_alloc = vector_fire[0] && rob_alloc_resp.alloc_ready;
     assign vec_eff_valid = !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction;
     assign vec_alloc_fault = rob_alloc_req.vec_illegal ||
         (rob_alloc_req.is_fp_instruction && csr_mstatus_fs_off) ||
@@ -8299,7 +8326,7 @@ module cpu_ooo #(
         .i_vtype      (vec_vtype_spec),
         .i_vstart     (vec_start_spec),
         .i_vtype_valid(vec_tracker_valid),
-        .i_pop        (rob_alloc_req.alloc_valid),
+        .i_pop        (vector_fire[0]),
         .i_flush      (flush_pipeline),
         .o_ready      (vec_arith_ready),
         .o_illegal    (vec_arith_illegal),
@@ -8327,7 +8354,7 @@ module cpu_ooo #(
         .i_alloc_vtype(vec_vtype_spec),
         .i_alloc_vmt_idx(vec_vmt_alloc_idx),
         .i_alloc_insn(32'(from_id_to_ex.instruction)),
-        .i_alloc_2(rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready),
+        .i_alloc_2(vector_fire[1] && rob_alloc_resp_2.alloc_ready),
         .i_alloc_tag_2(rob_alloc_resp_2.alloc_tag),
         .i_commit_valid(rob_commit.valid),
         .i_commit_tag(rob_commit.tag),

@@ -100,6 +100,8 @@ module reservation_station #(
     // of at least two permits registered status independent of current
     // dispatch. Smaller reserves use the exact next occupancy.
     parameter int unsigned DISPATCH_STATUS_RESERVE = 0,
+    // One registered full flag per independent dispatch decision.
+    parameter int unsigned FULL_COPIES = 1,
     // INT only: an independent selector, payload copy and stage2 bank serve
     // the lowest ready nonbranch entry other than port 0's pick. Branches
     // stay on port 0, which has the branch-resolution path.
@@ -210,7 +212,7 @@ module reservation_station #(
     //   3. ISSUE_CDB_TAG_SHADOW uses intent to choose slot 1's normal or
     //      complemented tag.
     input logic i_intent_1,
-    output logic o_full,
+    output logic [FULL_COPIES-1:0] o_full,
     // Registered: at most one free entry, so a two-slot bundle cannot fit.
     // With DISPATCH_STATUS_RESERVE >= 2, use the previous occupancy with
     // that many entries held back.
@@ -852,6 +854,9 @@ module reservation_station #(
   logic [CountWidth-1:0] count;
   logic [CountWidth-1:0] count_next;
   // Limit dispatch-status fanout.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
   (* max_fanout = 32 *) logic dispatch_full_q;
   (* max_fanout = 32 *) logic dispatch_full_for_2_q;
 
@@ -4995,7 +5000,42 @@ module reservation_station #(
   endgenerate
 
   // --- Status outputs ---
-  assign o_full = dispatch_full_q;
+  logic dispatch_full_d;
+  assign dispatch_full_d = DISPATCH_STATUS_RESERVE < 2 ?
+      dispatch_full_next : count >= CountWidth'(DispatchFullThreshold);
+  // Keep the primary process too, so it cannot merge into a local copy.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) dispatch_full_q <= 1'b0;
+    else dispatch_full_q <= dispatch_full_d;
+  end
+  assign o_full[0] = dispatch_full_q;
+  // Each copy samples the primary flag's input, including the reserved
+  // capacity mode. Keep the flops distinct through register merging.
+  for (genvar c = 1; c < FULL_COPIES; c++) begin : gen_dispatch_full
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+    logic full_q;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) full_q <= 1'b0;
+      else full_q <= dispatch_full_d;
+    end
+    assign o_full[c] = full_q;
+`ifdef FORMAL
+    always_comb if (!$initstate) assert (full_q == dispatch_full_q);
+`else
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk)
+      if (reset_seen_q) assert (full_q == dispatch_full_q);
+`endif
+`endif
+  end
   assign o_full_for_2 = dispatch_full_for_2_q;
   assign o_empty = empty;
   assign o_count = count;
@@ -5218,18 +5258,12 @@ module reservation_station #(
       src2_cdb_pend         <= '0;
       src3_cdb_pend         <= '0;
       count                 <= '0;
-      dispatch_full_q       <= 1'b0;
       dispatch_full_for_2_q <= 1'b0;
     end else begin
       if (PREPARE_ISSUE_CONTROLS) count <= coherent_count_next;
       else count <= count_next;
-      if (DISPATCH_STATUS_RESERVE < 2) begin
-        dispatch_full_q       <= dispatch_full_next;
-        dispatch_full_for_2_q <= dispatch_full_for_2_next;
-      end else begin
-        dispatch_full_q       <= count >= CountWidth'(DispatchFullThreshold);
-        dispatch_full_for_2_q <= count >= CountWidth'(DispatchFullFor2Threshold);
-      end
+      dispatch_full_for_2_q <= DISPATCH_STATUS_RESERVE < 2 ?
+          dispatch_full_for_2_next : count >= CountWidth'(DispatchFullFor2Threshold);
 
       // rs_valid_next applies flushes, issue clears and allocations.
       rs_valid <= rs_valid_next;
