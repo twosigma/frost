@@ -11933,9 +11933,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
-            "WFI wake and resume, delegation changes, MRET redirects and purecap "
-            "memory fault priority in cpu_tb, RVY warm reset, PCC fetch checks and "
-            "illegal capability atomics"
+            "WFI wake and resume, delegation changes, MRET redirects, bounds before "
+            "alignment in Capability Pointer Mode, RVY warm reset, PCC fetch checks "
+            "and illegal capability atomics in cpu_tb"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(

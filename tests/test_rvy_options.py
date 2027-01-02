@@ -69,24 +69,75 @@ def test_makefiles_refuse_options_with_rvy(
         )
 
 
+@pytest.mark.parametrize("makefile", ["tests", "hw/sim/native"])
 @pytest.mark.parametrize(
-    ("defines", "refused"),
+    ("extra_env", "extra_args"),
     [
-        (["+define+FROST_RVY=1"], False),
-        ([STEER], False),
-        (["+define+FROST_RVY=1", STEER], True),
-        (["+define+FROST_RVY=1", HYBRID, STEER], False),
+        ({"FROST_RVY_HYBRID": "1"}, ()),
+        ({"FROST_RVY_HYBRID": ""}, ()),
+        ({}, ("FROST_RVY_HYBRID=1",)),
     ],
-    ids=["rvy", "steer", "rvy_steer", "hybrid_steer"],
+    ids=["env_one", "env_empty", "cmdline_one"],
 )
-def test_design_refuses_mov_load_steer_with_rvy(
-    defines: list[str], refused: bool
+def test_makefiles_refuse_ambient_rvy_hybrid(
+    makefile: str, extra_env: dict[str, str], extra_args: tuple[str, ...]
 ) -> None:
-    """Refuse MOV_LOAD_STEER only on a purecap-only hart.
+    """Reject FROST_RVY_HYBRID from the environment or make command line."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_VERILATOR_EXTRA_ARGS")
+    }
+    env.update(ROOT="/nonexistent", **extra_env)
+    result = subprocess.run(
+        [
+            "make",
+            "-n",
+            "-C",
+            makefile,
+            "print-rvy-options",
+            "TOPLEVEL=frost",
+            *extra_args,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "Use only FROST_RVY=0 or 1" in result.stderr, result.stderr
 
-    A hybrid hart can use the move's source in integer pointer mode,
-    where the authority for the load comes from DDC.
-    """
+
+@pytest.mark.parametrize(
+    ("defines", "expected"),
+    [
+        (["+define+FROST_RVY=1"], PAIR_MESSAGE),
+        ([HYBRID], "FROST_RVY_HYBRID=1 needs FROST_RVY=1"),
+        (
+            ["+define+FROST_RVY=0"],
+            "define FROST_RVY as 1 for RVY, or leave it undefined",
+        ),
+        (
+            ["+define+FROST_RVY_HYBRID=0"],
+            "define FROST_RVY_HYBRID as 1 for Zyhybrid, or leave it undefined",
+        ),
+        ([STEER], ""),
+        (["+define+FROST_RVY=1", STEER], PAIR_MESSAGE),
+        (["+define+FROST_RVY=1", HYBRID, STEER], ""),
+    ],
+    ids=[
+        "rvy",
+        "hybrid_only",
+        "rvy_zero",
+        "hybrid_zero",
+        "steer",
+        "rvy_steer",
+        "hybrid_steer",
+    ],
+)
+def test_design_requires_paired_rvy_defines(defines: list[str], expected: str) -> None:
+    """Refuse partial or zero-valued RVY defines independently of move/load steering."""
     result = subprocess.run(
         [
             "verilator",
@@ -106,11 +157,70 @@ def test_design_refuses_mov_load_steer_with_rvy(
         timeout=600,
     )
     output = result.stdout + result.stderr
-    if refused:
+    if expected:
         assert result.returncode != 0, output[-2000:]
-        assert "FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1" in output
+        assert expected in output, output[-2000:]
     else:
         assert result.returncode == 0, output[-2000:]
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "extra_args", "expected", "error"),
+    [
+        ({"FROST_RVY": "", "FROST_PURECAP": "1"}, (), ("1", "1", "--rvy", "1"), ""),
+        ({"FROST_RVY": "", "FROST_PURECAP": "0"}, (), ("0", "0", "", ""), ""),
+        ({}, ("FROST_RVY=", "FROST_PURECAP=1"), ("1", "1", "--rvy", "1"), ""),
+        (
+            {"FROST_RVY": "", "FROST_RVY_HYBRID": "0", "FROST_PURECAP": "1"},
+            (),
+            (),
+            "FROST_RVY and FROST_RVY_HYBRID must match",
+        ),
+    ],
+    ids=["env_empty_purecap", "env_empty_int", "cmdline_empty_purecap", "mismatch"],
+)
+def test_common_mk_defaults_empty_rvy(
+    extra_env: dict[str, str],
+    extra_args: tuple[str, ...],
+    expected: tuple[str, ...],
+    error: str,
+) -> None:
+    """Treat an explicitly empty FROST_RVY like an unset one in common.mk."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP", "FROST_RVY_LLVM")
+    }
+    env.update(FROST_RVY_LLVM="/nonexistent", **extra_env)
+    result = subprocess.run(
+        [
+            "make",
+            "-s",
+            "--no-print-directory",
+            "-C",
+            "sw/apps/hello_world",
+            "-f",
+            "Makefile",
+            "-f",
+            "-",
+            "show-rvy",
+            *extra_args,
+        ],
+        input=(
+            "show-rvy:\n"
+            "\t@echo '$(FROST_RVY)|$(FROST_RVY_HYBRID)|$(IMEM_INIT_RVY_FLAG)|$(FROST_TAG_TABLE)'\n"
+        ),
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "|".join(expected), result.stdout
 
 
 @pytest.mark.parametrize(

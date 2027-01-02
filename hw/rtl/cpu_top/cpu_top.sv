@@ -300,12 +300,19 @@ module cpu_top #(
         base_a < base_b + size_b && base_b < base_a + size_a;
   endfunction
 
-  // Zyhybrid is an option of the RVY build, and is on when defined as 1.
+  // Reject partial profiles at elaboration, including direct HDL builds.
+  if (riscv_pkg::RVY && !riscv_pkg::RvyHybridDefined) begin : gen_rvy_needs_hybrid
+    $fatal(1, "cpu_top: FROST_RVY=1 needs FROST_RVY_HYBRID=1");
+  end
   if (riscv_pkg::RvyHybridDefined && !riscv_pkg::RVY) begin : gen_rvy_hybrid_needs_rvy
     $fatal(1, "cpu_top: FROST_RVY_HYBRID=1 needs FROST_RVY=1");
   end
   if (riscv_pkg::RvyHybridDefine != 1) begin : gen_rvy_hybrid_define_refused
     $fatal(1, "cpu_top: define FROST_RVY_HYBRID as 1 for Zyhybrid, or leave it undefined");
+  end
+
+  if (riscv_pkg::RvyDefine != 1) begin : gen_rvy_define_refused
+    $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
   end
 
   initial begin
@@ -317,9 +324,6 @@ module cpu_top #(
     // read; a configuration header read later by riscv_pkg must not differ.
     if (coherence_pkg::Rvy != riscv_pkg::RVY)
       $fatal(1, "cpu_top: FROST_RVY differs between the coherence channels and riscv_pkg");
-    // RVY is on when FROST_RVY is defined, so a defined 0 would build RVY.
-    if (riscv_pkg::RvyDefine != 1)
-      $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
     // The user bits carry a tag per 16 bytes of a beat: a line's tags in the
     // external setup, and in both setups the tag of the hart's
     // capability-width uncached access.

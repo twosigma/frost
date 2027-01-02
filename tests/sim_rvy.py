@@ -91,8 +91,11 @@ def simulation_rvy_settings(args: str, env: Mapping[str, str]) -> dict[str, int]
 
 if __name__ == "__main__":
     # GNU Make's shell function does not inherit variables set in the makefile.
-    _, flags, origin, setting = sys.argv
+    _, flags, origin, setting, hybrid_origin, hybrid_setting = sys.argv
+    env = {} if origin == "undefined" else {_RVY: setting}
+    if hybrid_origin != "undefined":
+        env[_HYBRID] = hybrid_setting
     try:
-        print(resolve_rvy_args(flags, {} if origin == "undefined" else {_RVY: setting}))
+        print(resolve_rvy_args(flags, env))
     except ValueError as error:
         sys.exit(str(error))
