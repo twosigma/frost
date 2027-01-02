@@ -23784,13 +23784,13 @@ def test_publication_drivers() -> None:
             )
         elif task == "bmc":
             assert f"COVER_MODE && publication_cycle_q == {depth - 1}" in model
-            assert "select -assert-count 97 t:$check r:FLAVOR=assert %i" in script
+            assert "select -assert-count 99 t:$check r:FLAVOR=assert %i" in script
             markers = "&competitors_q && saw_if_q && saw_line_q && saw_exit_q"
             assert f"p_publication_deadline : assert ({markers});" in model
         elif task == "cover":
             assert "select -assert-count 11 t:$check r:FLAVOR=cover %i" in script
         else:
-            assert "select -assert-min 96 t:$check r:FLAVOR=assert %i" in script
+            assert "select -assert-min 98 t:$check r:FLAVOR=assert %i" in script
     assert "stores_launched_q == 97 && (!COVER_MODE || four_records_seen_q)" in model
     assert "fetch = !rst && fence_seen_q && !after_fetch_q;" in model
     assert "walk = !rst && fence_seen_q && !walked_q;" in model
@@ -24516,7 +24516,7 @@ def test_hart_maintenance_production_model() -> None:
             in script
         )
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 96 t:$check r:FLAVOR=assert %i" in script
+        assert "select -assert-count 98 t:$check r:FLAVOR=assert %i" in script
         assert not any(line.startswith(("connect ", "cutpoint ")) for line in script)
         assert all(
             "-cover -remove" in line for line in script if line.startswith("chformal ")
