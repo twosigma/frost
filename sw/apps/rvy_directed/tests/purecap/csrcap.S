@@ -12,10 +12,15 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
+#ifdef RVY_HYBRID_ENTRY
+// Capability-width CSR accesses in capability pointer mode. The envcfg.Y
+// fields stay writable and the reserved capability encodings trap in M.
+#else
 // Capability CSRs and configuration bits in the purecap build: mscratch,
 // sscratch and the thread-ID CSRs hold whole capabilities; XLEN forms write
 // the address; the envcfg Y bit reads one; senvcfg.PMM reads zero; the
 // Zyhybrid instructions and ddc do not exist.
+#endif
 #include "rvy_test.h"
 
 .macro YCSR_CASES name, csr
@@ -62,7 +67,11 @@
     csrw    \csr, zero
 .endm
 
+#ifdef RVY_HYBRID_ENTRY
+    TEST_BEGIN "csrcap: capability CSRs and envcfg.Y in capability pointer mode"
+#else
     TEST_BEGIN "csrcap: capability CSRs, envcfg.Y, PMM, no Zyhybrid"
+#endif
     MKCAP   s1, DDR_SCRATCH, 0x100
     MKCAP   s2, DDR_SCRATCH2, 0x40
     YCSR_CASES "mscratch", CSR_MSCRATCH
@@ -76,6 +85,30 @@
     srli    a3, a3, 24
     andi    a3, a3, 1
     CHECK_EQ "misa.Y", a3, 1
+#ifdef RVY_HYBRID_ENTRY
+    // The entry code enables Y for S and U. Both bits can be cleared and set
+    // from capability pointer mode without changing M-mode's mode.
+    li      t2, ENVCFG_Y
+    csrrc   a3, CSR_MENVCFG, t2
+    andi    a3, a3, ENVCFG_Y
+    CHECK_EQ "menvcfg.Y set at entry", a3, ENVCFG_Y
+    csrr    a3, CSR_MENVCFG
+    CHECK_EQ "menvcfg.Y clears", a3, 0
+    csrr    a3, CSR_SENVCFG
+    andi    a3, a3, ENVCFG_Y
+    CHECK_EQ "senvcfg.Y set at entry", a3, ENVCFG_Y
+    csrw    CSR_SENVCFG, zero
+    csrr    a3, CSR_SENVCFG
+    CHECK_EQ "senvcfg.Y clears", a3, 0
+    li      t2, ENVCFG_Y
+    csrs    CSR_MENVCFG, t2
+    csrs    CSR_SENVCFG, t2
+    csrr    a3, CSR_MENVCFG
+    CHECK_EQ "menvcfg.Y can be set", a3, ENVCFG_Y
+    csrr    a3, CSR_SENVCFG
+    CHECK_EQ "senvcfg.Y can be set", a3, ENVCFG_Y
+
+#else
     // envcfg.Y is read-only one without Zyhybrid.
     csrr    a3, CSR_MENVCFG
     andi    a3, a3, ENVCFG_Y
@@ -134,6 +167,7 @@
     TRAP_ARM 1f
     INSN32(0x56c486fb)                      // ymodew a3, s1, a2
 1:  CHECK_TRAP "ymodew", CAUSE_ILLEGAL
+#endif
     // Other reserved encodings of the RVY opcode.
     TRAP_ARM 1f
     INSN32(0xf48486fb)                      // funct7 1111010, funct5 01000

@@ -1,0 +1,11 @@
+tagrt: capability tags through DDR and back
+  PASS: before: tagged granules
+  PASS: fold refilled: mismatches
+  PASS: fold refilled: tagged granules
+  PASS: dense: mismatches
+  PASS: dense: tagged granules
+  PASS: span: mismatches
+  PASS: span: tagged granules
+  PASS: fold cleared: mismatches
+  PASS: fold cleared: tagged granules
+<<PASS>>

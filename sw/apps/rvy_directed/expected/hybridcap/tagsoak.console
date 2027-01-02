@@ -1,0 +1,9 @@
+tagsoak: seeded capability tags through DDR and back
+  PASS: before: tagged granules
+  PASS: iteration: mismatches
+  PASS: iteration: some granules tagged
+  tagged granules checked: 000000000000040d
+  PASS: iteration: mismatches
+  PASS: iteration: some granules tagged
+  tagged granules checked: 0000000000000414
+<<PASS>>

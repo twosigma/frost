@@ -12840,9 +12840,12 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/capmem.S",
         "tests/purecap/copypair.S",
         "tests/purecap/devcap.S",
+        "tests/purecap/csrcap.S",
+        "tests/purecap/stateen_tidc.S",
         "tests/purecap/jumps.S",
         "tests/purecap/pairsoak.S",
         "tests/purecap/pte.S",
+        "tests/purecap/reset.S",
         "tests/purecap/rvc.S",
         "tests/purecap/traps.S",
         "tests/purecap/tvec.S",
@@ -12850,6 +12853,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/yaddr.S",
         "tests/purecap/ybounds.S",
         "tests/purecap/yhi.S",
+        "tests/purecap/yinspect.S",
         "tests/purecap/ypermc.S",
         "tests/purecap/yseal.S",
         "tests/purecap/zylg.S",
@@ -12857,6 +12861,13 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/svyrg_order.S",
         "tests/purecap/svyrg_load.S",
         "tests/purecap/svyrg_base.S",
+        "tests/purecap/tagrt.S",
+        "tests/purecap/tagsoak.S",
+        "tests/purecap/capsoak.S",
+        "tests/purecap/capsoak_sv39.S",
+        "tests/purecap/cbo.S",
+        "tests/purecap/misaligned.S",
+        "tests/vector/vec_unit_v128.S",
         "tests/vector/vec_unit.S",
         "tests/vector/vec_whole.S",
         "tests/vector/vec_stride.S",
@@ -13324,9 +13335,7 @@ def rvy_directed_expected_console(profile: str, source: str) -> str:
 
 for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
     for _source in _sources:
-        _tag_lane = (
-            RVY_DIRECTED_TAG_LANES.get(_source) if _profile == "purecap" else None
-        )
+        _tag_lane = RVY_DIRECTED_TAG_LANES.get(_source)
         _expected_console = rvy_directed_expected_console(_profile, _source)
         TEST_REGISTRY[rvy_directed_lane(_profile, _source)] = CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",

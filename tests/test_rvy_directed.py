@@ -103,6 +103,16 @@ def test_every_manifest_program_of_a_built_profile_has_a_lane() -> None:
         assert len(set(sources)) == len(sources), profile
 
 
+def test_every_directed_source_runs_on_hybrid() -> None:
+    """Keep every directed source runnable on the default hardware."""
+    programs = RVY_DIRECTED_PROGRAMS
+    assert set(programs["purecap"]) <= set(programs["hybridcap"]) | set(
+        programs["hybrid"]
+    )
+    assert len(programs["hybridcap"]) == 52
+    assert len(programs["rvy0"]) == 4
+
+
 def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
     """Each lane builds its own source and profile and is run by name only."""
     lanes = set()
@@ -117,9 +127,7 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert config.python_test_module == "cocotb_tests.test_real_program"
             # Each directed program runs by name with its matching profile.
             assert not config.include_in_pytest
-            tag_lane = (
-                RVY_DIRECTED_TAG_LANES.get(source) if profile == "purecap" else None
-            )
+            tag_lane = RVY_DIRECTED_TAG_LANES.get(source)
             assert config.verilator_extra_args == (
                 rvy_directed_vector_args(source)
                 if tag_lane is None
@@ -516,7 +524,7 @@ def test_registry_loads_with_only_software_registry_in_sw(tmp_path: Path) -> Non
                 "import test_run_cocotb as rc; "
                 "assert 'validate_references' not in sys.modules; "
                 "ds = [k for k in rc.TEST_REGISTRY if k.startswith('rvy_directed_')]; "
-                "assert len(ds) == 147"
+                "assert len(ds) == 158"
             ),
         ],
         cwd=fake,
@@ -1208,7 +1216,7 @@ def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
     assert programs is not None
     assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
     assert skip_reasons == ["FROST_RVY_LLVM is not set"]
-    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 147
+    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 158
 
 
 _INTERNAL_TAG_TOPLEVELS = frozenset(
