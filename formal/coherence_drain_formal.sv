@@ -18,6 +18,7 @@
 // deferred L0 RAM port. An AMO launch owns the write data independently.
 module coherence_drain_formal (
     input logic i_clk,
+    input logic head_tags_match,
     i_rst,
     i_fatal_stop,
     coherent_cut_hold,
@@ -69,6 +70,8 @@ module coherence_drain_formal (
     // The SQ is free. Its two write ports agree after one edge.
     if (!start) assume (i_rst);
     if (start) assume (sq_copies_match);
+    // The ROB is free here. rob_occupancy proves its head tag copies.
+    if (start) assume (head_tags_match);
     start <= 1;
     if (start && !i_rst && reset_n) begin
       if (plain) begin
@@ -100,6 +103,8 @@ endmodule
 
 bind frost_hart coherence_drain_formal store_crossing (
     .i_clk,
+    .head_tags_match(cpu_inst.u_tomasulo.head_tags ==
+                     {(VECTOR ? 6 : 5){cpu_inst.u_tomasulo.head_tag}}),
     .i_rst,
     .i_fatal_stop,
     .sq_copies_match({cpu_inst.u_tomasulo.sq_route_en, cpu_inst.u_tomasulo.sq_route_cached,

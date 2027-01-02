@@ -5295,8 +5295,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_occupancy.sby",
-        "The ROB holds at most its depth. For any live entry, at most 31 allocations are "
-        "accepted behind it before it retires or a flush. Check tag reuse after retirement",
+        "The ROB holds at most its depth and every head tag matches the head index. "
+        "At most 31 allocations follow a live entry before it retires or a flush. "
+        "Check tag reuse after retirement",
         tasks=("prove_bound", "prove_requests", "cover"),
     ),
     FormalTarget(

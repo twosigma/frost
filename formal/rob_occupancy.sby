@@ -18,7 +18,7 @@ cover: timeout 420
 smtbmc boolector
 
 [script]
-read_slang --top reorder_buffer --single-unit -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_occupancy_formal.sv
+read_slang --top reorder_buffer --single-unit -GHEAD_TAG_COPIES=6 -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_occupancy_formal.sv
 hierarchy -top reorder_buffer
 script free_undefined.ys
 setattr -unset keep
@@ -30,9 +30,9 @@ cover: chformal -assert -remove
 prove_bound: chformal -assume -remove t:$check r:FLAVOR=assume %i c:*a_request c:*a_request_2 %u %i
 prove_bound: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*i_status_covers c:*i_status_covers_2 c:*p_accepted c:*p_reuse_delay %u %u %u %i
 prep -top reorder_buffer -flatten
-prove_bound: select -assert-count 12 t:$check r:FLAVOR=assert %i
+prove_bound: select -assert-count 13 t:$check r:FLAVOR=assert %i
 prove_bound: select -assert-count 1 t:$check r:FLAVOR=assume %i
-prove_requests: select -assert-count 16 t:$check r:FLAVOR=assert %i
+prove_requests: select -assert-count 17 t:$check r:FLAVOR=assert %i
 prove_requests: select -assert-count 3 t:$check r:FLAVOR=assume %i
 cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 3 t:$check r:FLAVOR=assume %i

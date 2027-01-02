@@ -25,8 +25,8 @@ delete -output tomasulo_wrapper/w:*
 setattr -unset keep
 opt_clean -purge
 prep -top tomasulo_wrapper -flatten
-# Initial reset and agreement of the SQ's registered outputs.
-select -assert-count 2 t:$check r:FLAVOR=assume %i
+# Initial reset and agreement of the SQ outputs and ROB head tag copies.
+select -assert-count 3 t:$check r:FLAVOR=assume %i
 select -assert-count 8 t:$check r:FLAVOR=assert %i
 select -assert-count 3 t:$check r:FLAVOR=cover %i
 prove: chformal -cover -remove

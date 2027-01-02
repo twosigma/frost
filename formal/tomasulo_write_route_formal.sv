@@ -25,6 +25,7 @@ module tomasulo_write_route_formal #(
     ) + riscv_pkg::ReorderBufferTagWidth + 5
 ) (
     input logic i_clk,
+    input logic head_tags_match,
     input logic i_rst_n,
     input logic direct,
     input logic empty,
@@ -53,6 +54,8 @@ module tomasulo_write_route_formal #(
     // The SQ is a black box here. The fill proof checks the real outputs.
     if (!started) assume (!i_rst_n);
     if (started) assume (sq_copies_match);
+    // The ROB is free here. rob_occupancy proves its head tag copies.
+    if (started) assume (head_tags_match);
     started <= 1;
     if (started && i_rst_n) begin
       p_empty : assert (empty == !valid);
@@ -79,6 +82,7 @@ endmodule
 
 bind tomasulo_wrapper tomasulo_write_route_formal write_route (
     .i_clk,
+    .head_tags_match(head_tags == {HeadTagCopies{head_tag}}),
     .i_rst_n,
     .direct(gen_store_wbuf.direct_q),
     .empty(gen_store_wbuf.wbuf_empty),

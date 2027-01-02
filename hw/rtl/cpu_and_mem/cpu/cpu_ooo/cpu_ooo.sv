@@ -2803,7 +2803,7 @@ module cpu_ooo #(
     end
   end
 
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0] head_tag;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] head_tag, vector_head_tag;
   logic                                        rob_head_dir_train_early;
   logic                                        rob_head_branch_taken_early;
 
@@ -3672,6 +3672,7 @@ module cpu_ooo #(
       .o_rob_empty(rob_empty),
       .o_rob_count(rob_count),
       .o_head_tag(head_tag),
+      .o_vector_head_tag(vector_head_tag),
       .o_head_valid(head_valid),
       .o_head_done(head_done),
 
@@ -8380,7 +8381,7 @@ module cpu_ooo #(
         // OPFVF supplies its scalar in the ordinary FP_RS completion value.
         .i_alloc_is_vfscalar(1'b0),
         .i_fp_read_data(ma_extra_fp_read_data),
-        .i_head_tag(head_tag),
+        .i_head_tag(vector_head_tag),
         .i_rob_empty(rob_empty),
         .i_head_safe              (!flush_all && !commit_recovery_flush_after_head &&
                                    !mispredict_recovery_pending),
@@ -8472,14 +8473,14 @@ module cpu_ooo #(
         .i_commit_valid(rob_commit_comb.valid && !rob_commit_comb.exception),
         // Slot 1 commits the current head. Use that registered tag directly;
         // the commit packet's tag is qualified by the serializer's decision.
-        .i_commit_tag(head_tag),
+        .i_commit_tag(vector_head_tag),
         // Commit-time recovery flushes behind a branch that has already
         // retired, so its tag is not a live instruction: it removes every
         // unretired entry, as in the wrapper's speculative full flush.
         .i_flush_all(flush_all || commit_recovery_flush_after_head),
         .i_flush_en(flush_en && !commit_recovery_flush_after_head),
         .i_flush_tag(flush_tag),
-        .i_head_tag(head_tag),
+        .i_head_tag(vector_head_tag),
         .i_range_valid(vec_vmt_range_valid),
         .i_range_idx(vec_vmt_range_idx),
         .i_range_seg0(vec_vmt_range_seg0),
@@ -8508,7 +8509,9 @@ module cpu_ooo #(
       if (rst_self) vmt_head_retiring_q <= 1'b0;
       else vmt_head_retiring_q <= vmt_head_retiring;
       if (reset_seen_q && !rst_self) begin
-        if (rob_commit_comb.valid) p_vmt_commit_head_tag : assert (rob_commit_comb.tag == head_tag);
+        p_vector_head_tag_copy : assert (vector_head_tag == head_tag);
+        if (rob_commit_comb.valid)
+          p_vmt_commit_head_tag : assert (rob_commit_comb.tag == vector_head_tag);
         if (vmt_head_retiring) begin
           p_vmem_no_trap_cancelled_retire : assert (!trap_taken && !xret_taken && !flush_all);
           p_vmem_retires_alone : assert (!rob_commit_comb_2.valid);

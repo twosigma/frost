@@ -457,6 +457,7 @@ module tomasulo_wrapper #(
     output logic                                        o_rob_empty,
     output logic [  riscv_pkg::ReorderBufferTagWidth:0] o_rob_count,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_head_tag,
+    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_vector_head_tag,
     output logic                                        o_head_valid,
     output logic                                        o_head_done,
 
@@ -968,6 +969,15 @@ module tomasulo_wrapper #(
   // Head tag for RS partial flush
   (* max_fanout = 32 *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] head_tag;
   riscv_pkg::rob_perf_events_t rob_perf_events;
+  // Give SC, multiply/divide, load ordering, translation and vector their own tags.
+  localparam int unsigned HeadTagCopies = VECTOR ? 6 : 5;
+  logic [HeadTagCopies-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] head_tags;
+  assign o_head_tag = head_tags[0];
+  if (VECTOR) begin : gen_vector_head
+    assign o_vector_head_tag = head_tags[5];
+  end else begin : gen_no_vector_head
+    assign o_vector_head_tag = head_tags[0];
+  end
   assign head_tag = o_head_tag;
 
   // Early misprediction recovery flushes by age (i_flush_en, i_flush_tag):
@@ -1925,6 +1935,8 @@ module tomasulo_wrapper #(
       (!sq_wr_en || (sq_wr_is_cached == riscv_pkg::pma_cached_ok(sq_wr_addr)));
   always_comb begin
     if (f_fill_run_q && i_rst_n) begin
+      // This proof removes the ROB. rob_occupancy checks its head tags.
+      f_fill_heads : assume (head_tags == {HeadTagCopies{head_tag}});
 `ifdef WBUF_FILL_FREE_SQ
       f_fill_write_class : assume (f_write_class_ok);
 `else
@@ -2820,7 +2832,7 @@ module tomasulo_wrapper #(
       .i_rst_n                         (i_rst_n),
       .i_flush_en                      (i_flush_en),
       .i_flush_tag                     (i_flush_tag),
-      .i_head_tag                      (head_tag),
+      .i_head_tag                      (head_tags[1]),
       .i_sq_committed_empty            (sq_committed_empty && i_vmem_quiet),
       .i_lq_reservation_valid          (lq_reservation_valid),
       .i_lq_reservation_addr           (lq_reservation_addr),
@@ -3063,6 +3075,7 @@ module tomasulo_wrapper #(
 `endif
 
   reorder_buffer #(
+      .HEAD_TAG_COPIES(HeadTagCopies),
       .BYPASS_TAG_COPIES(BYPASS_TAG_COPIES),
       .SharedLinkBank(ROB_SHARED_LINK_BANK),
       .VECTOR(VECTOR),
@@ -3202,7 +3215,7 @@ module tomasulo_wrapper #(
       .o_empty                        (o_rob_empty),
       .o_vcfg_in_flight               (o_vcfg_in_flight),
       .o_count                        (o_rob_count),
-      .o_head_tag                     (o_head_tag),
+      .o_head_tag                     (head_tags),
       .o_head_valid                   (o_head_valid),
       .o_head_done                    (o_head_done),
       .o_entry_valid                  (rob_entry_valid),
@@ -4127,6 +4140,8 @@ module tomasulo_wrapper #(
     always_comb begin
       if (!f_past_valid) assume (!i_rst_n);
       if (f_past_valid && i_rst_n) begin
+        // Match the free ROB outputs to the tags proved in rob_occupancy.
+        assume (head_tags == {HeadTagCopies{head_tag}});
         // Load-queue contract (load_queue.sv): cdb_stage_valid cannot be high
         // unless a load was already staged or captured on the prior edge.
         if (int_cl_tag_prepared_q) assume (!lq_fu_complete_staged);
@@ -5117,7 +5132,7 @@ module tomasulo_wrapper #(
       .i_flush           (speculative_flush_all),
       .i_flush_en        (speculative_flush_en),
       .i_flush_tag       (i_flush_tag),
-      .i_rob_head_tag    (head_tag),
+      .i_rob_head_tag    (head_tags[2]),
       .i_mul_accepted    (mul_result_accepted),
       .i_div_accepted    (div_result_accepted),
       .i_vcfg_accepted   (vcfg_result_accepted)
@@ -5527,7 +5542,7 @@ module tomasulo_wrapper #(
       .i_result_accepted(lq_result_accepted),
 
       // ROB ordering for MMIO and read fences
-      .i_rob_head_tag(head_tag),
+      .i_rob_head_tag(head_tags[3]),
       .i_read_fence_valid(read_fence_valid),
       .i_read_fence_tag(read_fence_tag),
 
@@ -5831,7 +5846,7 @@ module tomasulo_wrapper #(
       .i_flush_all(speculative_flush_all),
       .i_flush_en(speculative_flush_en),
       .i_flush_tag(i_flush_tag),
-      .i_head_tag(head_tag),
+      .i_head_tag(head_tags[4]),
       .i_tlb_invalidate(o_tlb_invalidate),
       .i_tlb_flush(o_tlb_flush),
       .i_asid(i_mmu_asid),

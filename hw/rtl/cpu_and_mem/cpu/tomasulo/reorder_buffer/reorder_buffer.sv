@@ -46,6 +46,7 @@
 `ifdef FROST_XILINX_PRIMS (* keep_hierarchy = "yes" *)
 `endif
 module reorder_buffer #(
+    parameter int unsigned HEAD_TAG_COPIES = 1,
     parameter int unsigned BYPASS_TAG_COPIES = 1,
     // Check for CDB writes in the cycle after allocation, while the LVT drains.
     // The full pipeline cannot complete that soon. Direct-drive unit tests can
@@ -358,7 +359,7 @@ module reorder_buffer #(
     output logic [riscv_pkg::ReorderBufferTagWidth:0] o_count,           // Number of valid entries
 
     // Head entry information (for external commit coordination)
-    output logic                        [riscv_pkg::ReorderBufferTagWidth-1:0] o_head_tag,
+    output logic [HEAD_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] o_head_tag,
     output logic                                                               o_head_valid,
     output logic                                                               o_head_done,
     output logic                        [   riscv_pkg::ReorderBufferDepth-1:0] o_entry_valid,
@@ -651,6 +652,9 @@ module reorder_buffer #(
   endfunction
 
   // Forward declarations for debug outputs; limit head-pointer fanout.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
   (* max_fanout = 96 *) logic [ReorderBufferTagWidth:0] head_ptr;
   logic [ReorderBufferTagWidth:0] tail_ptr;
   logic full;
@@ -2551,9 +2555,38 @@ module reorder_buffer #(
   // Head Pointer Management
   // ===========================================================================
 
+  // Share the incrementer. Only the low bits travel to the tag consumers.
+  logic [ReorderBufferTagWidth:0] advanced_head;
+  assign advanced_head = head_ptr +
+      ({{ReorderBufferTagWidth - 1{1'b0}}, commit_2_fire, !commit_2_fire});
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) head_ptr <= '0;
+    else if (!i_flush_all && commit_en) head_ptr <= advanced_head;
+  end
+  for (genvar c = 1; c < HEAD_TAG_COPIES; c++) begin : gen_head_tags
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+    logic [ReorderBufferTagWidth-1:0] tag_q;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) tag_q <= '0;
+      else if (!i_flush_all && commit_en) tag_q <= advanced_head[ReorderBufferTagWidth-1:0];
+    end
+    assign o_head_tag[c] = tag_q;
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk)
+      if (dbg_mask_seen_reset) assert (tag_q == head_idx);
+`endif
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      head_ptr             <= '0;
       head_next_idx_q      <= ReorderBufferTagWidth'(1);
       head_clear_mask      <= ReorderBufferDepth'(1);
       head_next_clear_mask <= ReorderBufferDepth'(2);
@@ -2561,7 +2594,6 @@ module reorder_buffer #(
       // Full flush: head stays (tail resets to head)
     end else if (commit_en) begin
       // commit_2_fire implies commit_en; advance pointers and masks together.
-      head_ptr <= head_ptr + ({{ReorderBufferTagWidth - 1{1'b0}}, commit_2_fire, !commit_2_fire});
       head_next_idx_q <= head_next_idx_q +
           ({{ReorderBufferTagWidth - 2{1'b0}}, commit_2_fire, !commit_2_fire});
       head_clear_mask <= advance_onehot_mask(head_clear_mask, commit_2_fire);
@@ -3154,7 +3186,7 @@ module reorder_buffer #(
   assign o_count = count;
 
   // Head entry information for external coordination
-  assign o_head_tag = head_idx;
+  assign o_head_tag[0] = head_idx;
   assign o_head_valid = head_valid;
   assign o_head_done = head_valid && head_done_eff;
   assign o_entry_valid = rob_valid;
