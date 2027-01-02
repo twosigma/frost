@@ -434,6 +434,12 @@ data, forward, complete or commit. A load cannot launch until checked.
 A refusal parks a fault in the load queue or takes the store fault path.
 It takes precedence over alignment, page and physical access faults.
 
+For a bare store, the wrapper checks permission, offset, alignment and
+memory region while it compares the bounds. Both store queue valid bits
+require the selected range check to pass when due, along with the physical
+memory check. A bounds failure still reports an authority fault even if
+the capability access also fails alignment or the region check.
+
 A bare capability access uses the same physical map check as an
 ordinary store. On the standard map, the base address also selects
 the memory region in parallel. A signed offset cannot cross the gap
