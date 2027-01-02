@@ -31,6 +31,8 @@ module coherence_home_late_formal (
     input logic i_fast_valid,
     input logic [343:0] i_fast_d,
     input logic [1:0] chosen,
+    input logic [1:0] work_slot,
+    input logic [7:0] sample_slot,
     input logic [3:0][343:0] work,
     input logic [3:0] live,
     input logic dispatch_valid,
@@ -43,7 +45,7 @@ module coherence_home_late_formal (
   logic [1:0] slot_q, loading_q;
   logic accept_q, loading, overlap, cold, fresh, first;
   // Cover a clean start without unrelated responses. Only the witnesses
-  // depend on these flags. Neither assertion restricts the fast port.
+  // depend on these flags. The assertions leave the fast port unrestricted.
   assign ordinary = i_d;
   assign fast = i_fast_d;
   assign captured = work[slot_q];
@@ -68,6 +70,7 @@ module coherence_home_late_formal (
         fast.q, fast.opcode
     ) && fast.q.src == 0 && fast.q.epoch == 0 && fast.addr[4:0] == 0 &&
         fast.opcode == coherence_pkg::GetS && fast.wdata != ordinary.wdata;
+    if (past[0] && !i_rst) p_sample_slot : assert (sample_slot == {4{work_slot}});
     if (&past && accept_q && !i_rst) begin
       p_payload :
       assert ({captured.mask, captured.wdata} == $past({ordinary.mask, ordinary.wdata}));
@@ -113,6 +116,8 @@ bind coherence_home coherence_home_late_formal late (
     .i_fast_d,
     .other(i_fatal_stop || i_w_valid || i_r_valid || i_c_valid || i_mem_resp_valid),
     .chosen(completions.free_slot_index),
+    .work_slot(completions.work_slot_q),
+    .sample_slot(completions.gen_work_data.sample_slot_q),
     .work(completions.work),
     .live(completions.live),
     .dispatch_valid(completions.o_work_valid),

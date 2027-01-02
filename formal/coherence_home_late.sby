@@ -34,7 +34,7 @@ delete -output w:*
 setattr -unset keep
 opt_clean -purge
 prep -flatten -top coherence_home
-select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i
 select -assert-count 3 t:$check r:FLAVOR=cover %i
 select -assert-count 1 t:$check r:FLAVOR=assume %i
 prove: chformal -cover -remove

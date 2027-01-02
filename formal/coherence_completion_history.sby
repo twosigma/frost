@@ -48,7 +48,7 @@ coh_completions_history_partition2_cover: select -assert-count 245 t:$check r:FL
 coh_completions_history_partition2_cover: select -assert-count 16 t:$check r:FLAVOR=cover %i
 coh_completions_history_fast_cover: select -assert-count 195 t:$check r:FLAVOR=assert %i
 coh_completions_history_fast_cover: select -assert-count 17 t:$check r:FLAVOR=cover %i
-coh_completions_history_fast_late_cover: select -assert-count 197 t:$check r:FLAVOR=assert %i
+coh_completions_history_fast_late_cover: select -assert-count 198 t:$check r:FLAVOR=assert %i
 coh_completions_history_fast_late_cover: select -assert-count 17 t:$check r:FLAVOR=cover %i
 coh_completions_history_fast_partition_cover: select -assert-count 196 t:$check r:FLAVOR=assert %i
 coh_completions_history_fast_partition_cover: select -assert-count 18 t:$check r:FLAVOR=cover %i

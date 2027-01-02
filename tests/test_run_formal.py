@@ -20229,7 +20229,7 @@ def test_home_writeback_geometry() -> None:
 
 
 def test_home_control_ultra_fast_d_bmc_parameters() -> None:
-    """Require -GULTRA=1, fast-D parameters, and the 745-assert pin on coh_home_control_ultra_fast_d_bmc."""
+    """Require -GULTRA=1, fast-D parameters, and the 746-assert pin on coh_home_control_ultra_fast_d_bmc."""
     root = Path(__file__).resolve().parents[1]
     sby = root / FORMAL_DIR / "coherence_home.sby"
     text = sby.read_text()
@@ -20255,7 +20255,7 @@ def test_home_control_ultra_fast_d_bmc_parameters() -> None:
                 f"coherence_home:coh_home_control_ultra_fast_d_bmc must pass {param} "
                 f"to read_slang; got {ultra_read!r}"
             )
-        assert "select -assert-count 745 t:$check r:FLAVOR=assert %i" in ultra_script
+        assert "select -assert-count 746 t:$check r:FLAVOR=assert %i" in ultra_script
 
     check(text)
     dropped = re.sub(
