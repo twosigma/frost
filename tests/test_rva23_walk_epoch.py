@@ -285,7 +285,8 @@ def test_models() -> None:
         assert faults(mem, satp, va, access, **kwargs) == cause, (hex(flags), access)
     # Leaf bits 54..60 with YRGE=0: without RVY all seven fault; with RVY bit 58
     # (pte.y) leaves ordinary integer accesses unchanged while 54..57 and 59..60
-    # still fault. Non-leaf PTEs reserve all seven bits in both builds.
+    # still fault. Non-leaf PTEs reserve bits 54..60, PBMT (62:61) and N (63)
+    # in both builds.
     for bit in range(54, 61):
         mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF | (1 << bit))
         for access, fault_cause in (("load", 13), ("store", 15), ("fetch", 12)):
@@ -365,6 +366,45 @@ def test_models() -> None:
     )
     assert not walk.mret(walk.BASE_STATUS | walk.MPP_S | walk.MPRV)[0] & walk.MPRV
     assert not walk.sret(walk.BASE_STATUS | walk.MPRV)[0] & walk.MPRV
+
+
+def test_nonleaf_reserved_pbmt_and_n() -> None:
+    """Non-leaf PTEs at root and mid levels reject PBMT 1..3 and N for every access."""
+    mem, satp, va = table()
+    target = va + 0x128
+    for access in ("load", "store", "fetch"):
+        for rvy in (True, False):
+            assert walk.translate(mem, satp, target, access, rvy=rvy) == 0x82000128
+    # Leaves keep accepting PBMT 1 and 2 while still rejecting PBMT 3.
+    lf = 0x81002000
+    for pbmt in (1, 2):
+        mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF | (pbmt << 61))
+        for access in ("load", "store", "fetch"):
+            assert walk.translate(mem, satp, target, access) == 0x82000128
+    mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF | (3 << 61))
+    assert faults(mem, satp, target, "load") == 13
+    mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF)
+    for level_name, entry_addr, next_table in (
+        ("root", 0x81000008, 0x81001000),
+        ("mid", 0x81001000, 0x81002000),
+    ):
+        for enc_name, bits in (
+            ("pbmt1", 1 << 61),
+            ("pbmt2", 2 << 61),
+            ("pbmt3", 3 << 61),
+            ("n", 1 << 63),
+        ):
+            mem.put(entry_addr, walk.leaf(next_table) | 1 | bits)
+            for access, cause in (("load", 13), ("store", 15), ("fetch", 12)):
+                for rvy in (True, False):
+                    assert faults(mem, satp, target, access, rvy=rvy) == cause, (
+                        level_name,
+                        enc_name,
+                        access,
+                        rvy,
+                    )
+        mem.put(entry_addr, walk.leaf(next_table) | 1)
+        assert walk.translate(mem, satp, target, "load") == 0x82000128
 
 
 @pytest.mark.skipif(walk.SLICE != 0, reason="models of slice 0 keys")
