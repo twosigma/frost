@@ -528,7 +528,7 @@ async def test_withdrawal_holds_xret_until_timer_entry(dut: Any) -> None:
 @cocotb.test()
 async def test_seip_vector_or_return_at_drain_release(dut: Any) -> None:
     """The last live SEIP check selects the whole vector or the whole xEPC."""
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10)
     for delegated, withdraw in product((False, True), repeat=2):
         await _reset(dut)
         dut.i_priv.value = PRIV_S if delegated else PRIV_M
