@@ -150,7 +150,9 @@ def test_synthesis_refuses_mov_load_steer_with_rvy(
 
 @pytest.mark.parametrize("setting", [None, "0", "1"])
 def test_simulation_profile_agrees_with_both_makefiles(
-    monkeypatch: pytest.MonkeyPatch, setting: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    setting: str | None,
 ) -> None:
     """An off model has no RVY defines. Reusing resolved options adds none."""
     from sim_rvy import HYBRID_DEFINES, resolve_rvy_args, simulation_rvy_settings
@@ -163,6 +165,8 @@ def test_simulation_profile_agrees_with_both_makefiles(
     raw = "-GVECTOR=1 +define+FROST_RVY_EXTERNAL_TAGS=1"
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", raw)
     runner = CocotbRunner.for_test("hello_world")
+    # The runner put this test's registry settings into the environment.
+    request.addfinalizer(runner.restore_environment)
     enabled = setting != "0"
     args = resolve_rvy_args(raw, os.environ)
     assert args.split() == raw.split() + (list(HYBRID_DEFINES) if enabled else [])
