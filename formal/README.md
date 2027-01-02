@@ -806,10 +806,10 @@ from boot.
 
 | Target | What the checks establish |
 | --- | --- |
-| [`tomasulo_translation`](tomasulo_translation.sby) | Depth two. The wrapper and DMMU translate loads and stores with arbitrary walk replies. Store faults produce the correct cause and virtual trap address and suppress both SQ updates. A successful SC reaches the SQ without the ordinary issue pulse. Load updates carry the address, tag, memory type and fault. The 13-frame search has eight goals including page and access faults, cancellation and a late reply. |
-| [`tomasulo_write_route`](tomasulo_write_route.sby) | Depth four. Check every launch between the SQ, write buffer and wrapper port, including direct mode after a fence. Drain and unbuffered packets carry their respective data, masks, addresses, sizes and sidebands. Direct writes return both completion and error. The free SQ outputs obey the copy equality checked by the fill proof after the first edge. The 20-frame search exercises absorption, drain, direct launch and acknowledgment. The separate `store_wbuf:bmc_deep` checks retained bytes and the last value in memory through 20 frames. |
+| [`tomasulo_translation`](tomasulo_translation.sby) | Depth two. The wrapper and DMMU translate loads and stores with arbitrary walk replies. Store faults produce the correct cause and virtual trap address and suppress both SQ updates. A successful SC reaches the SQ without the ordinary issue pulse. Load updates carry the address, tag, memory type and fault. The proof assumes initial reset and equal ROB head-tag copies. The 13-frame search has eight goals including page and access faults, cancellation and a late reply. |
+| [`tomasulo_write_route`](tomasulo_write_route.sby) | Depth four. Check every launch between the SQ, write buffer and wrapper port, including direct mode after a fence. Drain and unbuffered packets carry their respective data, masks, addresses, sizes and sidebands. Direct writes return both completion and error. The proof assumes initial reset, SQ copy equality and equal ROB head-tag copies. The 20-frame search exercises absorption, drain, direct launch and acknowledgment. The separate `store_wbuf:bmc_deep` checks retained bytes and the last value in memory through 20 frames. |
 | [`tomasulo_pullback`](tomasulo_pullback.sby) | Depth six. The CPU's decoded queue, tracker, dispatch and recovery controller stay connected with the backend and commit inputs free. A partial cut excludes both memory dispatch lanes on that edge and the next edge while the store queue rebuilds its tail. Checkpoint save and restore cannot coincide. Six goals in 14 frames include each recovery source, two-lane dispatch and dispatch after refill. |
-| [`coherence_drain`](coherence_drain.sby) | Depth four. Follow a cached write in `frost_hart` through the router to the L1D store buffer push and the 512-entry deferred L0 update. The free SQ supplies matching copies of the write controls and sector. For drains also check the L0 address, hashed index and tag. Check permission, payload, strobes and suppression of a hit while a lookup is pending. Four goals in 22 frames reach a conflict, full and partial masks and consecutive drains. |
+| [`coherence_drain`](coherence_drain.sby) | Depth four. Follow a cached write in `frost_hart` through the router to the L1D store buffer push and the 512-entry deferred L0 update. The proof assumes initial reset, matching SQ write controls and sector, and equal ROB head-tag copies. For drains also check the L0 address, hashed index and tag. Check permission, payload, strobes and suppression of a hit while a lookup is pending. Four goals in 22 frames reach a conflict, full and partial masks and consecutive drains. |
 
 The pullback and drain scripts use `memory_collect` after opening
 undefined values. Grouping all ports of each memory before
@@ -3111,7 +3111,7 @@ The `l1d_twin_four` configuration has four ways in a 256-byte array,
 five tag bits, eight misses and eight store records. It enables stream
 prefetch, early grant launch, overlap and both zero and full-line writes.
 The comparison includes the high way-select bit, all 24 initializer
-attributes per side, at least 245 primitive points and 81,497 points
+attributes per side, at least 245 primitive points and 81,508 points
 overall. It uses the same unrestricted comparison as the one-way tasks.
 
 For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`
@@ -4197,8 +4197,8 @@ occur at the response, whatever the buffer did in between. The 12 assertions
 also check that the checked, launched and saved dwords agree on every cached
 launch, that `o_fill_veto` equals the reference there, that the buffer holds
 only cached addresses and that the uncached snapshot never launches beside a
-buffered byte. Two of the three assumptions are the staged address class that
-`load_queue` proves; the third is the initial reset.
+buffered byte. The four proof assumptions are the initial reset, equal ROB
+head-tag copies and the two staged address class checks from `load_queue`.
 
 `bmc` (depth 8) searches the two fill assertions from reset and `cover`
 (depth 10) reaches a vetoed response beside an undrained entry, a vetoed

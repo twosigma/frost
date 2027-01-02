@@ -37,7 +37,7 @@
  *           the last word of a FETCH_LINE_BYTES line on realignment or a tier change,
  *           so subsequent windows realign to 8 bytes
  *
- * Reset loads o_pc, o_immu_pc and o_pc_page_cross from i_boot_addr at the flop only.
+ * Reset loads o_pc, o_immu_pc, o_pc_tage_lookup and o_pc_page_cross at the flop only.
  */
 module fetch_pc_decoupled #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,

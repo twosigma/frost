@@ -1211,7 +1211,7 @@ The hardware does not update either bit.
 Svpbmt. The walker checks a leaf's PBMT field (PTE bits 62:61) against
 `menvcfg.PBMTE`, sampled when the walk starts: with PBMTE clear any nonzero PBMT is a
 page fault, and with it set PBMT 3 in a leaf and any nonzero PBMT in a non-leaf are
-page faults, as are bits 60:54. An NC or IO leaf over
+page faults. Set bits in 60:54 also cause page faults except for bit 58 in RVY leaves and bits 57:55 in RVY leaves with `mstatus.YRGE=1`. An NC or IO leaf over
 cached DDR answers the PPN of the uncached alias of DDR after any Svnapot
 PPN substitution (riscv_pkg "Svpbmt":
 bit 30 for 1 GiB of DDR, bit 32 for the 2 GiB window of the VCU118 map,
