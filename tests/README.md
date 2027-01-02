@@ -10925,6 +10925,13 @@ to dirty lines with no fence in between. The unit checks include a masked
 element at the end of a transposed line. Both head tests also check
 misaligned 16-, 32- and 64-bit elements across page boundaries, including
 the physical page, fault address and restart index for either half.
+
+The head tests also place the fourth e16 column of each C tile row on an
+unmapped page. With `ta,ma` they compare every uncached transfer, store
+strobe and load byte enable for a masked tile and a shortened tile.
+Enabling the fourth column in the first row must cause a page fault at
+index three after three successful transfers.
+
 `vec_mem_reserved_forms_test_zvvm_tile_v256` checks the
 8,192-word sweep including 256 legal tile encodings at e64,m1.
 The tile profile admits 470 encodings and rejects 7,722. With tiles
