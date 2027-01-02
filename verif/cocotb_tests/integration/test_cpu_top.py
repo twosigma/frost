@@ -944,7 +944,7 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
             retarget = b.cycle
         if not p.i_line_resp_valid.value:
             return
-        slot = int(p.resp_slot.value)
+        slot = int(p.i_line_resp_id.value) & 1
         if p.i_line_resp_error.value:
             assert not error and not b.error_reads and slot == 0
             error = b.cycle
