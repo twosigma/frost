@@ -3991,8 +3991,14 @@ module load_queue #(
   // rather than using them to zero every address and data bit while idle.
   localparam int unsigned PayloadGroupWidth = 32;
   localparam int unsigned PayloadGroups = (ValW + PayloadGroupWidth - 1) / PayloadGroupWidth;
-  (* keep = "true" *) logic ram_cache_payload_ready;
-  (* keep = "true", dont_touch = "true" *) logic [PayloadGroups-1:0] ram_cache_payload_select;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic ram_cache_payload_ready;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true" *)
+`endif
+  logic [PayloadGroups-1:0] ram_cache_payload_select;
   logic [ValW-1:0] ram_sq_payload, cache_payload, forward_payload;
   // sq_head_amo_clear implies sq_check_is_amo_q, which excludes both
   // cache and forward writes. Its ROB-head comparison is not a data select.
@@ -4528,8 +4534,14 @@ module load_queue #(
       (issue_cdb_found || resp_bypass_ok || sq_check_misaligned || sq_do_forward);
   assign tag_hit_ready = completion_ready && cache_hit_eligible && cache_lookup_match;
   // Separate the issue tag selects from the queue's payload enables.
-  (* keep = "true", dont_touch = "true" *) logic issue_tag_capture;
-  (* keep = "true", dont_touch = "true" *) logic cdb_stage_capture;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true" *)
+`endif
+  logic issue_tag_capture;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true" *)
+`endif
+  logic cdb_stage_capture;
   assign issue_tag_capture = tag_fire_without_hit || (cache_lookup_valid && tag_hit_ready);
   assign cdb_stage_capture = tag_fire_without_hit || (cache_lookup_valid && tag_hit_ready);
   assign o_fu_complete_tag_fire = issue_tag_capture;

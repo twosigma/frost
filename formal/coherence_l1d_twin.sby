@@ -155,7 +155,7 @@ l1d_twin_multi: select -assert-min 243 @blk
 l1d_twin_stream: select -assert-min 245 @blk
 l1d_twin_four: select -assert-min 245 @blk
 l1d_twin_line32: select -assert-min 245 @blk
-l1d_twin_single: select -assert-min 38114 t:$equiv
+l1d_twin_single: select -assert-min 38113 t:$equiv
 l1d_twin_multi: select -assert-min 48467 t:$equiv
 l1d_twin_stream: select -assert-min 73131 t:$equiv
 l1d_twin_four: select -assert-min 81508 t:$equiv

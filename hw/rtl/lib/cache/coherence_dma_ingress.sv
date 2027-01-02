@@ -229,13 +229,19 @@ module coherence_dma_ingress #(
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_slot
     // DMA qualifies the free slot with live ready. A hart has already
     // checked ready and reserved the slot on the previous edge.
-    (* keep = "true" *) wire slot_ready;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    wire slot_ready;
     assign slot_ready = (SOURCE < 2 || o_req_ready) && bank_slot == SlotBits'(slot);
     for (genvar bank = 0; bank < 4; bank++) begin : gen_packet_bank
       localparam int unsigned Lo = bank * BankBits;
       localparam int unsigned Width = bank == 3 ? PacketBits - Lo : BankBits;
       // Keep the gate as well as its output so equivalent banks stay separate.
-      (* keep = "true", dont_touch = "true" *) wire write_bank;
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true", dont_touch = "true" *)
+`endif
+      wire write_bank;
 `ifdef FROST_XILINX_PRIMS
       (* keep = "true", dont_touch = "true" *) LUT2 #(
           .INIT(4'h8)
@@ -255,7 +261,7 @@ module coherence_dma_ingress #(
       end
 `endif
 `else
-      assign write_bank = slot_ready && (* keep = "true", dont_touch = "true" *) bank_valid;
+      assign write_bank = slot_ready && bank_valid;
 `endif
       always_ff @(posedge i_clk) begin
         if (write_bank) stored_q[slot][Lo+:Width] <= bank_data[Lo+:Width];
@@ -340,7 +346,10 @@ module coherence_dma_ingress #(
   // Only HaveGrant and WaitRelease can supply a response. Neither can
   // sample grant data on this edge. Register the selected slot with the
   // header and let each doubleword read the held data from its own copy.
-  (* dont_touch = "true" *) logic [4*SLOTS-1:0] response_select_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [4*SLOTS-1:0] response_select_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) response_select_q <= '0;
     else response_select_q <= {4{pick_onehot}};

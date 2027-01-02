@@ -549,15 +549,24 @@ module coherence_home_completions #(
         ADDR_WIDTH - OffsetBits : 15;
     localparam int unsigned FastGroupSize = 5;
     localparam int unsigned FastGroups = (MainSlots + FastGroupSize - 1) / FastGroupSize;
-    (* keep = "true" *) logic [MainSlots-1:0] fast_may_order;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    logic [MainSlots-1:0] fast_may_order;
     logic [FastGroups-1:0] fast_order_q;
     // The demand arbiter supplies the fast address late. Compare up to
     // three pairs per group. At most five results and the independent
     // slot qualification feed each potential order match.
     localparam int unsigned CompareGroups = (FastCompareBits + 2) / 3;
     for (genvar slot = 0; slot < MainSlots; slot++) begin : gen_may_order
-      (* keep = "true" *) wire [CompareGroups-1:0] same;
-      (* keep = "true" *) wire eligible;
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true" *)
+`endif
+      wire [CompareGroups-1:0] same;
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true" *)
+`endif
+      wire eligible;
       assign eligible = live[slot] && !handed_q[slot] && !slot_prefetch[slot];
       for (genvar part = 0; part < CompareGroups; part++) begin : gen_part
         localparam int unsigned Low = OffsetBits + 3 * part;
@@ -677,7 +686,10 @@ module coherence_home_completions #(
     // so its sample select drives only those 72 bits.
     localparam int unsigned Groups = (SLOTS + 3) / 4;
     wire [287:0] outgoing;
-    (* dont_touch = "true" *) logic [4*SlotBits-1:0] sample_slot_q;
+`ifdef FROST_XILINX_PRIMS
+    (* dont_touch = "true" *)
+`endif
+    logic [4*SlotBits-1:0] sample_slot_q;
     always_ff @(posedge i_clk) begin
       if (i_rst) sample_slot_q <= '0;
       else if (work_slot_load) sample_slot_q <= {4{work_slot_in}};
@@ -766,8 +778,14 @@ module coherence_home_completions #(
     // Decode each source before selecting its header. A selected
     // table position excludes both incoming headers. Otherwise the
     // regular port takes precedence, as it does for presented.
-    (* keep = "true" *) wire take_fast_header;
-    (* keep = "true" *) wire other_cmo, other_no_spec;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    wire take_fast_header;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    wire other_cmo, other_no_spec;
     wire take_normal_header = !work_found && (!FAST_D || i_d_valid);
     assign take_fast_header = !work_found && FAST_D && !i_d_valid;
     assign other_cmo = |(work_position_selected & pos_cmo) ||

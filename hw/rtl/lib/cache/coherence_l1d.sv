@@ -465,7 +465,10 @@ module coherence_l1d #(
   coh_p_t probe_in, probe_q;
   coh_r_t  reply_q;
   localparam int unsigned Engines = coherence_pkg::HomeResults;
-  (* dont_touch = "true" *) logic [Engines-1:0][ADDR_WIDTH:0] reply_key_q;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic [Engines-1:0][ADDR_WIDTH:0] reply_key_q;
   coh_wa_t ack;
   logic [1:0] wb_live, wb_valid, wb_ready, wb_freeze_ready, wb_absorb_ready, wb_absorb_offer;
   logic [1:0] wb_wa_ready, wb_fatal, wb_absorbed;
@@ -1951,7 +1954,10 @@ module coherence_l1d #(
         held_request.mask == 0);
 `endif
     // Prepare the destination and stream guard before the store veto.
-    (* keep = "true" *) wire target;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    wire target;
     assign target = acq_ep_q == EpBits'(ep) &&
         (!(StreamEnabled && ep >= MISSES - PrefetchCount) ||
          operation_q != PrefetchOp || prefetch_acquire_ok);
@@ -9463,7 +9469,10 @@ end
   // the array. Keep the owner until the array confirms it, without reissue.
   // Adjacent reads stay on the merge path. Check for earlier answers and
   // conflicts. A new store can veto the direct path alone.
-  (* keep = "true" *) wire direct_ready, acquire_load, store_present;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  wire direct_ready, acquire_load, store_present;
   assign store_present = |i_write_mask;
   assign acquire_load = active && phase_q == Acquire && !load_acquire_block;
   assign load_request = acquire_load || direct_get;

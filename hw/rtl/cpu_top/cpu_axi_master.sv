@@ -290,7 +290,10 @@ module cpu_axi_master #(
   // the unselected channel survives and either vacant channel can refill.
   // The uncached turnover flags use a local one-hot copy of the choice.
   logic select_b = RandomStart ? 'x : 1'b0;
-  (* dont_touch = "true" *) logic turnover_b_q = RandomStart ? 'x : 1'b0;
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
+  logic turnover_b_q = RandomStart ? 'x : 1'b0;
   logic turnover_r_q = RandomStart ? 'x : 1'b0;
   wire next_r = (r_valid_q && select_b) || (i_axi_rvalid && r_known);
   wire next_b = (b_valid_q && !select_b) || (i_axi_bvalid && b_known);
