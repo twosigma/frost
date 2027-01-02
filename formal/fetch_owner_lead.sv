@@ -143,6 +143,12 @@ module fetch_owner_lead (
     a_fatal_sticky : assume (!fatal || any_rst || frost_hart.i_fatal_error);
   end
 
+  // A stalled fetch can hold the two PCs indefinitely. Prove agreement
+  // at the translation input from the first reset edge onward.
+  always_comb begin
+    if (started) p_translation_pc : assert (if_stage.u_immu.i_pc == if_stage.pc);
+  end
+
   // Main delivery property and covers.
   always @(posedge i_clk) begin
     if (started && !any_rst) begin

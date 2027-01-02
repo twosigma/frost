@@ -127,18 +127,18 @@ setattr -unset keep *
 setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 prep -flatten -top if_prediction_walk_past_formal
-cover: select -assert-count 9 t:$check r:FLAVOR=assert %i
-queue_plain: select -assert-count 11 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 10 t:$check r:FLAVOR=assert %i
+queue_plain: select -assert-count 12 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 queue_checks: select -assert-count 7 t:$check r:FLAVOR=cover %i
-continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
-width: select -assert-count 27 t:$check r:FLAVOR=assert %i
+continuity: select -assert-count 11 t:$check r:FLAVOR=assert %i
+width: select -assert-count 28 t:$check r:FLAVOR=assert %i
 width: select -assert-count 1 t:$check r:FLAVOR=assume %i
 width: select -assert-count 11 t:$check r:FLAVOR=cover %i
-protect: select -assert-count 0 t:$check r:FLAVOR=assert %i
+protect: select -assert-count 1 t:$check r:FLAVOR=assert %i
 protect: select -assert-count 1 t:$check r:FLAVOR=assume %i
 protect: select -assert-count 6 t:$check r:FLAVOR=cover %i
-tage_start: select -assert-count 7 t:$check r:FLAVOR=assert %i
+tage_start: select -assert-count 8 t:$check r:FLAVOR=assert %i
 tage_start: select -assert-count 2 t:$check r:FLAVOR=assume %i
 tage_start: select -assert-count 16 t:$check r:FLAVOR=cover %i
 # The induction step compares every stored window record at once, which the
@@ -177,7 +177,7 @@ lemmas: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_walk_pair_geometr
 prove_queue_source: select -set goal @queue_source
 bmc_drain: chformal -assert2assume @queue_source
 bmc_drain: select -set goal @drain
-prove_walk_requests: select -set goal @request
+prove_walk_requests: select -set goal @request c:p_translation_pc
 bmc_queue_ports: chformal -assert2assume @queue_source @shape
 bmc_queue_ports: select -set goal @ports
 prove_queue_inputs: chformal -assert2assume @queue_source @shape @drain
@@ -214,7 +214,7 @@ bmc_pair_target: chformal -assert2assume @links c:p_walk_boundary_owner c:p_walk
 bmc_pair_target: select -set goal c:p_walk_pair_target
 
 bmc: chformal -assert2assume @queue_source c:p_walk_pair_target
-bmc: select -set goal @original @drain %d
+bmc: select -set goal @original @drain %d c:p_translation_pc
 
 queue_checks: chformal -assert -remove t:$check r:FLAVOR=assert %i @goal %d
 queue_checks: chformal -cover -remove
@@ -235,7 +235,7 @@ prove_queue_source: select -assert-count 1 t:$check r:FLAVOR=assert %i
 prove_queue_source: select -assert-count 1 t:$check r:FLAVOR=assume %i
 bmc_drain: select -assert-count 2 t:$check r:FLAVOR=assert %i
 bmc_drain: select -assert-count 2 t:$check r:FLAVOR=assume %i
-prove_walk_requests: select -assert-count 9 t:$check r:FLAVOR=assert %i
+prove_walk_requests: select -assert-count 10 t:$check r:FLAVOR=assert %i
 prove_walk_requests: select -assert-count 1 t:$check r:FLAVOR=assume %i
 bmc_queue_ports: select -assert-count 3 t:$check r:FLAVOR=assert %i
 bmc_queue_ports: select -assert-count 5 t:$check r:FLAVOR=assume %i
@@ -253,7 +253,7 @@ prove_target_links: select -assert-count 9 t:$check r:FLAVOR=assert %i
 prove_target_links: select -assert-count 6 t:$check r:FLAVOR=assume %i
 bmc_pair_target: select -assert-count 1 t:$check r:FLAVOR=assert %i
 bmc_pair_target: select -assert-count 13 t:$check r:FLAVOR=assume %i
-bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 3 t:$check r:FLAVOR=assume %i
 
 [files]

@@ -61,6 +61,12 @@ module fetch_parcel_delivery (
         {packet.illegal_instruction, packet.instruction} == expected;
   endfunction
 
+  // A stalled fetch can hold the two PCs indefinitely. Prove agreement
+  // at the translation input from the first reset edge onward.
+  always_comb begin
+    if (started) p_translation_pc : assert (if_stage.u_immu.i_pc == if_stage.pc);
+  end
+
   always @(posedge i_clk) begin
     started <= 1;
     if (!started) a_reset : assume (i_rst);

@@ -119,7 +119,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   of decode while instruction memory, `immu`, the two-bank fast BTB
   (`fetch_btb_2w`), the four-bank bimodal direction predictor (`fetch_dir_4b`),
   `backing_btb`, `tage_predictor`, and `ittage_predictor` look up the 64-bit
-  window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
+  window `{W+1, W}` in parallel. The instruction MMU takes `o_immu_pc`,
+  a separate register with the same boot address, next PC and update enable.
+  The predictor keeps its own register for the word address.
+  A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
   Sequential fetch normally realigns at the last word of a 32-byte fetch

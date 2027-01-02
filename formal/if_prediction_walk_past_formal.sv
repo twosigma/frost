@@ -82,13 +82,13 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic i_instr_fault1;
   (* anyseq *) logic i_instr_fault1_page;
 
-`ifndef PREDICTOR_FETCH_CONTRACT
   logic f_init_reset_q = 1'b0;
   always_ff @(posedge i_clk) begin
     f_init_reset_q <= 1'b1;
+`ifndef PREDICTOR_FETCH_CONTRACT
     if (!f_init_reset_q) assume (i_reset);
-  end
 `endif
+  end
 
   logic stall_q = 1'b0;
   logic pd_redirect_r = 1'b0;
@@ -402,6 +402,15 @@ module if_prediction_walk_past_formal (
       .o_tage_slot_lookup_2(),
       .o_tage_lookup_hist()
   );
+
+  // The MMU derives split-tier windows from its own registered PC.
+  // Keep equality as an induction invariant even when fetch stalls.
+  always_comb begin
+    if (f_init_reset_q)
+      p_translation_pc :
+      assert ({u_if_stage.u_immu.i_pc, u_if_stage.pc_tage_lookup} ==
+              {if_pc, if_pc[riscv_pkg::TageLookupHiBit:2]});
+  end
 
 `ifdef IF_FETCH_WIDTH_PROOF
   // Single-provider harness model of fetch_provider's request logic (ask_load /

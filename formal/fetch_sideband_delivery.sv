@@ -178,6 +178,13 @@ module fetch_sideband_delivery (
         (i == 0 || frost_hart.fetch_word1_ready[owner]) &&
         if_stage.i_instr[i*32+:32] == data && if_stage.i_instr_sideband[i*Width+:Width] == sb;
   end
+
+  // A stalled fetch can hold the two PCs indefinitely. Prove agreement
+  // at the translation input from the first reset edge onward.
+  always_comb begin
+    if (started) p_translation_pc : assert (if_stage.u_immu.i_pc == if_stage.pc);
+  end
+
   always @(posedge i_clk) begin
     started <= 1;
     if (!started) a_reset : assume (i_rst);
