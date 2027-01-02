@@ -327,6 +327,13 @@ async def overlap_read_meets_store_push_and_younger_read(dut: Any) -> None:
         else:
             b.check_read_window()
         if edge == "window":
+            # Check every byte enable independently before the write edge.
+            # Even a disjoint incoming store must cancel the sampled read.
+            for lane in range(8):
+                await b.set(i_address=A, i_write_mask=1 << lane)
+                assert not g("overlap_read"), f"write lane {lane} did not cancel R1"
+            await b.set(i_write_mask=0)
+            b.check_read_window()
             await _push(b, address)
             assert not g("overlap_read"), "UpdateWait store push failed to cancel R1"
         launched = g("overlap_read")

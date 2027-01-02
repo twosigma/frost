@@ -3599,15 +3599,22 @@ module coherence_l1d #(
   // create a WB conflict, and a push or pending twin cancels on either edge.
   // Check for a new attachment, hit-port owner or store block locally, leave
   // retries to Idle, and never steal a store continuation or prefetch turn.
-  assign overlap_read = overlap_window && !grant_valid && !look_ready &&
+  // Settle these checks independently of the incoming write mask.
+  (* keep = "true" *) logic overlap_read_candidate;
+  assign overlap_read_candidate = overlap_window && !grant_valid && !look_ready &&
       !(retiring.op == GrantOp && retiring.prefetch && store_read_turn_q) &&
       (retiring.pop ? (!tail_q || (store_read_turn_q && read_waiting_q)) : !store_head_ready) &&
       prepared_read_q && rd_kind_q[prepared_slot_q] == ReadLoad &&
       !rd_miss_q[prepared_slot_q] && !rd_wait_q[prepared_slot_q] &&
       !path_owned[prepared_slot_q] && !(s2_valid_q && s2_slot_q == prepared_slot_q) &&
       !(path_req_q && path_id_q == prepared_slot_q) &&
-      !store_push && !store_twin_pending && !rd_store_blocked[prepared_slot_q] &&
+      !store_twin_pending && !rd_store_blocked[prepared_slot_q] &&
       prepared_read_addr_q[5+:SetBits] != update_addr_q[5+:SetBits];
+  // The overlap window excludes an atomic. Any enabled write byte
+  // therefore vetoes the read, independently of the store buffer.
+  (* keep = "true" *) logic [1:0] write_present;
+  assign write_present = {|i_write_mask[7:4], |i_write_mask[3:0]};
+  assign overlap_read = overlap_read_candidate && !(|write_present);
   if (Overlap) begin : gen_successor
     always_ff @(posedge i_clk) begin
       if (i_rst) begin

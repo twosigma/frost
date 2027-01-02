@@ -712,8 +712,10 @@ through the preceding commit. The new grant answers from the captured
 packet in LookupWait.
 
 An ordinary load or a ready store head can instead take the turn at t+1
-and use its registered address at t+2. A concurrent store push or deferred
-twin allocation cancels the sampled load. Reads already attached, retrying
+and use its registered address at t+2. The controller checks the sampled
+load against the resident stores and any deferred twin allocation before
+applying the incoming store veto. Any enabled write byte cancels the load
+in that same cycle, even on a different line. Reads already attached, retrying
 or served by the hit port stay on their normal paths. The next result
 always follows commit. A queued probe, atomic work, maintenance, an owed
 twin, a read credit or a conflicting set can prevent early dispatch. When
