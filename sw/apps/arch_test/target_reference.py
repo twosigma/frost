@@ -21,6 +21,25 @@ Expected contents, exception streams and permission cases are specified here.
 import re
 from pathlib import Path
 
+# Sv39 leaf PTE bits 54..60 tested in ascending order with mstatus.YRGE clear.
+PTE_RESERVED_BITS = tuple(range(54, 61))
+PTE_RVY_LEAF_Y_BIT = 58
+
+
+def pte_reserved_field_access(*, rvy: bool) -> list[str]:
+    """Return allowed integer r/w/x ops for leaf PTE bits 54..60 with YRGE=0.
+
+    Without RVY, bits 60:54 are reserved and every attempt must fault. With RVY,
+    bit 58 (pte.y) is defined on a leaf PTE and does not fault ordinary integer
+    loads, stores or fetches; bits 54, 55..57 (reserved while mstatus.YRGE is
+    clear) and 59..60 still raise page faults.
+    """
+    return [
+        "rwx" if (rvy and bit == PTE_RVY_LEAF_Y_BIT) else ""
+        for bit in PTE_RESERVED_BITS
+    ]
+
+
 # Per attempt, list the operations that must succeed. The pinned sources
 # issue a store, load and JALR in that order at levels 2, 1 and 0.
 ACCESS = {
@@ -44,7 +63,8 @@ ACCESS = {
     "mprv_U_set_sum_set": ["rwx"] * 3,
     "mprv_U_set_sum_unset": ["x"] * 3,
     "misaligned": [""] * 2,
-    "pte_reserved_field": [""] * 7,
+    # Baseline without RVY; vm_signature selects RVY via pte_reserved_field_access.
+    "pte_reserved_field": pte_reserved_field_access(rvy=False),
     "reserved_svpbmt": [""] * 3,  # PBMTE clear
     "reserved_svnapot": ["rwx"],  # N=1 and PPN[3:0]=8 is a 64 KiB leaf.
 }
@@ -128,7 +148,7 @@ def expected_page_entries(case: str, user: bool, symbols: dict[str, int]) -> lis
         "mprv_U_set_sum_set": [0xDF],
         "mprv_U_set_sum_unset": [0xDF],
         "misaligned": [0xCF],
-        "pte_reserved_field": [0xCF | (1 << n) for n in range(54, 61)],
+        "pte_reserved_field": [0xCF | (1 << n) for n in PTE_RESERVED_BITS],
         "reserved_svpbmt": [0xCF | (n << 61) for n in (1, 2, 3)],
         "reserved_svnapot": [(1 << 63) | (1 << 13) | 0xCF],
     }
@@ -149,7 +169,9 @@ def expected_page_entries(case: str, user: bool, symbols: dict[str, int]) -> lis
     return values
 
 
-def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
+def vm_signature(
+    name: str, symbols: dict[str, int], disasm: Path, *, rvy: bool = True
+) -> list[str]:
     """Check every data and trap slot, including the unused tail."""
     if name not in VM_SOURCES:
         raise ValueError(f"No reviewed Sv39 oracle for {name}")
@@ -246,9 +268,14 @@ def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
         entries = expected_page_entries(case, name.endswith("_U_mode.S"), symbols)
         memory = 0xFFFFFFFFBEEFCAF2
         loaded = 0xBEED
+        allowed_ops = (
+            pte_reserved_field_access(rvy=rvy)
+            if case == "pte_reserved_field"
+            else ACCESS[case]
+        )
         # These are sw a2,20(a5), lw a4,20(a5), jalr ra,a5 and ecall.
         attempts = zip(
-            ACCESS[case],
+            allowed_ops,
             pcs(0x00C7AA23),
             pcs(0x0147A703),
             pcs(0x000780E7),

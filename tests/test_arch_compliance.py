@@ -78,6 +78,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -90,6 +91,7 @@ from xml.etree import ElementTree
 import pytest
 
 from coverage_report import record_run
+from sim_rvy import resolve_rvy_args, rvy_enabled
 
 import suite_guard
 from test_run_cocotb import TEST_REGISTRY, CocotbRunner, run_in_process_group
@@ -586,6 +588,15 @@ def signature_location(elf: Path) -> tuple[int, int]:
     )
 
 
+def simulation_rvy_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Report whether the selected Verilator build defines FROST_RVY."""
+    effective = os.environ if env is None else env
+    resolved = resolve_rvy_args(
+        effective.get("FROST_VERILATOR_EXTRA_ARGS", ""), effective
+    )
+    return rvy_enabled(resolved)
+
+
 def run_simulation(
     coverage_label: str = "arch_test",
     vector_half: bool = False,
@@ -931,7 +942,10 @@ def run_single_test(
         symbols = elf_symbols(ARCH_TEST_APP_DIR / "sw.elf")
         if extension == "vm_sv39":
             expected_sig = target_reference.vm_signature(
-                test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
+                test_src.name,
+                symbols,
+                ARCH_TEST_APP_DIR / "sw.S",
+                rvy=simulation_rvy_enabled(),
             )
         elif extension == "Zcmop":
             expected_sig = target_reference.zcmop_signature(

@@ -569,3 +569,134 @@ def test_paged_family_requires_every_body(
     rows.pop()
     status, message = _run(monkeypatch, capsys, isa, *args)
     assert status == 1 and "missing" in message
+
+
+def test_sv39_pte_reserved_field_rvy(tmp_path: Path) -> None:
+    """Only leaf bit 58 (pte.y) is defined under RVY with YRGE=0; none without RVY."""
+    arch = test_arch_compliance
+    oracle = arch.target_reference
+    code = tmp_path / "sw.S"
+    code.write_text(
+        "".join(
+            f"{pc:x}: {op} insn\n"
+            for base in range(0x500, 0x570, 16)
+            for pc, op in zip(
+                range(base, base + 16, 4),
+                ("00c7aa23", "0147a703", "000780e7", "00000073"),
+                strict=True,
+            )
+        )
+    )
+    symbols = {
+        "main": 0x500,
+        "root_pt": 0x80001000,
+        "rvtest_slvl2_pg_tbl": 0x80002000,
+        "rvtest_slvl1_pg_tbl": 0x80003000,
+        "rvtest_data_1": 0x80000404,
+        "machine_trap": 0x570,
+        "signature_x13_1": 8,
+        "mtrap_sigptr": 520,
+        "trap_log": 1040,
+    }
+    words_rvy = oracle.vm_signature(
+        "vm_pte_reserved_field_S_mode.S", symbols, code, rvy=True
+    )
+    assert words_rvy == oracle.vm_signature(
+        "vm_pte_reserved_field_S_mode.S", symbols, code
+    )
+    words_off = oracle.vm_signature(
+        "vm_pte_reserved_field_S_mode.S", symbols, code, rvy=False
+    )
+
+    def decode(words: list[str]) -> list[int]:
+        return [
+            int("".join(reversed(words[i : i + 2])), 16)
+            for i in range(0, len(words), 2)
+        ]
+
+    vals_rvy = decode(words_rvy)
+    vals_off = decode(words_off)
+    # Both builds install identical test PTEs with bits 54..60 set in turn.
+    expected_ptes = [0x200000CF | (1 << bit) for bit in range(54, 61)]
+    assert vals_rvy[66:80:2] == expected_ptes
+    assert vals_off[66:80:2] == expected_ptes
+    # Without RVY, every load faults and leaves a4 at 0xbeed.
+    assert vals_off[4:18:2] == [0xBEED] * 7
+    assert vals_off[130::4][:28] == [15, 13, 12, 9] * 7
+    # With RVY and YRGE=0, attempt 5 (bit 58 = pte.y) succeeds (value 0x50);
+    # bits 54..57 and 59..60 fault, so attempts 6..7 retain loaded a4 = 0x50.
+    assert vals_rvy[4:18:2] == [0xBEED, 0xBEED, 0xBEED, 0xBEED, 0x50, 0x50, 0x50]
+    assert vals_rvy[130::4][:25] == [15, 13, 12, 9] * 4 + [9] + [15, 13, 12, 9] * 2
+    assert vals_rvy[130 + 16 * 4 : 130 + 17 * 4] == [9, 0x54C, 0, 0x554]
+    # The two expectations differ and neither accepts a wrong bit.
+    assert not arch.compare_signatures(words_rvy, words_off)[0]
+    for extra_bit in (54, 55, 56, 57, 59, 60):
+        idx = extra_bit - 54
+        mutated = list(oracle.pte_reserved_field_access(rvy=True))
+        mutated[idx] = "rwx"
+        assert mutated != oracle.pte_reserved_field_access(rvy=True)
+        # Replacing attempt idx's load word (a4) breaks the signature check.
+        broken = words_rvy.copy()
+        word_index = (4 + 2 * idx) * 2
+        broken[word_index] = f"{16 * (idx + 1):08x}"
+        assert not arch.compare_signatures(broken, words_rvy)[0]
+
+
+def test_arch_compliance_simulation_rvy_enabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Sv39 oracle follows the same RVY build selection as Verilator."""
+    arch = test_arch_compliance
+    assert arch.simulation_rvy_enabled({}) is True
+    assert arch.simulation_rvy_enabled({"FROST_RVY": "1"}) is True
+    assert arch.simulation_rvy_enabled({"FROST_RVY": "0"}) is False
+    assert (
+        arch.simulation_rvy_enabled(
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+                )
+            }
+        )
+        is True
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        arch.simulation_rvy_enabled(
+            {
+                "FROST_RVY": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+                ),
+            }
+        )
+
+    seen_rvy: list[bool] = []
+    monkeypatch.setattr(arch, "SUITE_ROOT", tmp_path)
+    monkeypatch.setattr(arch, "SIGNATURE_FILE", tmp_path / "sig.txt")
+    monkeypatch.setattr(arch, "compile_test", lambda *_: (True, ""))
+    monkeypatch.setattr(arch, "elf_symbols", lambda *_: {})
+    monkeypatch.setattr(arch, "initial_signature", lambda *_: ["deadbeef"])
+    monkeypatch.setattr(
+        arch,
+        "run_simulation",
+        lambda **_: subprocess.CompletedProcess(["make"], 0, "<<PASS>>", ""),
+    )
+
+    def fake_vm_signature(
+        name: str, symbols: dict[str, int], disasm: Path, *, rvy: bool = True
+    ) -> list[str]:
+        seen_rvy.append(rvy)
+        return ["00000001"]
+
+    monkeypatch.setattr(arch.target_reference, "vm_signature", fake_vm_signature)
+    (tmp_path / "sig.txt").write_text("00000001\n")
+    src = tmp_path / "rv64i_m/vm_sv39/src/vm_pte_reserved_field_S_mode.S"
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    for setting, expected in ((None, True), ("1", True), ("0", False)):
+        if setting is None:
+            monkeypatch.delenv("FROST_RVY", raising=False)
+        else:
+            monkeypatch.setenv("FROST_RVY", setting)
+        result = arch.run_single_test(src, "vm_sv39", mem_config="ddr")
+        assert result.status == "PASS"
+        assert seen_rvy[-1] is expected
