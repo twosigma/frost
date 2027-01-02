@@ -226,6 +226,9 @@ module h5_vector_memory #(
     input logic i_cm_coherent_r_valid,
     output logic o_cm_coherent_r_ready,
     input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_cm_coherent_r,
+`ifdef OOC_HAS_REPLY_KEYS
+    input logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] i_cm_coherent_r_key,
+`endif
     input logic i_cm_coherent_w_valid,
     output logic o_cm_coherent_w_ready,
     input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] i_cm_coherent_w,
@@ -650,6 +653,9 @@ module h5_vector_memory #(
   logic o_cm_coherent_r_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_r_ready_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_cm_coherent_r_q;
+`ifdef OOC_HAS_REPLY_KEYS
+  (* dont_touch = "true", shreg_extract = "no" *) logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] i_cm_coherent_r_key_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_w_valid_q;
   logic o_cm_coherent_w_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_w_ready_q;
@@ -1040,6 +1046,9 @@ module h5_vector_memory #(
     i_cm_coherent_r_valid_q <= i_cm_coherent_r_valid;
     o_cm_coherent_r_ready_q <= o_cm_coherent_r_ready_d;
     i_cm_coherent_r_q <= i_cm_coherent_r;
+`ifdef OOC_HAS_REPLY_KEYS
+    i_cm_coherent_r_key_q <= i_cm_coherent_r_key;
+`endif
     i_cm_coherent_w_valid_q <= i_cm_coherent_w_valid;
     o_cm_coherent_w_ready_q <= o_cm_coherent_w_ready_d;
     i_cm_coherent_w_q <= i_cm_coherent_w;
@@ -1664,6 +1673,9 @@ module h5_vector_memory #(
       .i_coherent_r_valid(i_cm_coherent_r_valid_q),
       .o_coherent_r_ready(o_cm_coherent_r_ready_d),
       .i_coherent_r(i_cm_coherent_r_q),
+`ifdef OOC_HAS_REPLY_KEYS
+      .i_coherent_r_key(i_cm_coherent_r_key_q),
+`endif
       .i_coherent_w_valid(i_cm_coherent_w_valid_q),
       .o_coherent_w_ready(o_cm_coherent_w_ready_d),
       .i_coherent_w(i_cm_coherent_w_q),

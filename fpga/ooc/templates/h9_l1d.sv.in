@@ -151,6 +151,9 @@ module h9_l1d (
     output logic o_r_valid,
     input logic i_r_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r,
+`ifdef OOC_HAS_REPLY_KEYS
+    output logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_r_key,
+`endif
     output logic o_w_valid,
     input logic i_w_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_w,
@@ -377,7 +380,13 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic o_r_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_r_ready_q;
   logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r_d;
+`ifdef OOC_HAS_REPLY_KEYS
+  logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_r_key_d;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r_q;
+`ifdef OOC_HAS_REPLY_KEYS
+  (* dont_touch = "true", shreg_extract = "no" *) logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_r_key_q;
+`endif
   logic o_w_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_w_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_w_ready_q;
@@ -552,6 +561,9 @@ module h9_l1d (
     o_r_valid_q <= o_r_valid_d;
     i_r_ready_q <= i_r_ready;
     o_r_q <= o_r_d;
+`ifdef OOC_HAS_REPLY_KEYS
+    o_r_key_q <= o_r_key_d;
+`endif
     o_w_valid_q <= o_w_valid_d;
     i_w_ready_q <= i_w_ready;
     o_w_q <= o_w_d;
@@ -641,6 +653,9 @@ module h9_l1d (
   assign o_p_ready = o_p_ready_q;
   assign o_r_valid = o_r_valid_q;
   assign o_r = o_r_q;
+`ifdef OOC_HAS_REPLY_KEYS
+  assign o_r_key = o_r_key_q;
+`endif
   assign o_w_valid = o_w_valid_q;
   assign o_w = o_w_q;
   assign o_wa_ready = o_wa_ready_q;
@@ -919,6 +934,9 @@ module h9_l1d (
       .o_r_valid(o_r_valid_d),
       .i_r_ready(i_r_ready_q),
       .o_r(o_r_d),
+`ifdef OOC_HAS_REPLY_KEYS
+      .o_r_key(o_r_key_d),
+`endif
       .o_w_valid(o_w_valid_d),
       .i_w_ready(i_w_ready_q),
       .o_w(o_w_d),

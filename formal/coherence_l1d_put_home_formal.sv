@@ -51,6 +51,7 @@ module coherence_l1d_put_home_formal (
   logic home_w_ready, home_r_ready, home_wa_valid;
   coh_w_t [3:0] w;
   coh_r_t [3:0] r;
+  coh_r_t response;
   coh_wa_t [3:0] wa;
   coh_wa_t home_wa;
   wire [291:0] raw_w = i_w_valid ? i_w : {i_w[291:257], i_idle, i_w[0]};
@@ -170,6 +171,7 @@ module coherence_l1d_put_home_formal (
       .i_r_valid(r_valid[stages]),
       .o_r_ready(home_r_ready),
       .i_r(r[stages]),
+      .i_r_key({response.tid, response.addr[31:5]}),
       .i_w_valid(w_valid[stages]),
       .o_w_ready(home_w_ready),
       .i_w(w[stages]),
@@ -212,7 +214,6 @@ module coherence_l1d_put_home_formal (
 
   // An absorbed R supplies the selected half and the cancellation key.
   // The engine and the fill recall have separate WA sources.
-  coh_r_t  response;
   coh_wa_t key;
   assign response = r[stages];
   assign key = {

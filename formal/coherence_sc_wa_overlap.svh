@@ -451,9 +451,11 @@ for (genvar e = 0; e < 2; e++) begin : gen_sc_service
                (op == L1dProbeOp && (phase == L1dLookup || phase == L1dLookupWait ||
                    phase == L1dUpdate || phase == L1dProbeAbsorb || phase == L1dProbeReply)) :
                (phase == L1dIdle || (op == L1dProbeOp && phase == L1dProbeReply)))));
+          // Each engine compares its own copy of the reply key.
           if (read_probe || phase != L1dIdle || l1d_r_valid)
             p_sc_reply :
             assert (hart.reply_q.addr == addr && hart.reply_q.tid == tid &&
+                l1d_r_key == {coherence_pkg::HomeResults{tid, addr[AddrWidth-1:5]}} &&
                 (read_probe ? hart.reply_q.opcode != coherence_pkg::CheckAck :
                  hart.reply_q.opcode == coherence_pkg::CheckAck && !hart.reply_q.absorbed));
         end

@@ -200,6 +200,7 @@ module coherence_l1d #(
     output logic o_r_valid,
     input logic i_r_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_r,
+    output logic [coherence_pkg::HomeResults-1:0][ADDR_WIDTH:0] o_r_key,
     output logic o_w_valid,
     input logic i_w_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
@@ -230,9 +231,8 @@ module coherence_l1d #(
   logic   f_past_valid = 1'b0;
 `endif
 `ifndef SYNTHESIS
-  // Registers power up arbitrary and the reset can reach this module a few
-  // cycles after the first edge, so the simulation checks begin at the first
-  // reset.
+  // Registers can start arbitrarily and reset can arrive after the first
+  // edge. Simulation checks start only after reset.
 `ifdef FORMAL
   // Formal tasks start from a reset or from an induction state; the checks
   // apply in both.
@@ -440,9 +440,7 @@ module coherence_l1d #(
   logic [SetBits-1:0] maint_set_q;
   logic [WayBits-1:0] maint_way_q;
   logic maint_last_q;
-  // probe_valid_q selects the cut address for the DMA admission port (the
-  // load queue compares o_cut_capture_address); replicas keep each copy's
-  // load small.
+  // Replicate the DMA cut select. The load queue checks o_cut_capture_address.
   (* max_fanout = 32 *) logic probe_valid_q;
   // These select 260-bit payloads (the probe reply data and the absorbed
   // write-back), so each copy's load stays small.
@@ -466,6 +464,8 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-1:0] array_request_addr;
   coh_p_t probe_in, probe_q;
   coh_r_t  reply_q;
+  localparam int unsigned Engines = coherence_pkg::HomeResults;
+  (* dont_touch = "true" *) logic [Engines-1:0][ADDR_WIDTH:0] reply_key_q;
   coh_wa_t ack;
   logic [1:0] wb_live, wb_valid, wb_ready, wb_freeze_ready, wb_absorb_ready, wb_absorb_offer;
   logic [1:0] wb_wa_ready, wb_fatal, wb_absorbed;
@@ -1890,11 +1890,11 @@ module coherence_l1d #(
     end
   end
   assign o_r = reply_q;
+  assign o_r_key = reply_key_q;
   assign grant_ready = active && phase_q == Idle && !probe_valid_q && !probe_priority &&
       !grant_read_hold;
-  // An owed cbo.zero twin installs before any grant (the Idle selection takes
-  // it first), so the endpoint handshake also waits for it: a grant offered
-  // meanwhile stays in its endpoint until the twin has installed.
+  // An owed cbo.zero twin installs first. A grant waits in its endpoint
+  // until the Idle selection has installed the twin.
   assign grant_accept = idle_grant_accept || overlap_grant;
   // Endpoint 0 is never held for a read's turn; its failure also waits for
   // an owed twin, as its handshake does.
@@ -5247,7 +5247,7 @@ module coherence_l1d #(
       probe_absorbed_q <= 1'b0;
       probe_put_q <= 1'b0;
       probe_q <= '0;
-      reply_q <= '0;
+      {reply_key_q, reply_q} <= '0;
       o_cut_release <= 1'b0;
       wb_selected_q <= 1'b0;
       wb_next_q <= 1'b0;
@@ -5422,9 +5422,7 @@ module coherence_l1d #(
       if (active) begin
         case (phase_q)
           Idle: begin
-            // The phase and the operation come from the prepared Idle
-            // selection above, and a found read's or a ready head's phase is
-            // applied last; the same priority sets the rest here.
+            // Follow the Idle phase priority for both R and its engine copies.
 `ifndef FROST_XILINX_PRIMS
             phase_q <= phase_t'(idle_phase_rest);
 `endif
@@ -5434,6 +5432,7 @@ module coherence_l1d #(
               f_reply_tainted <= 1'b0;
 `endif
               reply_q.tid <= probe_in.tid;
+              reply_key_q <= {Engines{probe_in.tid, probe_in.addr[ADDR_WIDTH-1:5]}};
               reply_q.epoch <= probe_in.epoch;
               reply_q.addr <= probe_in.addr;
               // The filter's reply: ProbeAck, Invalid, no data (all zero).
@@ -5446,6 +5445,7 @@ module coherence_l1d #(
               f_reply_tainted <= 1'b0;
 `endif
               reply_q.tid <= probe_q.tid;
+              reply_key_q <= {Engines{probe_q.tid, probe_q.addr[ADDR_WIDTH-1:5]}};
               reply_q.epoch <= probe_q.epoch;
               reply_q.addr <= probe_q.addr;
               probe_absorbed_q <= wb_match;
@@ -5951,9 +5951,8 @@ module coherence_l1d #(
 `endif
           end
 `ifndef FROST_XILINX_PRIMS
-          // The absorption waits on the home's W readiness, which arrives
-          // late, so an absorbed probe replies from ProbeReply, a cycle after
-          // its absorption, and that readiness reaches only this phase's exit.
+          // The home's W readiness selects only the exit from ProbeAbsorb.
+          // An absorbed probe replies from ProbeReply one cycle later.
           ProbeAbsorb: if (absorb_go) phase_q <= ProbeReply;
           ProbeReply: if (probe_reply_eligible) phase_q <= Idle;
           default: phase_q <= Idle;
@@ -6172,6 +6171,7 @@ module coherence_l1d #(
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
 `ifndef FORMAL
+      p_reply_keys : assert (reply_key_q == {Engines{reply_q.tid, reply_q.addr[ADDR_WIDTH-1:5]}});
       if (active && store_reuse_q) begin
         p_store_reuse_head : assert (phase_q == Lookup && operation_q == StoreOp &&
             pending_q && store_selected_q == store_head_index && store_sealed[store_head_index] &&

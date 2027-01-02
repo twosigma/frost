@@ -466,6 +466,10 @@ always_ff @(posedge i_clk)
 always_ff @(posedge i_clk)
   if (!rst) begin
     p_route_run_active : assert (!foundation.home.run || hart.active);
+    // Compare every physical copy even on idle, stalled and stopped cycles.
+    // The first reset edge clears both the packet and all of its keys.
+    p_route_reply_keys :
+    assert (l1d_r_key == {coherence_pkg::HomeResults{reply.tid, reply.addr[AddrWidth-1:5]}});
     p_route_reply_format :
     assert(reply.hart==0 && reply.epoch==0 && reply.put_epoch==0 && !reply.error &&
         reply.addr[4:0]==0);

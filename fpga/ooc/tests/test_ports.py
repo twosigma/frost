@@ -14,6 +14,7 @@
 
 """Check shell boundaries, domain-specific clocks, reset and CDC selectors."""
 
+import re
 import subprocess
 from collections import Counter
 from dataclasses import replace
@@ -67,11 +68,41 @@ def test_primary_shells(receiver):
     assert (ports, instances) == (
         1166
         + 4 * int(f.has_keys)
+        + 2 * int(f.has_reply_keys)
         + int(f.has_vector_events)
         + 3 * int(f.has_uncached_pbmt),
         11,
     )
     assert overrides == 209 + int(f.has_keys) + 6 * int(f.has_vector)
+
+
+def test_reply_key_banks(receiver):
+    """Older receivers keep their ports. Each wider address adds eight key bits."""
+    f, modules = receiver
+    legacy = replace(f, has_reply_keys=False)
+    for h, module, port, bank in (
+        (3, "frost_hart", "o_coherent_r_key", "o_coherent_r_key"),
+        (5, "frost_cluster_memory", "i_coherent_r_key", "i_cm_coherent_r_key"),
+        (9, "coherence_l1d", "o_r_key", "o_r_key"),
+    ):
+        path, header = modules[module]
+        stripped, removed = re.subn(
+            rf"(?:input|output) logic \[[^,]+\] {port}, ", "", header
+        )
+        assert removed == int(f.has_reply_keys)
+        without = {**modules, module: (path, stripped)}
+        for ddr in (30, 31):
+            c = Case(h, ddr=ddr)
+            _, old, _, _, _ = mf.render(c, legacy, without)
+            _, current, _, _, _ = mf.render(c, f, modules)
+            assert bank not in old and (bank in current) == f.has_reply_keys
+            if f.has_reply_keys:
+                bits = 272 if ddr == 31 and f.has_ddr31_alias else 264
+                delta = (1, 0, bits, 0) if h == 5 else (0, 1, 0, bits)
+                assert mf.expected_counts(c, f) == tuple(
+                    a + b
+                    for a, b in zip(mf.expected_counts(c, legacy), delta, strict=True)
+                )
 
 
 def test_uncached_attribute_ports(receiver):

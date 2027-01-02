@@ -60,6 +60,8 @@ module coherence_home_grant_formal #(
 `else
   assign home_mem_resp_ctag = '0;
 `endif
+  coh_r_t reply_in;
+  assign reply_in = i_r;
   coherence_home #(
       .NUM_WB(2),
       .COMPLETIONS(3),
@@ -87,6 +89,7 @@ module coherence_home_grant_formal #(
       .o_p(),
       .i_r_valid(i_r_valid),
       .i_r(i_r),
+      .i_r_key({2{reply_in.tid, reply_in.addr[31:5]}}),
       .o_r_ready(),
       .i_w_valid(i_w_valid),
       .i_w(i_w),

@@ -29,6 +29,7 @@ from cocotb_tests.cache.coherence_oracle import (
     Demand,
     MemoryPort,
     merge,
+    reply_keys,
     unpack as unpack,
 )
 
@@ -291,6 +292,9 @@ class Home:
                 i_mem_resp_error=memory[3] if memory else 0,
                 i_r_valid=int(reply is not None),
                 i_r=reply[1] if reply else 0,
+                i_r_key=reply_keys(
+                    reply[1] if reply else 0, self.p, len(self.dut.i_r_key)
+                ),
             )
             if self.failed_puts:
                 assert self.get("o_fatal")

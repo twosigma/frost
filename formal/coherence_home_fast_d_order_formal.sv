@@ -108,6 +108,7 @@ module coherence_home_fast_d_order_formal #(
       .i_r_valid,
       .o_r_ready(),
       .i_r(reply),
+      .i_r_key({2{reply.tid, reply.addr[31:5]}}),
       .i_w_valid,
       .o_w_ready(),
       .i_w(put),

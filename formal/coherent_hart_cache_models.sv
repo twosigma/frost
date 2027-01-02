@@ -111,6 +111,7 @@ module coherence_l1d #(
     output logic o_r_valid,
     input logic i_r_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_r,
+    output logic [coherence_pkg::HomeResults-1:0][ADDR_WIDTH:0] o_r_key,
     output logic o_w_valid,
     input logic i_w_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
@@ -265,6 +266,7 @@ module coherence_l1d #(
   assign o_p_ready = !i_rst && !reply_valid_q;
   assign o_r_valid = !i_rst && reply_valid_q;
   assign o_r = reply_q;
+  assign o_r_key = {coherence_pkg::HomeResults{reply_q.tid, reply_q.addr[ADDR_WIDTH-1:5]}};
   assign o_w_valid = !i_rst && put_q && !put_accepted_q;
   assign o_w = put;
   assign o_wa_ready = !i_rst && put_q;

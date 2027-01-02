@@ -127,6 +127,7 @@ module frost_hart #(
     output logic o_coherent_r_valid,
     input logic i_coherent_r_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r,
+    output logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_coherent_r_key,
     output logic o_coherent_w_valid,
     input logic i_coherent_w_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w,
@@ -983,6 +984,7 @@ module frost_hart #(
         .o_r_valid(o_coherent_r_valid),
         .i_r_ready(i_coherent_r_ready),
         .o_r(o_coherent_r),
+        .o_r_key(o_coherent_r_key),
         .o_w_valid(o_coherent_w_valid),
         .i_w_ready(i_coherent_w_ready),
         .o_w(o_coherent_w),
@@ -1169,6 +1171,7 @@ module frost_hart #(
     assign o_coherent_p_ready = '0;
     assign o_coherent_r_valid = '0;
     assign o_coherent_r = '0;
+    assign o_coherent_r_key = '0;
     assign o_coherent_w_valid = '0;
     assign o_coherent_w = '0;
     assign o_coherent_wa_ready = '0;

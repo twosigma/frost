@@ -266,8 +266,29 @@ module coherence_home_engine #(
 `else
   assign probe_matches = probe_identity_matches && (&probe_addr_equal);
 `endif
-  assign o_r_ready = run && phase_q == Service && probe_phase_q == ProbeWait && probe_matches;
+  assign o_r_ready  = run && phase_q == Service && probe_phase_q == ProbeWait && probe_matches;
   assign reply_fire = i_r_valid && o_r_ready;
+  // Qualify the transfer while the address and ID compare. A private
+  // select for each doubleword places the sector decision at its writes.
+  wire image_offer = run && phase_q == Service && probe_phase_q == ProbeWait &&
+      i_r_valid && reply.data_valid;
+  (* keep = "true" *) wire [LINE_BYTES/8-1:0] image_reply;
+  for (genvar word = 0; word < LINE_BYTES / 8; word++) begin : gen_image_reply
+    wire sector_match = upper == (word >= 4);
+`ifdef FROST_XILINX_PRIMS
+    (* dont_touch = "true" *)
+    LUT3 #(
+        .INIT(8'h80)
+    ) reply_select (
+        .I0(image_offer),
+        .I1(probe_matches),
+        .I2(sector_match),
+        .O (image_reply[word])
+    );
+`else
+    assign image_reply[word] = image_offer && probe_matches && sector_match;
+`endif
+  end
   assign reply_fatal = reply_fire && reply.error &&
       (reply.data_valid || reply.absorbed || reply.state == coherence_pkg::Modified ||
        state_q == coherence_pkg::Modified || coherence_pkg::is_getm(
@@ -459,11 +480,12 @@ module coherence_home_engine #(
           image_q[sector*256+:256] <= i_data[sector*256+:256];
       end
       if (o_p_valid && i_p_ready) probe_phase_q <= ProbeWait;
+      // A dirty reply overrides a simultaneous row read. The completing
+      // DMA write below has final priority on its masked bytes.
+      for (int word = 0; word < LINE_BYTES / 8; word++)
+      if (image_reply[word]) image_q[64*word+:64] <= reply.data[64*(word%4)+:64];
       if (i_r_valid && o_r_ready) begin
-        if (reply.data_valid) begin
-          image_q[(upper ? 256 : 0)+:256] <= reply.data;
-          dirty_q <= 1'b1;
-        end
+        if (reply.data_valid) dirty_q <= 1'b1;
         if (reply.error) begin
           if (reply.data_valid || reply.absorbed || reply.state == coherence_pkg::Modified ||
               state_q == coherence_pkg::Modified || coherence_pkg::is_getm(
@@ -619,6 +641,10 @@ module coherence_home_engine #(
         assert ((phase_q == Service || phase_q == Fatal) && read_sent_q && !read_done_q);
       if (i_updated) assert (phase_q == UpdateWait);
       if (o_r_ready) assert (probe_matches);
+`ifndef FORMAL
+      for (int word = 0; word < LINE_BYTES / 8; word++)
+      assert (image_reply[word] == (reply_fire && reply.data_valid && (upper == (word >= 4))));
+`endif
       if (phase_q == Service) begin
         // The held probe keeps the service ID that replies are matched with.
         p_snapshot_request :

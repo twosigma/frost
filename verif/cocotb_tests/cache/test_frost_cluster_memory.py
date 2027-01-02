@@ -23,7 +23,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.coherence_oracle import Demand, unpack
+from cocotb_tests.cache.coherence_oracle import Demand, reply_keys, unpack
 
 from config import RVY
 
@@ -337,6 +337,9 @@ class ClusterMemoryBench:
                 i_axi_bresp=b_item[2] if b_item else 0,
                 i_coherent_r_valid=int(reply is not None),
                 i_coherent_r=reply[1] if reply else 0,
+                i_coherent_r_key=reply_keys(
+                    reply[1] if reply else 0, self.p, len(self.dut.i_coherent_r_key)
+                ),
                 i_coherent_c_valid=int(hart_c is not None),
                 i_coherent_c=hart_c if hart_c is not None else 0,
                 i_line_c_valid=int(line_c is not None),

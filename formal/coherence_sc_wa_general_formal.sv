@@ -172,10 +172,11 @@ module coherence_sc_wa_general_formal #(
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready;
   logic l1d_w_valid, l1d_w_ready, l1d_wa_valid, l1d_wa_ready;
   logic l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
-  logic [ AddrWidth+29:0] home_p;
+  logic [AddrWidth+29:0] home_p;
   logic [AddrWidth+274:0] l1d_r;
+  logic [coherence_pkg::HomeResults-1:0][AddrWidth:0] l1d_r_key;
   logic [AddrWidth+259:0] l1d_w;
-  logic [ AddrWidth+10:0] home_wa;
+  logic [AddrWidth+10:0] home_wa;
   logic home_d_valid, home_d_ready, home_c_valid, home_c_ready;
   logic home_g_valid, home_g_ready, home_u_valid, home_u_ready;
   logic [AddrWidth+311:0] home_d;
@@ -323,6 +324,7 @@ module coherence_sc_wa_general_formal #(
       .o_r_valid(l1d_r_valid),
       .i_r_ready(l1d_r_ready),
       .o_r(l1d_r),
+      .o_r_key(l1d_r_key),
       .o_w_valid(l1d_w_valid),
       .i_w_ready(l1d_w_ready),
       .o_w(l1d_w),
@@ -431,6 +433,7 @@ module coherence_sc_wa_general_formal #(
       .i_r_valid(l1d_r_valid),
       .o_r_ready(l1d_r_ready),
       .i_r(l1d_r),
+      .i_r_key(l1d_r_key[1:0]),
       .i_w_valid(l1d_w_valid),
       .o_w_ready(l1d_w_ready),
       .i_w(l1d_w),

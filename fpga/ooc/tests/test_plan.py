@@ -563,7 +563,10 @@ def test_focused_stage(tmp_path, h):
         assert ready == router["port", "o_cached_read_ready"]
         assert not [port for port in plan["ports"] if "fast_read" in port]
         pbmt = int(f.has_uncached_pbmt)
-        assert plan["counts"] == [n + pbmt for n in (65, 66, 1071, 4574)]
+        keys = int(f.has_reply_keys)
+        assert plan["counts"] == [
+            n + pbmt for n in (65, 66 + keys, 1071, 4574 + 264 * keys)
+        ]
 
 
 @pytest.mark.parametrize("case", [Case(4, any_free=0), Case(7, any_free=1)])

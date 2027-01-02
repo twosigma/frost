@@ -45,11 +45,11 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 ~four: select -assert-count 4 a:init
 four: select -assert-count 24 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 705 t:$dff
-multi: select -assert-count 763 t:$dff
-stream: select -assert-count 888 t:$dff
-four: select -assert-count 947 t:$dff
-line32: select -assert-count 878 t:$dff
+single: select -assert-count 706 t:$dff
+multi: select -assert-count 764 t:$dff
+stream: select -assert-count 889 t:$dff
+four: select -assert-count 948 t:$dff
+line32: select -assert-count 879 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
@@ -98,11 +98,11 @@ select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:
 ~four: select -assert-count 4 a:init
 four: select -assert-count 24 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 705 t:$dff
-multi: select -assert-count 763 t:$dff
-stream: select -assert-count 888 t:$dff
-four: select -assert-count 947 t:$dff
-line32: select -assert-count 878 t:$dff
+single: select -assert-count 706 t:$dff
+multi: select -assert-count 764 t:$dff
+stream: select -assert-count 889 t:$dff
+four: select -assert-count 948 t:$dff
+line32: select -assert-count 879 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
@@ -155,11 +155,11 @@ l1d_twin_multi: select -assert-min 243 @blk
 l1d_twin_stream: select -assert-min 245 @blk
 l1d_twin_four: select -assert-min 245 @blk
 l1d_twin_line32: select -assert-min 245 @blk
-l1d_twin_single: select -assert-min 37513 t:$equiv
-l1d_twin_multi: select -assert-min 47864 t:$equiv
-l1d_twin_stream: select -assert-min 72528 t:$equiv
-l1d_twin_four: select -assert-min 80905 t:$equiv
-l1d_twin_line32: select -assert-min 72482 t:$equiv
+l1d_twin_single: select -assert-min 38041 t:$equiv
+l1d_twin_multi: select -assert-min 48392 t:$equiv
+l1d_twin_stream: select -assert-min 73056 t:$equiv
+l1d_twin_four: select -assert-min 81433 t:$equiv
+l1d_twin_line32: select -assert-min 73010 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

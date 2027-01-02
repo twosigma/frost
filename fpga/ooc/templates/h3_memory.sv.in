@@ -46,6 +46,9 @@ module h3_memory #(
     output logic o_coherent_r_valid,
     input logic i_coherent_r_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r,
+`ifdef OOC_HAS_REPLY_KEYS
+    output logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_coherent_r_key,
+`endif
     output logic o_coherent_w_valid,
     input logic i_coherent_w_ready,
     output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w,
@@ -164,7 +167,13 @@ module h3_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_r_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_r_ready_q;
   logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r_d;
+`ifdef OOC_HAS_REPLY_KEYS
+  logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_coherent_r_key_d;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r_q;
+`ifdef OOC_HAS_REPLY_KEYS
+  (* dont_touch = "true", shreg_extract = "no" *) logic [coherence_pkg::HomeResults-1:0][riscv_pkg::PhysAddrBits:0] o_coherent_r_key_q;
+`endif
   logic o_coherent_w_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_w_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_w_ready_q;
@@ -283,6 +292,9 @@ module h3_memory #(
     o_coherent_r_valid_q <= o_coherent_r_valid_d;
     i_coherent_r_ready_q <= i_coherent_r_ready;
     o_coherent_r_q <= o_coherent_r_d;
+`ifdef OOC_HAS_REPLY_KEYS
+    o_coherent_r_key_q <= o_coherent_r_key_d;
+`endif
     o_coherent_w_valid_q <= o_coherent_w_valid_d;
     i_coherent_w_ready_q <= i_coherent_w_ready;
     o_coherent_w_q <= o_coherent_w_d;
@@ -359,6 +371,9 @@ module h3_memory #(
   assign o_coherent_p_ready = o_coherent_p_ready_q;
   assign o_coherent_r_valid = o_coherent_r_valid_q;
   assign o_coherent_r = o_coherent_r_q;
+`ifdef OOC_HAS_REPLY_KEYS
+  assign o_coherent_r_key = o_coherent_r_key_q;
+`endif
   assign o_coherent_w_valid = o_coherent_w_valid_q;
   assign o_coherent_w = o_coherent_w_q;
   assign o_coherent_wa_ready = o_coherent_wa_ready_q;
@@ -462,6 +477,9 @@ module h3_memory #(
       .o_coherent_r_valid(o_coherent_r_valid_d),
       .i_coherent_r_ready(i_coherent_r_ready_q),
       .o_coherent_r(o_coherent_r_d),
+`ifdef OOC_HAS_REPLY_KEYS
+      .o_coherent_r_key(o_coherent_r_key_d),
+`endif
       .o_coherent_w_valid(o_coherent_w_valid_d),
       .i_coherent_w_ready(i_coherent_w_ready_q),
       .o_coherent_w(o_coherent_w_d),
