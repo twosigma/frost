@@ -161,7 +161,8 @@ async def _push(b: Races, address: int) -> None:
 @cocotb.test()
 async def hit_port_miss_and_resident_hit(dut: Any) -> None:
     """Present GetS at +4, hold it through a stall and reuse the slot on a hit."""
-    for addr, slot in ((A, 0), (B, 7)):
+    for slot in range(8):
+        addr = B if slot & 1 else A
         b = Races(dut)
         await _reset(b)
         await b.set(i_read_ready=1, i_d_ready=0)
@@ -174,6 +175,7 @@ async def hit_port_miss_and_resident_hit(dut: Any) -> None:
         await b.tick()
         assert g("phase_q") == LOOKUP_WAIT and g("direct_shadow_q")
         assert not g("path_hit") and not g("o_d_valid")
+        assert not g("path_owned")
         assert g("direct_get") and g("ep_accept") == 2
         await b.tick()
         for _ in range(3):
@@ -185,6 +187,8 @@ async def hit_port_miss_and_resident_hit(dut: Any) -> None:
         await b.issue(slot, addr)
         await b.tick(2)
         assert g("path_hit") and g("direct_shadow_q") and not g("direct_get")
+        assert g("path_owned") == 1 << slot
+        assert not g("rd_candidate")
         await b.finish(1)
 
 
