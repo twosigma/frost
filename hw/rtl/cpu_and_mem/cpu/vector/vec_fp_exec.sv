@@ -1799,68 +1799,76 @@ module vec_fp_exec #(
   // extraction phase to STREAM. Resolve that choice after the other
   // transitions, keeping lane returns out of the phase decoder.
   state_e local_next;
-  logic   stream_if_ready;
+  logic stream_if_ready, capture_nonstream;
   always_comb begin
     local_next = state;
     stream_if_ready = 1'b0;
-    if (accept_instruction) begin
-      local_next = prefetch_ready ? EXTRACT : PRE;
-    end else begin
-      case (state)
-        IDLE: ;
-        PRE: begin
-          // Keep pre_q, pre2_q and snap_q aligned with both vfmv.s.f exits from PRE.
-          if (scalar_move_d) local_next = do_insert ? FORMAT : ADDRESS;
-          else if (!pair_wait) local_next = VRF_REG_DATA ? PRE2 : SNAP;
-        end
-        PRE2: local_next = SNAP;
-        SNAP: begin
-          stream_if_ready = snap_direct;
-          if (broadcast_q) local_next = BCAST_FORMAT;
-          else if (first_snapshot_q && (!mask_skip || snap_group_active[0])) local_next = EXTRACT;
-          else local_next = ADDRESS;
-        end
-        ADDRESS: begin
-          if (idx_done_q) begin
-            local_next = IDLE;
-          end else local_next = READ;
-        end
-        READ: if (!pair_wait) local_next = VRF_REG_DATA ? READ2 : CAPTURE;
-        READ2: local_next = CAPTURE;
-        CAPTURE: begin
-          stream_if_ready = stream_q;
+    case (state)
+      IDLE: ;
+      PRE: begin
+        // Keep pre_q, pre2_q and snap_q aligned with both vfmv.s.f exits from PRE.
+        if (scalar_move_d) local_next = do_insert ? FORMAT : ADDRESS;
+        else if (!pair_wait) local_next = VRF_REG_DATA ? PRE2 : SNAP;
+      end
+      PRE2: local_next = SNAP;
+      SNAP: begin
+        stream_if_ready = snap_direct;
+        if (broadcast_q) local_next = BCAST_FORMAT;
+        else if (first_snapshot_q && (!mask_skip || snap_group_active[0])) local_next = EXTRACT;
+        else local_next = ADDRESS;
+      end
+      ADDRESS: begin
+        if (idx_done_q) begin
+          local_next = IDLE;
+        end else local_next = READ;
+      end
+      READ: if (!pair_wait) local_next = VRF_REG_DATA ? READ2 : CAPTURE;
+      READ2: local_next = CAPTURE;
+      CAPTURE: begin
+        stream_if_ready = stream_q;
+        local_next = EXTRACT;
+      end
+      EXTRACT: begin
+        if (!stream_q) local_next = OPERANDS;
+        else stream_if_ready = 1'b1;
+      end
+      OPERANDS: local_next = stream_q ? STREAM : LAUNCH;
+      LAUNCH: local_next = (merge_op || slide_op) ? FORMAT : WAIT_RESULT;
+      WAIT_RESULT:
+      if (lane_valid && !ordered_continue) begin
+        if (reduction_more) local_next = group_end ? ADDRESS : EXTRACT;
+        else local_next = FORMAT;
+      end
+      FORMAT: local_next = WRITE;
+      WRITE: local_next = (reduce_op || scalar_move) ? IDLE : ADVANCE;
+      ADVANCE: local_next = ADDRESS;
+      STREAM:
+      if (stream_step) begin
+        if (eff_final_stream) local_next = IDLE;
+        else if (roll_cross) local_next = STREAM;
+        else if (eff_group_end && !bf_roll_installed_q)
+          local_next = stream_raddr_step ? READ : ADDRESS;
+        else begin
+          stream_if_ready = 1'b1;
           local_next = EXTRACT;
         end
-        EXTRACT: begin
-          if (!stream_q) local_next = OPERANDS;
-          else stream_if_ready = 1'b1;
-        end
-        OPERANDS: local_next = stream_q ? STREAM : LAUNCH;
-        LAUNCH: local_next = (merge_op || slide_op) ? FORMAT : WAIT_RESULT;
-        WAIT_RESULT:
-        if (lane_valid && !ordered_continue) begin
-          if (reduction_more) local_next = group_end ? ADDRESS : EXTRACT;
-          else local_next = FORMAT;
-        end
-        FORMAT: local_next = WRITE;
-        WRITE: local_next = (reduce_op || scalar_move) ? IDLE : ADVANCE;
-        ADVANCE: local_next = ADDRESS;
-        STREAM:
-        if (stream_step) begin
-          if (eff_final_stream) local_next = IDLE;
-          else if (roll_cross) local_next = STREAM;
-          else if (eff_group_end && !bf_roll_installed_q)
-            local_next = stream_raddr_step ? READ : ADDRESS;
-          else begin
-            stream_if_ready = 1'b1;
-            local_next = EXTRACT;
-          end
-        end
-        BCAST_FORMAT: begin
-          if (producer_finish) local_next = IDLE;
-        end
-        default: local_next = IDLE;
-      endcase
+      end
+      BCAST_FORMAT: begin
+        if (producer_finish) local_next = IDLE;
+      end
+      default: local_next = IDLE;
+    endcase
+    // Decode the current instruction's capture before applying a new
+    // admission. A forwarded operand can replace EXTRACT with STREAM.
+    capture_nonstream = stream_q && ((local_next == SNAP && first_snapshot_q) ||
+        local_next == CAPTURE ||
+        (local_next == EXTRACT && !(stream_if_ready && operands_ready)));
+    // A new instruction starts in PRE or EXTRACT. Only a prefetched
+    // stream needs the lanes enabled on the first cycle.
+    if (accept_instruction) begin
+      stream_if_ready = 1'b0;
+      local_next = prefetch_ready ? EXTRACT : PRE;
+      capture_nonstream = incoming_stream && prefetch_ready;
     end
   end
 
@@ -2446,9 +2454,6 @@ module vec_fp_exec #(
   wire next_roll_single = (LANES == 4) && ((pre_q ? last_pair : last_pair_q) == '0);
   wire stream_src_rdata_d = local_next == SNAP || local_next == CAPTURE ||
       (Rolling && next_in_stream && roll_d && next_roll_single);
-  wire next_stream_q = accept_instruction ? incoming_stream : stream_q;
-  wire next_first_snapshot_q = accept_instruction ?
-      (incoming_stream && i_vstart == 0 && i_vl != 0) : first_snapshot_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_src_rdata_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_nonstream_en_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_in_stream_q;
@@ -2463,10 +2468,9 @@ module vec_fp_exec #(
   end
   always_ff @(posedge i_clk) begin
     stream_src_rdata_q <= {LANES{!i_rst && stream_src_rdata_d}};
-    stream_nonstream_en_q <= {LANES{!i_rst && next_stream_q &&
-        ((local_next == SNAP && next_first_snapshot_q) ||
-         local_next == CAPTURE || next_extract)}};
-    stream_in_stream_q <= {LANES{!i_rst && next_stream_q && next_in_stream}};
+    stream_nonstream_en_q <= {LANES{!i_rst && capture_nonstream}};
+    // Only the current instruction can enter or stay in STREAM.
+    stream_in_stream_q <= {LANES{!i_rst && stream_q && next_in_stream}};
   end
   always_comb begin
     for (int l = 0; l < LANES; l++) begin

@@ -554,6 +554,12 @@ class OverlapBench:
         await Timer(1, unit="ns")
         if accepted and not reset:
             assert int(dut.context_q.value) == self.producers[-1].owner
+            # Admission starts a fresh read or extracts prefetched operands.
+            # The previous instruction cannot leave a stream step enabled.
+            capture = fast and bool(int(dut.stream_q.value))
+            expected = (1 << self.lanes) - 1 if capture else 0
+            assert int(dut.stream_nonstream_en_q.value) == expected, (insn, fast)
+            assert int(dut.stream_in_stream_q.value) == 0
             assert int(dut.forward_sources_q.value) == sources, (insn, sources)
             if sources:
                 assert int(dut.forward_owner_q.value) == owner_id
