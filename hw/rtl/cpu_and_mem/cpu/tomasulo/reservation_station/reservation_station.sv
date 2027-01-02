@@ -1623,7 +1623,18 @@ module reservation_station #(
 `endif
 
   logic [DEPTH-1:0] coherent_alloc1_target, coherent_alloc2_target;
-  if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_allocation_targets
+  // MEM_RS uses the same one-hot allocation as INT_RS, independently of
+  // how it selects an instruction to issue. Speculative tag writes also
+  // check capacity, whereas a committed allocation uses dispatch_fire.
+  localparam bit LocalTagWrites = ONEHOT_INDEX_ISSUE && SPECULATIVE_DATA_WRITES &&
+      ALLOC_INDEXED_REPAIR && !HAS_SRC3;
+  localparam bit OnehotAllocation = PREPARE_ISSUE_CONTROLS || LocalTagWrites;
+  logic [DEPTH-1:0] tag_write_1, tag_write_2;
+  if (!LocalTagWrites) begin : gen_no_tag_writes
+    assign tag_write_1 = '0;
+    assign tag_write_2 = '0;
+  end
+  if (OnehotAllocation) begin : gen_coherent_allocation_targets
     (* keep = "true" *) logic [DEPTH-1:0] first_target, second_target;
     // Entry 0 is the first target when it is free or no entry is free, and the
     // second target when at most one entry is free. Reductions of the valid
@@ -1641,6 +1652,15 @@ module reservation_station #(
     assign second_target[0] = at_most_one_free;
     assign coherent_alloc1_target = first_target;
     assign coherent_alloc2_target = i_intent_1 ? second_target : first_target;
+    if (LocalTagWrites) begin : gen_tag_writes
+      for (genvar row = 0; row < DEPTH; row++) begin : gen_row
+        (* keep = "true" *) wire alone, paired;
+        assign alone = !full && first_target[row];
+        assign paired = !full_for_2 && second_target[row];
+        assign tag_write_1[row] = alone;
+        assign tag_write_2[row] = i_intent_1 ? paired : alone;
+      end
+    end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
     always_comb begin
       p_alloc1_target_exact : assert (coherent_alloc1_target == index_to_onehot(free_idx));
@@ -4986,7 +5006,7 @@ module reservation_station #(
       repair_slot1_target_q <= '0;
       repair_slot2_target_q <= '0;
     end else begin
-      if (PREPARE_ISSUE_CONTROLS) begin
+      if (OnehotAllocation) begin
         repair_slot1_target_q <= {DEPTH{ALLOC_INDEXED_REPAIR && dispatch_fire}} &
             coherent_alloc1_target;
         repair_slot2_target_q <= {DEPTH{ALLOC_INDEXED_REPAIR && dispatch_fire_2}} &
@@ -5098,7 +5118,7 @@ module reservation_station #(
   (* keep = "true" *) logic [DEPTH-1:0] rs_valid_hold, rs_valid_clearable;
   always_comb begin
     for (int entry = 0; entry < DEPTH; entry++) begin
-      rs_valid_alloc[entry] = PREPARE_ISSUE_CONTROLS ?
+      rs_valid_alloc[entry] = OnehotAllocation ?
           ((dispatch_fire && coherent_alloc1_target[entry]) ||
            (dispatch_fire_2 && coherent_alloc2_target[entry])) :
           ((dispatch_fire && int'(free_idx) == entry) ||
@@ -5125,10 +5145,10 @@ module reservation_station #(
       if (!i_rst_n) fp_store_q <= '0;
       else if (!i_flush_all && !i_flush_en) begin
         for (int entry = 0; entry < DEPTH; entry++) begin
-          if (PREPARE_ISSUE_CONTROLS ? (dispatch_fire && coherent_alloc1_target[entry]) :
+          if (OnehotAllocation ? (dispatch_fire && coherent_alloc1_target[entry]) :
               (dispatch_fire && int'(free_idx) == entry))
             fp_store_q[entry] <= dispatch_is_fp_mem && dispatch_mem_needs_sq;
-          if (PREPARE_ISSUE_CONTROLS ? (dispatch_fire_2 && coherent_alloc2_target[entry]) :
+          if (OnehotAllocation ? (dispatch_fire_2 && coherent_alloc2_target[entry]) :
               (dispatch_fire_2 && int'(alloc_idx_2) == entry))
             fp_store_q[entry] <= dispatch_is_fp_mem_2 && dispatch_mem_needs_sq_2;
         end
@@ -5209,7 +5229,7 @@ module reservation_station #(
       // rs_valid_next applies flushes, issue clears and allocations.
       rs_valid <= rs_valid_next;
       if (!i_flush_all && !i_flush_en) begin
-        if (PREPARE_ISSUE_CONTROLS) begin
+        if (OnehotAllocation) begin
           for (int entry = 0; entry < DEPTH; entry++) begin
             if (dispatch_fire && coherent_alloc1_target[entry]) begin
               if (TRACK_INT_WRITEBACK_HINT)
@@ -5400,25 +5420,30 @@ module reservation_station #(
     end
   endfunction
 
-  // Bank the final repair gates of each integer operand. Only the first
-  // bank's decision is needed for the common write enable.
-  localparam int unsigned RepairBanks = DUAL_ISSUE ? 3 : 1;
-  localparam int unsigned RepairBits = (ValW + RepairBanks - 1) / RepairBanks;
+  // A bank has a pair of selects, one per dispatch slot. INT_RS banks the
+  // repair choice and MEM_RS banks the prefill choice. The first copy
+  // supplies any common write enable.
+  localparam int unsigned WriteBanks = DUAL_ISSUE || LocalTagWrites ? 3 : 1;
+  localparam int unsigned BankBits = (ValW + WriteBanks - 1) / WriteBanks;
+
+  function automatic logic [ValW-1:0] bank_mask(
+      input logic [2*WriteBanks-1:0] pair, input int unsigned lane);
+    logic [WriteBanks*BankBits-1:0] mask;
+    for (int bank = 0; bank < WriteBanks; bank++)
+      mask[bank*BankBits+:BankBits] = {BankBits{pair[2*bank+lane]}};
+    bank_mask = mask[ValW-1:0];
+  endfunction
 
   function automatic logic [ValW-1:0] indexed_write_value(
-      input logic [3:0] select, input logic [2*RepairBanks-1:0] repair,
+      input logic [2*WriteBanks-1:0] dispatch, input logic [1:0] live,
+      input logic [2*WriteBanks-1:0] repair,
       input logic [ValW-1:0] dispatch1, input logic [ValW-1:0] dispatch2,
       input logic [ValW-1:0] live0, input logic [ValW-1:0] live1, input logic [ValW-1:0] delivery1,
       input logic [ValW-1:0] delivery2);
-    logic [RepairBanks*RepairBits-1:0] mask1, mask2;
-    for (int bank = 0; bank < RepairBanks; bank++) begin
-      mask1[bank*RepairBits+:RepairBits] = {RepairBits{repair[2*bank]}};
-      mask2[bank*RepairBits+:RepairBits] = {RepairBits{repair[2*bank+1]}};
-    end
     indexed_write_value =
-        ({ValW{select[0]}} & dispatch1) | ({ValW{select[1]}} & dispatch2) |
-        ({ValW{select[2]}} & live0) | ({ValW{select[3]}} & live1) |
-        (mask1[ValW-1:0] & delivery1) | (mask2[ValW-1:0] & delivery2);
+        (bank_mask(dispatch, 0) & dispatch1) | (bank_mask(dispatch, 1) & dispatch2) |
+        ({ValW{live[0]}} & live0) | ({ValW{live[1]}} & live1) |
+        (bank_mask(repair, 0) & delivery1) | (bank_mask(repair, 1) & delivery2);
   endfunction
 
   localparam int unsigned EntryIndexWidth = $clog2(DEPTH);
@@ -5483,7 +5508,28 @@ module reservation_station #(
     end
 `endif
     if (ALLOC_INDEXED_REPAIR) begin : gen_enabled
-      wire [2*RepairBanks-1:0] src1_delivery_sel, src2_delivery_sel;
+      wire [2*WriteBanks-1:0] src1_delivery_sel, src2_delivery_sel;
+      wire [2*WriteBanks-1:0] src1_dispatch_sel, src2_dispatch_sel;
+      if (LocalTagWrites) begin : gen_row_dispatch
+        // A prefill can select slot 2 only on a free row, even when the
+        // binary selector falls back to zero.
+        assign indexed_dispatch1_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
+            (!rs_valid[entry] && !tag_write_2[entry]) : tag_write_1[entry];
+        assign indexed_dispatch2_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
+            (!rs_valid[entry] && tag_write_2[entry]) : tag_write_2[entry];
+`ifndef SYNTHESIS
+        always_ff @(posedge i_clk) begin
+          if (reset_seen_q && i_rst_n) begin
+            assert (tag_write_1[entry] ==
+                (data_write_1_en && free_idx == EntryIndexWidth'(entry)));
+            assert (tag_write_2[entry] ==
+                (data_write_2_en && alloc_idx_2 == EntryIndexWidth'(entry)));
+            if (BROADCAST_FREE_SOURCE_VALUES)
+              assert (indexed_dispatch2_write[entry] == alloc_sel_2[entry]);
+          end
+        end
+`endif
+      end else
 `ifdef FROST_RVY
       if (BROADCAST_FREE_SOURCE_VALUES && SPECULATIVE_DATA_WRITES) begin : gen_prefill_masks
         // Check available space before slot 1 intent selects the row.
@@ -5502,17 +5548,16 @@ module reservation_station #(
           end
         end
 `endif
-      end else begin : gen_dispatch_masks
+      end else
 `endif
-      assign indexed_dispatch1_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
-        (!rs_valid[entry] && !alloc_sel_2[entry]) :
-        (data_write_1_en && free_idx == EntryIndexWidth'(entry));
-      assign indexed_dispatch2_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
-        (!rs_valid[entry] && alloc_sel_2[entry]) :
-        (data_write_2_en && alloc_idx_2 == EntryIndexWidth'(entry));
-`ifdef FROST_RVY
+      begin : gen_dispatch_masks
+        assign indexed_dispatch1_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
+            (!rs_valid[entry] && !alloc_sel_2[entry]) :
+            (data_write_1_en && free_idx == EntryIndexWidth'(entry));
+        assign indexed_dispatch2_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
+            (!rs_valid[entry] && alloc_sel_2[entry]) :
+            (data_write_2_en && alloc_idx_2 == EntryIndexWidth'(entry));
       end
-`endif
 `ifndef FROST_XILINX_PRIMS
       assign indexed_src1_write_sel[entry] = indexed_write_select(
           indexed_dispatch1_write[entry],
@@ -5527,10 +5572,12 @@ module reservation_station #(
           i_repair_valid_4,
           src1_cdb_pend[entry]
       );
-      assign src1_delivery_sel = {RepairBanks{indexed_src1_write_sel[entry][5:4]}};
+      assign src1_dispatch_sel = {WriteBanks{indexed_src1_write_sel[entry][1:0]}};
+      assign src1_delivery_sel = {WriteBanks{indexed_src1_write_sel[entry][5:4]}};
 `endif
       assign indexed_src1_write_data[entry] = indexed_write_value(
-          indexed_src1_write_sel[entry][3:0],
+          src1_dispatch_sel,
+          indexed_src1_write_sel[entry][3:2],
           src1_delivery_sel,
           dispatch_src1_stored_value,
           dispatch_src1_stored_value_2,
@@ -5553,10 +5600,12 @@ module reservation_station #(
           i_repair_valid_5,
           src2_cdb_pend[entry]
       );
-      assign src2_delivery_sel = {RepairBanks{indexed_src2_write_sel[entry][5:4]}};
+      assign src2_dispatch_sel = {WriteBanks{indexed_src2_write_sel[entry][1:0]}};
+      assign src2_delivery_sel = {WriteBanks{indexed_src2_write_sel[entry][5:4]}};
 `endif
       assign indexed_src2_write_data[entry] = indexed_write_value(
-          indexed_src2_write_sel[entry][3:0],
+          src2_dispatch_sel,
+          indexed_src2_write_sel[entry][3:2],
           src2_delivery_sel,
           dispatch_src2_stored_value,
           dispatch_src2_stored_value_2,
@@ -5574,8 +5623,11 @@ module reservation_station #(
         wire ready, pending, repair1, repair2;
         wire [ReorderBufferTagWidth-1:0] tag;
         wire [5:0] selected;
-        localparam int unsigned Banks = source_index == 2 ? 1 : RepairBanks;
-        (* keep = "true" *) wire [2*Banks-1:0] delivery_sel;
+        localparam int unsigned RepairBanks = DUAL_ISSUE && source_index < 2 ? WriteBanks : 1;
+        localparam int unsigned DispatchBanks = LocalTagWrites ? WriteBanks : 1;
+        (* keep = "true" *) wire [2*RepairBanks-1:0] delivery_sel;
+        (* keep = "true" *) wire [2*DispatchBanks-1:0] dispatch_sel;
+        assign selected[1:0] = dispatch_sel[1:0];
         assign selected[5:4] = delivery_sel[1:0];
         wire live0 = i_cdb.valid && tag == i_cdb.tag;
         wire live1 = i_cdb_2.valid && tag == i_cdb_2.tag;
@@ -5598,7 +5650,8 @@ module reservation_station #(
           assign repair2 = i_repair_valid_4;
           assign tag = rs_src1_tag[entry];
           assign indexed_src1_write_sel[entry] = selected;
-          assign src1_delivery_sel = delivery_sel;
+          assign src1_delivery_sel = {(WriteBanks/RepairBanks){delivery_sel}};
+          assign src1_dispatch_sel = {(WriteBanks/DispatchBanks){dispatch_sel}};
         end else if (source_index == 1) begin : gen_source2
           assign ready = rs_src2_ready[entry];
           assign pending = src2_cdb_pend[entry];
@@ -5606,7 +5659,8 @@ module reservation_station #(
           assign repair2 = i_repair_valid_5;
           assign tag = rs_src2_tag[entry];
           assign indexed_src2_write_sel[entry] = selected;
-          assign src2_delivery_sel = delivery_sel;
+          assign src2_delivery_sel = {(WriteBanks/RepairBanks){delivery_sel}};
+          assign src2_dispatch_sel = {(WriteBanks/DispatchBanks){dispatch_sel}};
         end else begin : gen_source3
           assign ready = rs_src3_ready_q[entry];
           assign pending = src3_cdb_pend[entry];
@@ -5619,8 +5673,23 @@ module reservation_station #(
         if (BROADCAST_FREE_SOURCE_VALUES) begin : gen_prefill
           // The dispatch masks already exclude occupied rows, the
           // only rows that can take a live broadcast or a repair.
-          assign selected[0] = !pending && indexed_dispatch1_write[entry];
-          assign selected[1] = !pending && indexed_dispatch2_write[entry];
+          if (LocalTagWrites) begin : gen_row
+            // Slot 2 owns the chosen row. Neither prefill can take a
+            // resident row or displace a pending delivery.
+            for (genvar bank = 0; bank < DispatchBanks; bank++) begin : gen_dispatch_bank
+              (* dont_touch = "true" *) LUT3 #(.INIT(8'h01)) u_dispatch1 (
+                  .I0(tag_write_2[entry]), .I1(rs_valid[entry]), .I2(pending),
+                  .O(dispatch_sel[2*bank])
+              );
+              (* dont_touch = "true" *) LUT3 #(.INIT(8'h02)) u_dispatch2 (
+                  .I0(tag_write_2[entry]), .I1(rs_valid[entry]), .I2(pending),
+                  .O(dispatch_sel[2*bank+1])
+              );
+            end
+          end else begin : gen_single
+            assign dispatch_sel[0] = !pending && indexed_dispatch1_write[entry];
+            assign dispatch_sel[1] = !pending && indexed_dispatch2_write[entry];
+          end
         end else begin : gen_indexed
 `endif
         (* keep = "true" *) wire resident_live;
@@ -5635,20 +5704,22 @@ module reservation_station #(
         assign repair1_blocks = resident_wait && repair_slot1_target_q[entry];
         (* keep = "true" *) wire repair2_blocks;
         assign repair2_blocks = resident_wait && repair_slot2_target_q[entry];
-        (* dont_touch = "true" *) LUT5 #(.INIT(32'h002a2a2a)) u_dispatch1 (
-            .I0(dispatch1_possible), .I1(repair1_blocks), .I2(repair1),
-            .I3(repair2_blocks), .I4(repair2), .O(selected[0])
-        );
-        (* dont_touch = "true" *) LUT5 #(.INIT(32'h002a2a2a)) u_dispatch2 (
-            .I0(dispatch2_possible), .I1(repair1_blocks), .I2(repair1),
-            .I3(repair2_blocks), .I4(repair2), .O(selected[1])
-        );
+        for (genvar bank = 0; bank < DispatchBanks; bank++) begin : gen_dispatch_bank
+          (* dont_touch = "true" *) LUT5 #(.INIT(32'h002a2a2a)) u_dispatch1 (
+              .I0(dispatch1_possible), .I1(repair1_blocks), .I2(repair1),
+              .I3(repair2_blocks), .I4(repair2), .O(dispatch_sel[2*bank])
+          );
+          (* dont_touch = "true" *) LUT5 #(.INIT(32'h002a2a2a)) u_dispatch2 (
+              .I0(dispatch2_possible), .I1(repair1_blocks), .I2(repair1),
+              .I3(repair2_blocks), .I4(repair2), .O(dispatch_sel[2*bank+1])
+          );
+        end
 `ifdef FROST_RVY
         end
 `endif
         assign selected[2] = !pending && resident_wait && live0;
         assign selected[3] = !pending && resident_wait && !live0 && live1;
-        for (genvar bank = 0; bank < Banks; bank++) begin : gen_repair_bank
+        for (genvar bank = 0; bank < RepairBanks; bank++) begin : gen_repair_bank
           (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_repair1 (
               .I0(pending1), .I1(repair1_possible), .I2(repair1), .O(delivery_sel[2*bank])
           );
@@ -5676,8 +5747,9 @@ module reservation_station #(
         );
 `endif
         assign indexed_src3_write_data[entry] = indexed_write_value(
-            indexed_src3_write_sel[entry][3:0],
-            {RepairBanks{indexed_src3_write_sel[entry][5:4]}},
+            {WriteBanks{indexed_src3_write_sel[entry][1:0]}},
+            indexed_src3_write_sel[entry][3:2],
+            {WriteBanks{indexed_src3_write_sel[entry][5:4]}},
             dispatch_src3_stored_value,
             dispatch_src3_stored_value_2,
             i_cdb.value,
@@ -5741,7 +5813,19 @@ module reservation_station #(
       end
     end
 
-    if (data_write_1_en) begin
+    if (LocalTagWrites) begin
+      for (int row = 0; row < DEPTH; row++) begin
+        // Both slots may prefill the first row. The second slot wins.
+        if (tag_write_1[row] || tag_write_2[row]) begin
+          rs_rob_tag[row] <= tag_write_2[row] ? dispatch_rob_tag_2 : dispatch_rob_tag;
+          rs_src1_tag[row] <= tag_write_2[row] ? dispatch_src1_tag_2 : dispatch_src1_tag;
+          rs_src2_tag[row] <= tag_write_2[row] ? dispatch_src2_tag_2 : dispatch_src2_tag;
+          rs_is_branch_class[row] <= tag_write_2[row] ?
+              dispatch_is_branch_class_2 : dispatch_is_branch_class;
+          rs_is_divide[row] <= tag_write_2[row] ? dispatch_is_divide_2 : dispatch_is_divide;
+        end
+      end
+    end else if (data_write_1_en) begin
       rs_rob_tag[free_idx] <= dispatch_rob_tag;
       rs_is_branch_class[free_idx] <= dispatch_is_branch_class;
       rs_is_divide[free_idx] <= dispatch_is_divide;
@@ -5764,7 +5848,7 @@ module reservation_station #(
 
     // Dispatch resolves intra-bundle RAW dependencies before either slot
     // reaches the station.
-    if (data_write_2_en) begin
+    if (!LocalTagWrites && data_write_2_en) begin
       rs_rob_tag[alloc_idx_2] <= dispatch_rob_tag_2;
       rs_is_branch_class[alloc_idx_2] <= dispatch_is_branch_class_2;
       rs_is_divide[alloc_idx_2] <= dispatch_is_divide_2;
