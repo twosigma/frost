@@ -151,7 +151,7 @@ async def startup_response_state_waits_for_reset(dut: Any) -> None:
         "r_valid_q": 0,
         "b_valid_q": 1,
         "b_id_q": 34,
-        "response_held_q": 0,
+        "select_b": 1,
         "prefer_b_q": 1,
     }.items():
         getattr(master, name).value = Immediate(value)

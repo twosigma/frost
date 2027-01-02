@@ -188,7 +188,7 @@ and merges the written bytes for a store. The master discards the stale
 ID 32 R or B response and waits for any remaining stale IDs before issuing
 new hart traffic.
 
-Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
+Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration records the winning channel as the buffers refill. A stall holds that choice even if the other channel arrives. A one-hot copy selects the uncached response flags. The read-publication flag qualifies fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
 The R-data payload write condition uses incoming RVALID and either buffer
 vacancy or selected-read readiness. Captures during reset or for unowned

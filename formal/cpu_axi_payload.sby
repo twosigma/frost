@@ -18,7 +18,7 @@ chparam -set DATA_BYTES 64 -set ID_BITS 6 cpu_axi_master
 hierarchy -top cpu_axi_master
 script free_undefined.ys
 prep -top cpu_axi_master -flatten
-select -assert-count 1 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i

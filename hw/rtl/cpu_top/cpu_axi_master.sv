@@ -285,36 +285,44 @@ module cpu_axi_master #(
   logic [DATA_BYTES*8-1:0] r_data_q;
   logic [1:0] r_status_q, b_status_q;
   logic prefer_b_q = RandomStart ? 'x : 1'b0;
-  logic select_b;
-  // Lock the selected response while the CPU applies backpressure. A newly
-  // arriving response on the other channel must not change the visible ID.
-  logic response_held_q = RandomStart ? 'x : 1'b0;
-  logic held_select_b_q;
-  assign select_b = response_held_q ? held_select_b_q : (b_valid_q && (!r_valid_q || prefer_b_q));
+  // Choose the next visible response on the edge that fills the buffers.
+  // A stall locks the choice even if the other buffer fills. When advancing,
+  // the unselected channel survives and either vacant channel can refill.
+  // The uncached turnover flags use a local one-hot copy of the choice.
+  logic select_b = RandomStart ? 'x : 1'b0;
+  (* dont_touch = "true" *) logic turnover_b_q = RandomStart ? 'x : 1'b0;
+  logic turnover_r_q = RandomStart ? 'x : 1'b0;
+  wire next_r = (r_valid_q && select_b) || (i_axi_rvalid && r_known);
+  wire next_b = (b_valid_q && !select_b) || (i_axi_bvalid && b_known);
+  wire next_prefer_b = o_resp_valid ? !select_b : prefer_b_q;
+  wire choose_b = next_b && (!next_r || next_prefer_b);
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_axi_rst) begin
+      select_b <= 1'b0;
+      turnover_b_q <= 1'b0;
+      turnover_r_q <= 1'b0;
+    end else if (!o_resp_valid || i_resp_ready) begin
+      select_b <= choose_b;
+      turnover_b_q <= choose_b;
+      turnover_r_q <= next_r && !choose_b;
+    end
+  end
   assign o_resp_valid = r_valid_q || b_valid_q;
   assign o_resp_write = select_b;
   assign o_resp_id = select_b ? b_id_q : r_id_q;
   assign o_resp_rdata = select_b ? '0 : r_data_q;
   assign o_resp_status = select_b ? b_status_q : r_status_q;
-  // Factor read publication before the shared payload mux. A held response
-  // uses its saved channel; otherwise a read wins unless B has priority.
-  assign o_read_resp_valid = response_held_q ? ((r_valid_q || b_valid_q) && !held_select_b_q) :
-      (r_valid_q && (!b_valid_q || !prefer_b_q));
+  assign o_read_resp_valid = o_resp_valid && !select_b;
   assign o_read_resp_id = r_id_q;
   assign o_read_resp_rdata = r_data_q;
   assign o_read_resp_status = r_status_q;
   assign o_read_resp_capture = r_fire && r_known;
-  // The same functions as o_resp_valid && o_resp_id == FLAG_RESP_ID, and
-  // that with o_resp_status == OKAY, compared per channel before the select
-  // and kept apart from the widely loaded response valid.
-  (* keep = "true" *) logic resp_valid_id, resp_ok_id;
-  assign resp_valid_id = (r_valid_q || b_valid_q) &&
-      (select_b ? (b_id_q == ID_BITS'(FLAG_RESP_ID)) : (r_id_q == ID_BITS'(FLAG_RESP_ID)));
-  assign resp_ok_id = (r_valid_q || b_valid_q) &&
-      (select_b ? (b_id_q == ID_BITS'(FLAG_RESP_ID)) && (b_status_q == 2'b00) :
-                  (r_id_q == ID_BITS'(FLAG_RESP_ID)) && (r_status_q == 2'b00));
-  assign o_resp_valid_id = resp_valid_id;
-  assign o_resp_ok_id = resp_ok_id;
+  // Decode each buffer's ID and status independently. Neither turnover
+  // signal needs the shared response valid or the wide data select.
+  wire flag_b = turnover_b_q && b_id_q == ID_BITS'(FLAG_RESP_ID);
+  wire flag_r = turnover_r_q && r_id_q == ID_BITS'(FLAG_RESP_ID);
+  assign o_resp_valid_id = flag_b || flag_r;
+  assign o_resp_ok_id = (flag_b && b_status_q == 2'b00) || (flag_r && r_status_q == 2'b00);
   assign resp_fire = o_resp_valid && i_resp_ready;
   // The fabric outlives i_rst, so a response drains through it.
   assign o_axi_rready = !i_axi_rst && (i_rst || !r_valid_q || (resp_fire && !select_b));
@@ -333,10 +341,7 @@ module cpu_axi_master #(
       r_valid_q <= 1'b0;
       b_valid_q <= 1'b0;
       prefer_b_q <= 1'b0;
-      response_held_q <= 1'b0;
     end else begin
-      response_held_q <= o_resp_valid && !i_resp_ready;
-      if (o_resp_valid && !i_resp_ready) held_select_b_q <= select_b;
       if (resp_fire) begin
         busy_q[o_resp_id] <= 1'b0;
         prefer_b_q <= !select_b;
@@ -506,12 +511,23 @@ module cpu_axi_master #(
   end
 
 `ifdef CPU_AXI_PAYLOAD_PROOF
+  // Independent reference using the resident channels and last winner.
+  logic f_stalled_q, f_winner_q;
+  wire f_select_b = f_stalled_q ? f_winner_q : (b_valid_q && (!r_valid_q || prefer_b_q));
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_axi_rst) f_stalled_q <= 1'b0;
+    else f_stalled_q <= o_resp_valid && !i_resp_ready;
+    f_winner_q <= f_select_b;
+  end
   logic f_payload_reset_seen_q = 1'b0;
   logic [DATA_BYTES*8-1:0] f_owned_payload_q;
   always_ff @(posedge i_clk) begin
     if (i_rst || i_axi_rst) f_payload_reset_seen_q <= 1'b1;
     if (!i_rst && !i_axi_rst && r_fire && r_known) f_owned_payload_q <= i_axi_rdata;
     if (f_payload_reset_seen_q) begin
+      p_response_choice :
+      assert (select_b == f_select_b && turnover_b_q == f_select_b &&
+              turnover_r_q == (o_resp_valid && !f_select_b));
       if (r_valid_q) begin
         p_owned_read_payload : assert (r_data_q == f_owned_payload_q);
       end

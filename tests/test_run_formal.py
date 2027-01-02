@@ -2446,7 +2446,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cpu_axi_payload.sby",
-        "Occupied read-buffer payload equals owned-response capture through reset and backpressure",
+        "Read payload and response selection through reset, replacement and backpressure",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
