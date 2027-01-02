@@ -21,7 +21,8 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# Original idle control, including repeated request qualification.
+# Original idle control with repeated request qualification. Drive the
+# response selectors together in both versions.
 LEGACY_IDLE = """\
         S_IDLE: begin
           // Capture the idle lookup metadata unconditionally so the request
@@ -36,7 +37,7 @@ LEGACY_IDLE = """\
           if (i_req_valid && o_req_ready) begin
             if (spec_hit_req) begin
               if (any_hit_all) begin
-                hit_resp_valid_q <= 1'b1;
+                {hit_select_q, hit_resp_valid_q} <= '1;
                 state_q <= S_IDLE;
               end else begin
                 state_q <= i_ptw_req_ready ? S_WAIT : S_FWD;

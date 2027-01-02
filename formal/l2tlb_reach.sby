@@ -21,7 +21,7 @@ small: chparam -set SETS 2 -set WAYS 2 -set SP_ENTRIES 2 l2tlb
 hierarchy -top l2tlb
 script free_undefined.ys
 prep -top l2tlb
-select -assert-count 13 t:$check r:FLAVOR=assert %i
+select -assert-count 15 t:$check r:FLAVOR=assert %i
 small: select -assert-count 27 t:$check r:FLAVOR=cover %i
 production: select -assert-count 26 t:$check r:FLAVOR=cover %i
 production: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_retry_walk c:c_global_retry c:c_two_answers c:c_discard_wait %u %u %u %d

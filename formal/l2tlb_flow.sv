@@ -85,6 +85,8 @@ module l2tlb_walk_history (
     input logic o_req_ready,
 `ifdef L2TLB_CANCEL_PROOF
     input logic in_walk,
+    input logic hit_resp_valid_q,
+    input logic [2:0] hit_select_q,
 `endif
     input logic o_resp_valid
 );
@@ -98,6 +100,7 @@ module l2tlb_walk_history (
   end
   always_ff @(posedge i_clk) begin
     started <= 1'b1;
+    if (started) p_hit_select_copies : assert (hit_select_q == {3{hit_resp_valid_q}});
     if (started && !i_rst) p_in_walk : assert (pending_q == in_walk);
   end
 `endif
