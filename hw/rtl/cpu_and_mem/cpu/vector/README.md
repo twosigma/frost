@@ -692,7 +692,9 @@ the full products from the same multipliers.
 
 `vec_red_unit` accepts one reduction beat per cycle at a fixed SEW. At two
 or four lanes, the caller spaces steps that change SEW so their exit cycles
-increase strictly. Each reduction node computes at its own width.
+increase strictly. Each reduction node computes at its own width. The same
+selector passes a lone active operand through the node and picks the winner
+of a minimum or maximum comparison. An empty pair stays inactive.
 `vec_mask_unit` handles 64-bit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before

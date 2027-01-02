@@ -14,7 +14,7 @@
 
 """Check vec_red_unit against a Python model of each reduction.
 
-Widening limits and random reductions run in bursts with bubbles. Each step's
+Mask pairs, widening limits and random data run in bursts with bubbles. Each step's
 running value is compared at its SEW-dependent pipeline latency after the cycle
 that takes it (fixed 5 cycles for LANES=1; 2..5 cycles for LANES=2 and 3..5
 cycles for LANES=4). Inactive elements must act as the operation's identity,
@@ -105,7 +105,7 @@ def word_value(rng: random.Random, lanes: int = 1) -> int:
 
 @cocotb.test()
 async def test_vec_red_unit_random(dut: Any) -> None:
-    """Check widened sums across masked beats, then random reductions."""
+    """Check both inputs of each tree level, widening limits and random data."""
     lanes = len(dut.i_word) // 64
     act_bits = 8 * lanes
     act_full = (1 << act_bits) - 1
@@ -137,6 +137,25 @@ async def test_vec_red_unit_random(dut: Any) -> None:
             results = reduce_steps(op, sew, init, steps, lanes)
             for j, ((word, act), acc) in enumerate(zip(steps, results)):
                 feed.append((j == 0, op, sew, word, act, init, acc))
+
+    # Put the signed minimum and maximum in opposite subtrees at each
+    # level. Their unsigned order is reversed. Exercise both pass-through
+    # directions, an empty pair and the operation on both values.
+    for sew in range(4):
+        w = 8 << sew
+        top = 1 << (w - 1)
+        ones = 2 * top - 1
+        seeds = {"AND": ones, "MIN": top - 1, "MAX": top, "MINU": ones}
+        for level in range((64 * lanes // w).bit_length() - 1):
+            other = 1 << level
+            word = top | ((top - 1) << (other * w))
+            for op in OPS:
+                if sew == 3 and op in ("WSUM", "WSUMU"):
+                    continue
+                init = seeds.get(op, 0)
+                for act in (0, 1, 1 << other, 1 | (1 << other)):
+                    acc = reduce_steps(op, sew, init, [(word, act)], lanes)[0]
+                    feed.append((True, op, sew, word, act, init, acc))
 
     names = list(OPS)
     for i in range(1500):
