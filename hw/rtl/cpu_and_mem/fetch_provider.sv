@@ -65,6 +65,11 @@
  * DIRECT_LOOKUP instead uses that storage as a direct-mapped instruction
  * cache, read directly when forming a window. Successful fills remain there
  * until conflict replacement or invalidation; there is no copy/eviction step.
+ * For direct Normal memory the response, its predecode, physical identity,
+ * error ownership and discard state travel together for one clock before
+ * installation. The engine stays occupied through that clock. A concurrent
+ * invalidate drops the line at either edge. Resident hits use the arrays
+ * directly. Strict uncached requests bypass the return register.
  * Ordinary fills remain parity-mapped. After a published xRET, a registered
  * xRET retarget (i_retarget && i_xret_retarget) spends the hint to arm refill
  * priority, letting a missing cached demand use the idle opposite engine while
@@ -449,7 +454,7 @@ module fetch_provider #(
   logic [LineBits-1:0] vs_data_q[VictimLines];
   logic [LineSbBits-1:0] vs_sb_q[VictimLines];
   // Normal-memory fills never borrow an engine. Its parity selects a
-  // separate write port, so the returning ID gates the write but does
+  // separate write port, so the saved ID gates the write but does
   // not select the payload RAM address. Cached xRET fills can borrow.
   localparam bit SplitBanks = DIRECT_LOOKUP && !CACHED_PROVIDER &&
       VICTIM_LINES >= 4 && LINE_BYTES == 32;
@@ -1134,21 +1139,54 @@ module fetch_provider #(
   assign o_line_req_id     = LINE_ID_BITS'(req_sel);
   assign o_perf_miss_stall = perf_miss_stall_q;
 
-  // Response routing by the echoed id (the slot number).
-  logic resp_slot;
-  assign resp_slot = i_line_resp_id[0];
-
-  // Decode the response combinationally and register its sideband with the line.
-  logic [LineSbBits-1:0] fill_sideband;
+  localparam bit RegisterReturn = DIRECT_LOOKUP && !CACHED_PROVIDER;
+  wire input_slot = i_line_resp_id[0];
+  logic [LineSbBits-1:0] input_sideband;
   imem_predecode_line #(
       .LINE_BYTES(LINE_BYTES)
   ) fill_predecode (
       .i_line(i_line_resp_rdata),
-      .o_sideband(fill_sideband)
+      .o_sideband(input_sideband)
   );
 
+  logic resp_valid, resp_slot, resp_error, resp_discard, resp_owned;
+  logic [LineAddrBits-1:0] resp_line;
+  logic [LineBits-1:0] resp_data;
+  logic [LineSbBits-1:0] fill_sideband;
+  if (RegisterReturn) begin : gen_normal_return
+    // The slot cannot be reused until the packet drains. Discard is a
+    // sticky per-request epoch, so even repeated fences cannot wrap it.
+    logic owned_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) resp_valid <= 1'b0;
+      else resp_valid <= i_line_resp_valid;
+      if (i_line_resp_valid) begin
+        resp_slot <= input_slot;
+        resp_error <= i_line_resp_error;
+        resp_line <= fill_line_q[input_slot];
+        resp_data <= i_line_resp_rdata;
+        fill_sideband <= input_sideband;
+        resp_discard <= fill_discard_q[input_slot] || i_invalidate;
+        owned_q <= fill_error_owned[input_slot];
+      end
+    end
+    // Apply the same abandonment rule as a resident fault record. A
+    // response discarded on arrival cannot gain an owner on the next PC.
+    assign resp_owned = owned_q && !retarget_now &&
+        (!ask_load || !i_pa_valid || resp_line == load_cand_line[resp_line[0]]);
+  end else begin : gen_direct_return
+    assign resp_valid = i_line_resp_valid;
+    assign resp_slot = input_slot;
+    assign resp_error = i_line_resp_error;
+    assign resp_line = fill_line_q[input_slot];
+    assign resp_data = i_line_resp_rdata;
+    assign fill_sideband = input_sideband;
+    assign resp_discard = fill_discard_q[input_slot];
+    assign resp_owned = fill_error_owned[input_slot];
+  end
+
   // Engine next state, shared by the engine registers and the per-group
-  // copies of busy and discard below. A response ends its engine's fill. An
+  // copies of busy and discard below. Draining a response ends its fill. An
   // invalidate marks in-flight fills discarded: the line port has no abort,
   // so they complete, but their pre-invalidate data must not re-validate a
   // slot.
@@ -1162,9 +1200,9 @@ module fetch_provider #(
   logic [1:0] fill_discard_next;
   always_comb begin
     for (int p = 0; p < 2; p++) begin
-      resp_for_slot[p] = i_line_resp_valid && (resp_slot == 1'(p));
+      resp_for_slot[p] = resp_valid && (resp_slot == 1'(p));
       keep_retarget_error[p] = ENABLE_RESPONSE_ERRORS && same_request &&
-          resp_for_slot[p] && i_line_resp_error && fill_busy_q[p] && fill_sent_q[p] &&
+          resp_for_slot[p] && resp_error && fill_busy_q[p] && fill_sent_q[p] &&
           !fill_discard_q[p] && fill_error_held[p] && fill_error_live[p] &&
           (cand_is_line0[p] || (ask_straddle_q && !ask_fault1_q && !i_fault1));
       fill_busy_next[p] = fill_busy_q[p] ? !resp_for_slot[p] : want_fill[p];
@@ -1210,9 +1248,8 @@ module fetch_provider #(
               // An owned demand error still publishes even on a same-edge
               // retarget. An abandoned error drains without retaining a
               // fault for a later visit; successful lines remain cacheable.
-              slot_valid_q[p] <= !ENABLE_RESPONSE_ERRORS || !i_line_resp_error ||
-                  fill_error_owned[p];
-              slot_error_q[p] <= ENABLE_RESPONSE_ERRORS && i_line_resp_error;
+              slot_valid_q[p] <= !ENABLE_RESPONSE_ERRORS || !resp_error || fill_error_owned[p];
+              slot_error_q[p] <= ENABLE_RESPONSE_ERRORS && resp_error;
             end
           end
         end
@@ -1225,13 +1262,13 @@ module fetch_provider #(
       end
       // Direct-cache fault records remain indexed by physical line parity,
       // independently of the engine serving a borrowed demand.
-      if (DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS && i_line_resp_valid &&
-          fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] && !i_invalidate &&
-          i_line_resp_error && fill_error_owned[resp_slot]) begin
+      if (DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS && resp_valid &&
+          fill_busy_q[resp_slot] && !resp_discard && !i_invalidate &&
+          resp_error && resp_owned) begin
         // An unrelated success or abandoned error must not overwrite a live
         // demand fault when both engines happen to carry the same parity.
-        slot_valid_q[fill_line_q[resp_slot][0]] <= 1'b1;
-        slot_error_q[fill_line_q[resp_slot][0]] <= 1'b1;
+        slot_valid_q[resp_line[0]] <= 1'b1;
+        slot_error_q[resp_line[0]] <= 1'b1;
       end
     end
   end
@@ -1265,24 +1302,25 @@ module fetch_provider #(
       end
     end
   end
-  // Split direct-mode fault-tag write enables by physical line parity, with
-  // ask_load selecting pre-compared live/held ownership at the final stage.
+  // Fault tags follow physical parity. Cached responses select the
+  // live or held owner. Normal also checks ownership through drain.
   wire direct_err_resp = DIRECT_LOOKUP && ENABLE_RESPONSE_ERRORS &&
-      grp_install[resp_slot][TagGroup] && i_line_resp_error;
+      grp_install[resp_slot][TagGroup] && resp_error;
   wire direct_err_live = fill_error_live[resp_slot];
   wire direct_err_held = fill_error_held[resp_slot];
   (* max_fanout = 16 *) logic [1:0] direct_err_slot_we;
   for (genvar p = 0; p < 2; p++) begin : gen_direct_err_slot_we
-    wire direct_err_for_p = direct_err_resp && (fill_line_q[resp_slot][0] == 1'(p));
+    wire direct_err_for_p = direct_err_resp && (resp_line[0] == 1'(p));
     assign direct_err_slot_we[p] =
-        direct_err_for_p && (ask_load ? direct_err_live : direct_err_held);
+        direct_err_for_p && (RegisterReturn ? resp_owned :
+                             (ask_load ? direct_err_live : direct_err_held));
   end
   always_ff @(posedge i_clk) begin
     for (int p = 0; p < 2; p++) begin
       for (int w = 0; w < WordsPerLine; w++) begin
         if (grp_install[p][w]) begin
           slot_data_q[p][w*32+:32] <= grp_busy_q[p][w] ?
-              i_line_resp_rdata[w*32+:32] : vs_data_q[vs_hit_idx[p]][w*32+:32];
+              resp_data[w*32+:32] : vs_data_q[vs_hit_idx[p]][w*32+:32];
           slot_sb_q[p][w*SbWidth+:SbWidth] <= grp_busy_q[p][w] ?
               fill_sideband[w*SbWidth+:SbWidth] : vs_sb_q[vs_hit_idx[p]][w*SbWidth+:SbWidth];
         end
@@ -1291,7 +1329,7 @@ module fetch_provider #(
       if (!DIRECT_LOOKUP && (grp_install[p][TagGroup] || keep_retarget_error[p])) begin
         slot_line_q[p] <= grp_busy_q[p][TagGroup] ? fill_line_q[p] : cand_line[p];
       end
-      if (direct_err_slot_we[p]) slot_line_q[p] <= fill_line_q[resp_slot];
+      if (direct_err_slot_we[p]) slot_line_q[p] <= resp_line;
     end
   end
 
@@ -1319,7 +1357,7 @@ module fetch_provider #(
   always_comb begin
     for (int p = 0; p < 2; p++) begin
       slot_write[p] = copy_now[p] ||
-          (i_line_resp_valid && (resp_slot == 1'(p)) && !fill_discard_q[p] && !invalidate);
+          (resp_valid && (resp_slot == 1'(p)) && !fill_discard_q[p] && !invalidate);
     end
   end
 
@@ -1363,10 +1401,12 @@ module fetch_provider #(
       vs_free_found ? vs_free_idx : vs_wr_ptr_q;
 
   logic direct_fill;
-  assign direct_fill = i_line_resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
-      !fill_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
-  // Each Normal payload half has a local ready term. The response ID
-  // gates a complete write, without selecting the other engine's state.
+  assign direct_fill = resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
+      !resp_discard && !(ENABLE_RESPONSE_ERRORS && resp_error);
+  // Both halves see the saved data and predecode. Only the draining
+  // engine writes, even when another ID arrives on this edge. Its row
+  // stays locked and its local discard copies include any fence up to
+  // receipt. Invalidation on the drain edge still cancels every write.
   // The unsplit tag and the cached provider keep their shared port.
   wire [SlotGroups-1:0] direct_install;
   wire [1:0][WordsPerLine-1:0] half_install;
@@ -1375,15 +1415,16 @@ module fetch_provider #(
       for (genvar p = 0; p < 2; p++) begin : gen_half
         (* keep = "true" *) logic ready;
         assign ready = grp_busy_q[p][g] && !grp_discard_q[p][g] && fill_sent_q[p] &&
-            !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
+            !(ENABLE_RESPONSE_ERRORS && resp_error);
         assign half_install[p][g] = ready && resp_for_slot[p] && !i_invalidate;
       end
       assign direct_install[g] = half_install[0][g] || half_install[1][g];
     end else begin : gen_shared_port
       (* keep = "true" *) logic ready;
-      assign ready = grp_busy_q[resp_slot][g] && !grp_discard_q[resp_slot][g] &&
-          fill_sent_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
-      assign direct_install[g] = ready && i_line_resp_valid && !i_invalidate;
+      assign ready = grp_busy_q[resp_slot][g] &&
+          !(RegisterReturn ? resp_discard : grp_discard_q[resp_slot][g]) &&
+          fill_sent_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && resp_error);
+      assign direct_install[g] = ready && resp_valid && !i_invalidate;
       if (g < TagGroup) begin : gen_idle_halves
         assign half_install[0][g] = 1'b0;
         assign half_install[1][g] = 1'b0;
@@ -1398,27 +1439,26 @@ module fetch_provider #(
       for (int w = 0; w < WordsPerLine; w++) begin
         if (SplitBanks) begin
           if (half_install[0][w]) begin
-            direct_data_q[w][fill_line_q[0][RowBits:1]] <= i_line_resp_rdata[w*32+:32];
+            direct_data_q[w][fill_line_q[0][RowBits:1]] <= resp_data[w*32+:32];
             direct_sb_q[w][fill_line_q[0][RowBits:1]]   <= fill_sideband[w*SbWidth+:SbWidth];
           end
           if (half_install[1][w]) begin
-            odd_data_q[w][fill_line_q[1][RowBits:1]] <= i_line_resp_rdata[w*32+:32];
+            odd_data_q[w][fill_line_q[1][RowBits:1]] <= resp_data[w*32+:32];
             odd_sb_q[w][fill_line_q[1][RowBits:1]]   <= fill_sideband[w*SbWidth+:SbWidth];
           end
         end else if (direct_install[w]) begin
-          direct_data_q[w][fill_line_q[resp_slot][RowBits-1:0]] <= i_line_resp_rdata[w*32+:32];
-          direct_sb_q[w][fill_line_q[resp_slot][RowBits-1:0]] <= fill_sideband[w*SbWidth+:SbWidth];
+          direct_data_q[w][resp_line[RowBits-1:0]] <= resp_data[w*32+:32];
+          direct_sb_q[w][resp_line[RowBits-1:0]]   <= fill_sideband[w*SbWidth+:SbWidth];
         end
       end
-      if (direct_install[TagGroup])
-        vs_line_q[fill_line_q[resp_slot][DirectIndexBits-1:0]] <= fill_line_q[resp_slot];
+      if (direct_install[TagGroup]) vs_line_q[resp_line[DirectIndexBits-1:0]] <= resp_line;
     end
     if (i_rst || invalidate) begin
       vs_valid_q  <= '0;
       vs_wr_ptr_q <= '0;
     end else if (DIRECT_LOOKUP) begin
       if (direct_fill) begin
-        vs_valid_q[fill_line_q[resp_slot][DirectIndexBits-1:0]] <= 1'b1;
+        vs_valid_q[resp_line[DirectIndexBits-1:0]] <= 1'b1;
       end
     end else begin
       // Release first so a same-cycle store write to that entry wins, for the
@@ -1506,6 +1546,17 @@ module fetch_provider #(
     end
   end
 
+  // The fabric cannot be stalled. Every sampled response must release
+  // exactly one engine on the following edge, unless reset intervenes.
+  if (RegisterReturn) begin : gen_check_normal_return
+    logic [1:0] expected_drain_q;
+    always_ff @(posedge i_clk) begin
+      if (ask_line_next_armed_q && !i_rst)
+        p_normal_drain : assert (resp_for_slot == expected_drain_q);
+      expected_drain_q <= i_rst || !i_line_resp_valid ? 2'b00 : 2'b01 << input_slot;
+    end
+  end
+
   // Protocol checks (simulation only).
   always_ff @(posedge i_clk) begin
     if (ask_line_next_armed_q && !i_rst) begin
@@ -1517,12 +1568,14 @@ module fetch_provider #(
         $error("fetch_provider: line response id %0d (expected 0 or 1)", i_line_resp_id);
 `endif
       end
-      if (i_line_resp_valid && !(fill_busy_q[resp_slot] && fill_sent_q[resp_slot])) begin
+      if (i_line_resp_valid && (!(fill_busy_q[input_slot] && fill_sent_q[input_slot]) ||
+          (RegisterReturn && resp_valid && input_slot == resp_slot))) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
-        else $error("fetch_provider: line response for slot %0d with no fill in flight", resp_slot);
+        else
+          $error("fetch_provider: line response for slot %0d with no fill in flight", input_slot);
 `else
-        $error("fetch_provider: line response for slot %0d with no fill in flight", resp_slot);
+        $error("fetch_provider: line response for slot %0d with no fill in flight", input_slot);
 `endif
       end
       if (!invalidate) begin
@@ -1627,6 +1680,8 @@ module fetch_provider #(
 `ifdef FETCH_DIRECT_CAPTURE_PROOF
   // Compare grouped writes with a whole-line reference, including invalid
   // entries after their first write. The watched index is arbitrary and constant.
+  // This boundary starts at installation. The store proof separately
+  // checks each delayed packet against its accepted command and raw response.
   (* anyconst *) logic [DirectIndexBits-1:0] f_direct_index;
   logic f_direct_past_valid = 1'b0;
   logic f_direct_ref_valid;
@@ -1652,7 +1707,8 @@ module fetch_provider #(
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
 `ifndef FETCH_ACCEPTED
-      assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+      assume (fill_busy_q[input_slot] && fill_sent_q[input_slot] &&
+              !(RegisterReturn && resp_valid && input_slot == resp_slot));
 `endif
     end
     if (i_rst) begin
@@ -1665,12 +1721,12 @@ module fetch_provider #(
     end
     if (i_rst || i_invalidate) begin
       f_direct_ref_valid <= 1'b0;
-    end else if (i_line_resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
-        !f_direct_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error) &&
+    end else if (resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
+        !f_direct_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && resp_error) &&
         fill_line_q[resp_slot][DirectIndexBits-1:0] == f_direct_index) begin
       f_direct_ref_valid   <= 1'b1;
       f_direct_ref_written <= 1'b1;
-      f_direct_ref_payload <= {fill_line_q[resp_slot], i_line_resp_rdata, fill_sideband};
+      f_direct_ref_payload <= {fill_line_q[resp_slot], resp_data, fill_sideband};
     end
     if (f_direct_past_valid) begin
       assert (fill_discard_q == f_direct_discard_q);
@@ -1681,7 +1737,7 @@ module fetch_provider #(
       if (!i_rst && $past(!i_rst && (i_retarget || i_invalidate)))
         assert ((fill_busy_q & ~$past(fill_busy_q)) == '0);
       cover (!i_rst && i_retarget && |(fill_busy_q & ~fill_sent_q));
-      cover (!i_rst && i_retarget && i_line_resp_valid && fill_sent_q[resp_slot]);
+      cover (!i_rst && i_retarget && resp_valid && fill_sent_q[resp_slot]);
       assert (vs_valid_q[f_direct_index] == f_direct_ref_valid);
       // Full stored tags are the lookup reference. A valid entry's low
       // line bits identify its write index.
@@ -1723,7 +1779,7 @@ module fetch_provider #(
       assert (ddr_sb1 == direct_sideband(int'(word1_pos[WordSelBits-1:0]), direct_idx1));
       cover (i_invalidate && direct_fill);
       cover (i_rst && direct_fill);
-      cover (vs_valid_q[f_direct_index] && i_line_resp_valid && i_line_resp_error &&
+      cover (vs_valid_q[f_direct_index] && resp_valid && resp_error &&
              fill_line_q[resp_slot][DirectIndexBits-1:0] == f_direct_index);
       cover (word0_pos[WordSelBits-1:0] == WordSelBits'(WordsPerLine - 1) &&
              vs_valid_q[direct_idx0] && vs_valid_q[direct_idx1] && o_instr_valid &&

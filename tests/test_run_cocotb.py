@@ -9218,7 +9218,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_fetch_barrier": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_fetch_barrier",
         hdl_toplevel_module="debug_fetch_barrier_tb",
-        description="Debug go ordering, cancellation, stale responses and Normal fetch bank replacement",
+        description=(
+            "Debug go ordering, cancellation, Normal bank replacement and registered "
+            "refills through stalls, invalidation, errors and reset"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "debug_slice_writer": CocotbRunConfig(

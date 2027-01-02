@@ -34,12 +34,15 @@ async def _cycle(dut: Any, **inputs: int) -> tuple[int, int, int]:
     )
 
 
-async def _reset(dut: Any) -> None:
+async def _reset(dut: Any, pc: int = 0x100) -> None:
     dut.i_rst.value = 1
     dut.i_req_valid.value = 0
     dut.i_req_addr.value = 0
     dut.i_go_taken.value = 0
-    dut.i_pc.value = 0x100
+    dut.i_pc.value = pc
+    dut.i_flush.value = 0
+    dut.i_stall.value = 0
+    dut.i_retarget.value = 0
     dut.i_line_req_ready.value = 0
     dut.i_line_resp_valid.value = 0
     dut.i_line_resp_error.value = 0
@@ -50,9 +53,9 @@ async def _reset(dut: Any) -> None:
     await _cycle(dut, i_rst=0)
 
 
-async def _setup(dut: Any) -> None:
+async def _setup(dut: Any, pc: int = 0x100) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
-    await _reset(dut)
+    await _reset(dut, pc)
 
 
 @cocotb.test()
@@ -221,6 +224,8 @@ async def test_normal_fetch_rows(dut: Any) -> None:
         )
         assert not int(dut.o_instr_valid.value)
         await _cycle(dut, i_line_resp_valid=0)
+        assert not int(dut.o_instr_valid.value)
+        await _cycle(dut)
         assert int(dut.o_instr_valid.value)
         assert int(dut.o_instr.value) == _line(word) & ((1 << 64) - 1)
 
@@ -231,3 +236,122 @@ async def test_normal_fetch_rows(dut: Any) -> None:
         assert not int(dut.o_line_req_valid.value)
         assert int(dut.o_instr_valid.value)
         assert int(dut.o_instr.value) == _line(word) & ((1 << 64) - 1)
+
+
+async def _accept_pair(dut: Any, address: int) -> None:
+    """Both engines must hold each offered request until accepted."""
+    for index in range(2):
+        for _ in range(12):
+            if int(dut.o_line_req_valid.value):
+                break
+            await _cycle(dut)
+        for _ in range(2):
+            assert int(dut.o_line_req_valid.value)
+            assert int(dut.o_line_req_id.value) == (address // 32 + index) % 2
+            assert int(dut.o_line_req_addr.value) == address + 32 * index
+            await _cycle(dut, i_line_req_ready=0)
+        await _cycle(dut, i_line_req_ready=1)
+
+
+@cocotb.test()
+@cocotb.parametrize(address=[0x100, 0x120], reverse=[False, True], stall=[-1, 0, 1, 2])
+async def test_normal_pair(dut: Any, address: int, reverse: bool, stall: int) -> None:
+    """Return both orders, including an odd-to-even crossing with different rows."""
+    await _setup(dut, address + 28)
+    await _accept_pair(dut, address)
+    words = (0x00300093, 0x00400093)
+    for index in range(3):
+        offset = (index & 1) ^ int(reverse)
+        await _cycle(
+            dut,
+            i_line_req_ready=0,
+            i_line_resp_valid=int(index < 2),
+            i_line_resp_id=(address // 32 + offset) % 2,
+            i_line_resp_rdata=_line(words[offset]) if index < 2 else 0,
+            i_stall=int(stall == index),
+        )
+        assert not int(dut.o_instr_valid.value)
+        assert not int(dut.o_line_req_valid.value)
+    await _cycle(dut, i_stall=0)
+    assert int(dut.o_instr_valid.value)
+    assert int(dut.o_instr.value) == (words[1] << 32) | words[0]
+
+
+@cocotb.test()
+@cocotb.parametrize(first=[0, 1])
+async def test_normal_cancel_pair(dut: Any, first: int) -> None:
+    """One fence cancels a write to one half and a reply to the other."""
+    await _setup(dut, 0x13C)
+    await _accept_pair(dut, 0x120)
+    for fresh in (False, True):
+        for slot in (first, 1 - first):
+            await _cycle(
+                dut,
+                i_line_req_ready=0,
+                i_line_resp_valid=1,
+                i_line_resp_id=slot,
+                i_line_resp_rdata=_line((0x00500093 + (slot << 20)) if fresh else 0x13),
+                i_flush=int(not fresh and slot != first),
+            )
+            assert not int(dut.o_instr_valid.value)
+        await _cycle(dut, i_line_resp_valid=0, i_flush=0)
+        assert not int(dut.o_instr_valid.value)
+        if not fresh:
+            await _accept_pair(dut, 0x120)
+    await _cycle(dut)
+    assert int(dut.o_instr_valid.value)
+    assert int(dut.o_instr.value) == (0x00500093 << 32) | 0x00600093
+
+
+@cocotb.test()
+@cocotb.parametrize(edge=[-1, 0, 1], error=[False, True])
+async def test_normal_fence(dut: Any, edge: int, error: bool) -> None:
+    """Drop good data and faults before receipt, at receipt or on the write."""
+    await _setup(dut)
+    slot = await _accept_fill(dut)
+    for position in (-1, 0, 1, 2):
+        await _cycle(
+            dut,
+            i_line_resp_valid=int(position == 0),
+            i_line_resp_error=int(position == 0 and error),
+            i_line_resp_id=slot,
+            i_line_resp_rdata=_line(0x00100093),
+            i_flush=int(position == edge),
+        )
+        assert not int(dut.o_instr_valid.value)
+    await _fresh_fill(dut)
+
+
+@cocotb.test()
+async def test_normal_reset_full(dut: Any) -> None:
+    """Clear a full stage even with a response present over reset."""
+    await _setup(dut)
+    slot = await _accept_fill(dut)
+    await _cycle(
+        dut,
+        i_line_resp_valid=1,
+        i_line_resp_id=slot,
+        i_line_resp_rdata=_line(0x00100093),
+    )
+    await _cycle(dut, i_rst=1)
+    await _cycle(dut, i_rst=0, i_line_resp_valid=0)
+    await _fresh_fill(dut)
+
+
+@cocotb.test()
+@cocotb.parametrize(redirect=[False, True])
+async def test_normal_fault(dut: Any, redirect: bool) -> None:
+    """Retain the original demand error unless a redirect abandons it."""
+    await _setup(dut)
+    slot = await _accept_fill(dut)
+    await _cycle(dut, i_line_resp_valid=1, i_line_resp_error=1, i_line_resp_id=slot)
+    await _cycle(
+        dut, i_line_resp_valid=0, i_line_resp_error=0, i_retarget=int(redirect)
+    )
+    assert not int(dut.o_instr_valid.value)
+    await _cycle(dut, i_retarget=0)
+    if redirect:
+        await _fresh_fill(dut)
+    else:
+        assert int(dut.o_instr_valid.value)
+        assert int(dut.o_served_fault0.value)

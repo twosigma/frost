@@ -979,7 +979,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "size_select_four_way"): 60,
     ("fetch_sideband_store", "prove"): 120,
     ("fetch_sideband_store", "cover"): 120,
-    ("fetch_sideband_store", "prove_direct"): 180,
+    ("fetch_sideband_store", "prove_direct"): 360,
     ("fetch_sideband_store", "cover_direct"): 120,
     ("fetch_sideband_delivery", "prove"): 180,
     ("fetch_sideband_delivery", "cover"): 300,
@@ -3502,7 +3502,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_sideband_store.sby",
         "Both direct fetch arrays preserve raw data and generated sideband together "
-        "from a successful fill through a valid bank read",
+        "from a successful fill through a valid bank read. Both Normal bank halves "
+        "use the saved response and release its engine one clock after receipt",
         tasks=("prove", "cover", "prove_direct", "cover_direct"),
     ),
     FormalTarget(
@@ -16080,7 +16081,7 @@ def test_dot_and_wrap_check_counts(
     ("name", "check", "witness", "assertions", "assumptions", "covers"),
     [
         ("fetch_sideband_store", "prove", "cover", 4, 1, 3),
-        ("fetch_sideband_store", "prove_direct", "cover_direct", 4, 2, 3),
+        ("fetch_sideband_store", "prove_direct", "cover_direct", 16, 3, 10),
         ("fetch_sideband_delivery", "prove", "cover", 26, 1, 6),
         (
             "fetch_sideband_delivery",
