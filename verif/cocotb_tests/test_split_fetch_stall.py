@@ -33,18 +33,20 @@ async def split_fetch_stall(dut: Any) -> None:
     """Every split F0 launch must be answered by its own F1 window.
 
     A full queue stops F0 while both replies wait. When it drains, F0 launches
-    the window, and PC moves to the head page before the window can retire.
+    the window, and PC moves to the head page before the window can retire. A fence must also suppress both
+    live delivery and the single-owner bypass in its own cycle.
     """
     hart = dut.cpu_and_memory_subsystem.cpu.hart
     stage = hart.cpu_inst.if_stage_inst
     accepted = dict.fromkeys(PAGE_ENDS, 0)
     refetched = dict.fromkeys(PAGE_ENDS, 0)
     single_owner_bypasses = 0
+    fence_flushes = 0
     owed: tuple[int, int] | None = None
     refetch_pc: int | None = None
 
     async def monitor() -> None:
-        nonlocal single_owner_bypasses, owed, refetch_pc
+        nonlocal single_owner_bypasses, fence_flushes, owed, refetch_pc
         cycle = 0
         while True:
             await FallingEdge(dut.i_clk)
@@ -53,6 +55,14 @@ async def split_fetch_stall(dut: Any) -> None:
                 owed = None
                 refetch_pc = None
                 continue
+            if int(hart.cpu_inst.o_fence_i_flush.value):
+                fence_flushes += 1
+                assert not int(stage.i_instr_valid.value), (
+                    f"cycle {cycle}: live response survived a fence"
+                )
+                assert not int(hart.instruction_f1_bypass.value), (
+                    f"cycle {cycle}: owed response survived a fence"
+                )
             live_pc = int(hart.program_counter.value)
             if refetch_pc is not None:
                 assert live_pc == refetch_pc, (
@@ -99,6 +109,7 @@ async def split_fetch_stall(dut: Any) -> None:
     finally:
         task.cancel()
 
+    assert fence_flushes, "program did not exercise a fetch fence"
     assert owed is None, f"program ended with an unanswered split launch {owed}"
     assert refetch_pc is None, "program ended before the last split refetch"
     cocotb.log.info("%d single-owner bypass retirements", single_owner_bypasses)

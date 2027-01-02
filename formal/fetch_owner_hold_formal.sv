@@ -102,7 +102,7 @@ module fetch_owner_hold_formal (
       assert (instruction_valid == ((provider_q[0] == provider_sel[0]) &&
           ((^provider_q) == split_hint) && f_response_live));
       p_bypass_single_owner :
-      assert (!f1_bypass || (!(^provider_q) && !instruction_valid && f_response_live));
+      assert (f1_bypass == (!(^provider_q) && !instruction_valid && f_response_live));
       if (f_launch) p_launch_owner_is_live : assert (provider_q == provider_sel);
       if (f_single_owed)
         p_owner_held_for_f1 :

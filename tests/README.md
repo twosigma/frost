@@ -6722,6 +6722,8 @@ queue, which makes F0 launch the page's last window after both of its replies
 have arrived. Unless redirected, each split launch must be accepted by its
 registered F1 owner or refetched at the same PC. The bench exercises both
 directions and counts single-owner F1 bypasses after live F0 valid drops.
+It checks that each fence-class flush suppresses both live delivery and
+the registered owner's bypass on the flush cycle.
 Simulation assertions in `frost_hart.sv` check the six core-level assumptions
 of `fetch_owner_lead` outside reset in every simulation of the full hart that
 runs with assertions.
