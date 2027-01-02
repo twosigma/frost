@@ -1,4 +1,4 @@
-traps: causes 32, 33, 34 in M, S and U
+traps: capability faults, sepc and page checks in M, S and U
   PASS: jump to an untagged capability: cause
   PASS: jump to an untagged capability: tval
   PASS: mepc is the target
@@ -56,5 +56,75 @@ traps: causes 32, 33, 34 in M, S and U
   PASS: back from U
   PASS: U load, not delegated: cause
   PASS: U load, not delegated: tval
+  PASS: odd sentry: source tag
+  PASS: odd sentry: cause
+  PASS: odd sentry: tval
+  PASS: odd sentry: mepc
+  PASS: odd sentry: mepc tag
+  PASS: sentry plus one: source tag
+  PASS: sentry plus one: cause
+  PASS: sentry plus one: tval
+  PASS: sentry plus one: mepc
+  PASS: sentry plus one: mepc tag
+  PASS: csrrs x0: old sentry
+  PASS: csrrs x0: tag
+  PASS: csrrs x0: address
+  PASS: csrrc x0: old sentry
+  PASS: csrrc x0: tag
+  PASS: csrrc x0: address
+  PASS: csrrs t2=0: old sentry
+  PASS: csrrs t2=0: tag
+  PASS: csrrs t2=0: address
+  PASS: csrrc t2=0: old sentry
+  PASS: csrrc t2=0: tag
+  PASS: csrrc t2=0: address
+  PASS: csrrsi 0: old sentry
+  PASS: csrrsi 0: tag
+  PASS: csrrsi 0: address
+  PASS: csrrci 0: old sentry
+  PASS: csrrci 0: tag
+  PASS: csrrci 0: address
+  PASS: csrrsi 4: old sentry
+  PASS: csrrsi 4: tag
+  PASS: csrrsi 4: address
+  PASS: csrrci 2: old sentry
+  PASS: csrrci 2: tag
+  PASS: csrrci 2: address
+  PASS: csrrwi 2: old sentry
+  PASS: csrrwi 2: tag
+  PASS: csrrwi 2: address
+  PASS: aligned ly, unmapped: cause
+  PASS: aligned ly, unmapped: tval
+  PASS: aligned ly, unmapped: mepc
+  PASS: misaligned ly, unmapped: cause
+  PASS: misaligned ly, unmapped: tval
+  PASS: misaligned ly, unmapped: mepc
+  PASS: faulting ly preserves destination
+  PASS: aligned sy, YW clear: cause
+  PASS: aligned sy, YW clear: tval
+  PASS: aligned sy, YW clear: mepc
+  PASS: misaligned sy, YW clear: cause
+  PASS: misaligned sy, YW clear: tval
+  PASS: misaligned sy, YW clear: mepc
+  PASS: misaligned sy: first capability unchanged
+  PASS: misaligned sy: second capability unchanged
+  PASS: misaligned sc.y, YW clear: cause
+  PASS: misaligned sc.y, YW clear: tval
+  PASS: misaligned sc.y, YW clear: mepc
+  PASS: misaligned sc.y: first capability unchanged
+  PASS: misaligned sc.y: second capability unchanged
+  PASS: misaligned amoswap.y, YW clear: cause
+  PASS: misaligned amoswap.y, YW clear: tval
+  PASS: misaligned amoswap.y, YW clear: mepc
+  PASS: misaligned amoswap.y: first capability unchanged
+  PASS: misaligned amoswap.y: second capability unchanged
+  PASS: sy without C, YD clear: no trap
+  PASS: sy without C: untagged data
+  PASS: ly before SYRG change: cause
+  PASS: ly before SYRG change: data
+  PASS: ly after SYRG change: cause
+  PASS: ly after SYRG change: tval
+  PASS: ly after SYRG change: mepc
+  PASS: generation fault preserves destination
   PASS: traps in M
 <<PASS>>

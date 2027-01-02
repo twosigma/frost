@@ -1633,24 +1633,24 @@
       "provenance": "source_derived",
       "reference": {
         "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
-        "checks": 14,
-        "lines": 16,
+        "checks": 28,
+        "lines": 30,
         "path": "expected/hybrid/h_vec_seg.console",
         "provenance": "source_derived",
-        "sha256": "7688d1ed1a50b06cd2bd5b21fdb7eb9e13afc388e360313c983c6b1843fd3744",
+        "sha256": "a4db9b07be7c3ae4c822f3e1c47605df0a91119139313c1c6d505762ea753579",
         "verdict": "<<FAIL>>"
       },
       "ruled_console": {
         "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
-        "checks": 14,
-        "lines": 16,
+        "checks": 28,
+        "lines": 30,
         "path": "expected/ruled/h_vec_seg.console",
         "provenance": "source_derived",
-        "sha256": "23200d3386bdf8cef07b127b4d91f55aa848ee0c28b9683d545b63b0e3621a49",
+        "sha256": "336213bf40a3897a7411e9aa8d71f8f4026485f10d1d8351438a1200aa463d18",
         "verdict": "<<PASS>>"
       },
       "source": "tests/vector/h_vec_seg.S",
-      "source_sha256": "26c85f7115bced017f7a14398d4d247e31dee36b77b5dec9ba8b35c2e59a3e27",
+      "source_sha256": "8f51b5e70ab3249ac21294583b6f4d8a12ad15db7d4a67685b191781b1017f68",
       "vlen": 256
     },
     "hybrid:tests/vector/h_vec_tile.S": {
@@ -2531,7 +2531,8 @@
       "elf_sha256": null,
       "hardware_profile": "hybrid",
       "includes_sha256": {
-        "rvy_test.h": "89af262ca692ad96e5860daafd05106502b25a0f3d0e68da9944497ef9590d3c"
+        "rvy_test.h": "89af262ca692ad96e5860daafd05106502b25a0f3d0e68da9944497ef9590d3c",
+        "tests/purecap/svyrg.h": "c92a9b86673297f8952000f9553ec8373d442c6c2f37ff0918877d72d5066fdc"
       },
       "instruction_count": null,
       "linker_script": "link_rvy_directed.ld",
@@ -2541,17 +2542,17 @@
       "profile": "hybridcap",
       "provenance": "source_derived",
       "reference": {
-        "banner": "traps: causes 32, 33, 34 in M, S and U",
-        "checks": 58,
-        "lines": 60,
+        "banner": "traps: capability faults, sepc and page checks in M, S and U",
+        "checks": 128,
+        "lines": 130,
         "path": "expected/hybridcap/traps.console",
         "provenance": "source_derived",
-        "sha256": "5b415b75757ac24709cca7fe4a51443bd2781d9c9440be67bbea4223fae69570",
+        "sha256": "50cbac83a7e7f3a63b617dd30f90dea31faf66dbfafd5fd93585ca9dbb811359",
         "verdict": "<<PASS>>"
       },
       "ruled_console": null,
       "source": "tests/purecap/traps.S",
-      "source_sha256": "0fd3e1d56cd0940b99521415e053f992f776d040f6b153bc5380fc75209e0302",
+      "source_sha256": "033a28ddc3b40c6245e26c2e3fe29414c03dd9534cb4b215ef207b0ce7c9cfc0",
       "vlen": null
     },
     "hybridcap:tests/purecap/tvec.S": {
