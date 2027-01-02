@@ -204,7 +204,20 @@ module coherence_dma_ingress #(
       localparam int unsigned Width = bank == 3 ? PacketBits - Lo : BankBits;
       // Keep the gate as well as its output so equivalent banks stay separate.
       (* keep = "true", dont_touch = "true" *) wire write_bank;
+`ifdef FROST_XILINX_PRIMS
+      (* keep = "true", dont_touch = "true" *) LUT2 #(
+          .INIT(4'h8)
+      ) u_write_bank (
+          .I0(slot_ready),
+          .I1(i_req_valid),
+          .O (write_bank)
+      );
+`ifdef COHERENCE_DMA_INGRESS_CONTRACT
+      always_comb assert (write_bank == (accept_request && free_slot == SlotBits'(slot)));
+`endif
+`else
       assign write_bank = slot_ready && (* keep = "true", dont_touch = "true" *) i_req_valid;
+`endif
       always_ff @(posedge i_clk) begin
         if (write_bank) packet_q[slot][Lo+:Width] <= incoming[Lo+:Width];
       end

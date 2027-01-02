@@ -61,6 +61,9 @@ MACRO_USE = re.compile(rf"^\s*`(?:ifdef|ifndef|elsif)\s+{MACRO}\b")
 COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
     # Comparisons at the pins of a helper or a selected part of a larger module.
     "data_mem_response_mux.sby": {"cpu_and_mem/data_mem_response_mux.sv": None},
+    "coherence_dma_ingress.sby": {
+        "lib/cache/coherence_dma_ingress.sv": ("u_write_bank",)
+    },
     "line_arbiter_grant.sby": {"lib/cache/line_port_arbiter.sv": None},
     "lq_l0_lookup.sby": {CPU + "tomasulo/load_queue/lq_l0_cache.sv": None},
     "lq_age_groups.sby": {
