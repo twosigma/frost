@@ -181,6 +181,10 @@ module immu #(
     initial $error("immu: the cached PMA range must be page aligned");
   end
 
+  // Keep the instruction-side copy separate from the data MMU's ASID.
+`ifdef FROST_XILINX_PRIMS
+  (* dont_touch = "true" *)
+`endif
   logic [riscv_pkg::AsidBits-1:0] asid_q;
   logic invalidate_ctx;
   if (TwoKeys) begin : gen_asid
@@ -299,6 +303,11 @@ module immu #(
          (i_walk_resp.pbmt != riscv_pkg::PbmtPma)));
   assign tlb_install = walk_resp_matches && walk_resp_leaf && !invalidate_ctx;
 
+  // With two windows the local ASID catches up on the invalidation
+  // edge. A mismatch prevents both capture and installation, so the
+  // first usable lookup already has the new ASID. A single window has
+  // no such mismatch check and reads the live ASID directly.
+  wire [riscv_pkg::AsidBits-1:0] lookup_asid = TwoKeys ? asid_q : i_asid;
   dtlb #(
       .NUM_ENTRIES    (NUM_ENTRIES),
       .NUM_PORTS      (2),
@@ -309,7 +318,7 @@ module immu #(
       .i_clk(i_clk),
       .i_rst_n(!i_rst),
       .i_flush(i_tlb_flush),
-      .i_asid(i_asid),
+      .i_asid(lookup_asid),
       .i_install_valid(tlb_install),
       .i_install(i_walk_resp),
       .i_lookup_vpn(tlb_vpn),
@@ -1066,10 +1075,13 @@ module immu #(
   assign saved_same_page = TwoKeys && (saved_q.vpn == i_pc[XLEN-1:12]);
   assign saved_cross_ok = saved_q.cross_page && (saved_q.low == i_pc[1:0]) &&
       !split_tier_q && (different_bank || !saved_q.split);
-  assign saved_ready = TwoKeys && saved_sel_ok && !invalidate_ctx &&
-      (key_priv_u_q == i_priv_u) && (different_bank || (f0_q == saved_q.f0)) &&
+  // Both windows share the primary's privilege and address space.
+  logic context_ok;
+  assign context_ok = !invalidate_ctx && (key_priv_u_q == i_priv_u);
+  assign saved_ready = TwoKeys && saved_sel_ok &&
+      (different_bank || (f0_q == saved_q.f0)) &&
       (!pc_page_cross || saved_cross_ok);
-  assign saved_visible = i_active && saved_ready && saved_same_page;
+  assign saved_visible = i_active && context_ok && saved_ready && saved_same_page;
   // An empty or other-tier second window never steers the payload, so a
   // miss keeps the primary's tier at the port decoders and the hart's owner.
   assign saved_select = TwoKeys && saved_sel_ok && !primary_bank_match;
@@ -1219,26 +1231,31 @@ module immu #(
   wire translated_split = resolved_q && split_tier_q;
   assign o_split_hint = pc_page_cross && (i_active ? translated_split : bare_split_tier);
 
-  // Apply the live-PC compare last, for timing.
-  (* keep = "true" *) logic visible_before_pc_compare;
-  assign visible_before_pc_compare = !invalidate_ctx && key_valid_q &&
-                                     (key_priv_u_q == i_priv_u) && resolved_q && pc_low_ok;
-  assign o_pa_valid = !i_active || (visible_before_pc_compare && same_page) ||
-      (saved_ready && saved_same_page);
+  // Check the context once at the last gate, in parallel with both
+  // page comparisons. Bare fetches need neither the windows nor the
+  // ASID comparison.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic primary_ready;
+  assign primary_ready = key_valid_q && resolved_q && pc_low_ok;
+  assign o_pa_valid = !i_active || (context_ok &&
+      ((primary_ready && same_page) || (saved_ready && saved_same_page)));
   for (genvar copy = 0; copy < PA_VALID_COPIES; copy++) begin : gen_pa_valid_copy
     (* keep = "true", dont_touch = "true" *) logic pa_valid_copy;
 `ifdef FROST_XILINX_PRIMS
-    // One LUT after the two page compares. Complement for PA_COPY_HOLD.
-    // !I0 || (I1 && I2) || (I3 && I4).
+    // One LUT after the page and context compares. Complement for PA_COPY_HOLD.
+    // !I0 || (I5 && ((I1 && I2) || (I3 && I4))).
     (* dont_touch = "true" *)
-    LUT5 #(
-        .INIT(PA_COPY_HOLD ? 32'h002A2A2A : 32'hFFD5D5D5)
+    LUT6 #(
+        .INIT(PA_COPY_HOLD ? 64'h002A_2A2A_AAAA_AAAA : 64'hFFD5_D5D5_5555_5555)
     ) u_pa_valid (
         .I0(i_active),
-        .I1(visible_before_pc_compare),
+        .I1(primary_ready),
         .I2(same_page),
         .I3(saved_ready),
         .I4(saved_same_page),
+        .I5(context_ok),
         .O (pa_valid_copy)
     );
 `else
@@ -1250,7 +1267,7 @@ module immu #(
   // Apply the live-PC compare last to the reported word-0 fault. This
   // verdict also guards speculative RAS updates on a collapsed response.
   (* keep = "true" *)logic fault0_before_pc_compare;
-  assign fault0_before_pc_compare = visible_before_pc_compare && f0_q;
+  assign fault0_before_pc_compare = context_ok && primary_ready && f0_q;
   always_comb begin
     if (!i_active) begin
       o_fault0 = bare_verdict.bare_fault0;
