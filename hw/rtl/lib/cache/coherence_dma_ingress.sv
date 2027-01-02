@@ -130,7 +130,6 @@ module coherence_dma_ingress #(
   logic [SLOTS-1:0] early_due, release_due, release_free, early_first, pick_onehot;
   logic pick_valid, pulse_free;
   logic [SlotBits-1:0] pick_slot;
-  logic [255:0] pick_data;
   logic [3:0] pick_id;
   logic pick_error;
 
@@ -302,11 +301,10 @@ module coherence_dma_ingress #(
   end
 
   // U takes priority over the first early read. Each response follows
-  // its U by at most one cycle. DMA selects both candidate payloads
-  // in parallel, then chooses between them when the priority is known.
+  // its U by at most one cycle. Select the response header and slot
+  // together, leaving the data in its grant register.
   logic release_pick;
   logic [SlotBits-1:0] release_slot, early_slot;
-  logic [255:0] release_data, early_data;
   logic [3:0] release_id, early_id;
   logic release_error, early_error;
   always_comb begin
@@ -319,53 +317,42 @@ module coherence_dma_ingress #(
     end
     release_pick = |release_due;
     release_slot = '0;
-    release_data = '0;
     release_id = '0;
     release_error = 1'b0;
     early_slot = '0;
-    early_data = '0;
     early_id = '0;
     early_error = 1'b0;
     for (int slot = 0; slot < SLOTS; slot++) begin
       release_slot |= SlotBits'(slot) & {SlotBits{release_due[slot]}};
-      release_data |= data_q[slot] & {256{release_due[slot]}};
       release_id |= packet_id(packet_q[slot]) & {4{release_due[slot]}};
       release_error |= error_q[slot] && release_due[slot];
       early_slot |= SlotBits'(slot) & {SlotBits{early_first[slot]}};
-      early_data |= data_q[slot] & {256{early_first[slot]}};
       early_id |= packet_id(packet_q[slot]) & {4{early_first[slot]}};
       early_error |= error_q[slot] && early_first[slot];
     end
     pick_onehot = release_pick ? release_due : early_first;
     pick_valid = release_pick || |early_first;
     pick_slot = release_pick ? release_slot : early_slot;
-    pick_data = release_pick ? release_data : early_data;
     pick_id = release_pick ? release_id : early_id;
     pick_error = release_pick ? release_error : early_error;
   end
 
-  // A grant writes data only in Sent. A response can select only HaveGrant
-  // or WaitRelease, so its data cannot change on the selection edge. Hold
-  // the selected slot with the response header and let the vector receiver
-  // capture the sector. A late U now selects slots instead of data bits.
-  if (SOURCE < 2) begin : gen_hart_reply
-    logic [SLOTS-1:0] select_q;
-    always_ff @(posedge i_clk) begin
-      if (i_rst) select_q <= '0;
-      else select_q <= pick_onehot;
-    end
+  // Only HaveGrant and WaitRelease can supply a response. Neither can
+  // sample grant data on this edge. Register the selected slot with the
+  // header and let each doubleword read the held data from its own copy.
+  (* dont_touch = "true" *) logic [4*SLOTS-1:0] response_select_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) response_select_q <= '0;
+    else response_select_q <= {4{pick_onehot}};
+  end
+  for (genvar word = 0; word < 4; word++) begin : gen_reply_word
+    logic [63:0] value;
     always_comb begin
-      o_resp_data = '0;
-      for (int slot = 0; slot < SLOTS; slot++) begin
-        o_resp_data |= data_q[slot] & {256{select_q[slot]}};
-      end
+      value = '0;
+      for (int slot = 0; slot < SLOTS; slot++)
+      value |= data_q[slot][word*64+:64] & {64{response_select_q[word*SLOTS+slot]}};
     end
-  end else begin : gen_dma_reply
-    // The DMA port registers the whole sector with the header.
-    always_ff @(posedge i_clk) begin
-      if (i_rst) o_resp_data <= '0;
-      else o_resp_data <= pick_data;
-    end
+    assign o_resp_data[word*64+:64] = value;
   end
 
   // The response pulse frees a slot whose U has already been accepted.
@@ -436,8 +423,11 @@ module coherence_dma_ingress #(
       endcase
       if (accept_demand) head_q <= head_q + 1'b1;
       for (int slot = 0; slot < SLOTS; slot++) begin
+        // While waiting, sample the bus in parallel with the identity
+        // check. Only a matching grant moves the slot out of Sent, so
+        // that edge's data hold until the response has been consumed.
+        if (phase_q[slot] == Sent) data_q[slot] <= grant_in.data;
         if (i_g_valid && grant_match[slot]) begin
-          data_q[slot]  <= grant_in.data;
           tid_q[slot]   <= grant_in.tid;
           error_q[slot] <= grant_in.error;
           phase_q[slot] <= HaveGrant;
