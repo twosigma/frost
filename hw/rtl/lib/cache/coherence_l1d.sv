@@ -3600,7 +3600,10 @@ module coherence_l1d #(
   // Check for a new attachment, hit-port owner or store block locally, leave
   // retries to Idle, and never steal a store continuation or prefetch turn.
   // Settle these checks independently of the incoming write mask.
-  (* keep = "true" *) logic overlap_read_candidate;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic overlap_read_candidate;
   assign overlap_read_candidate = overlap_window && !grant_valid && !look_ready &&
       !(retiring.op == GrantOp && retiring.prefetch && store_read_turn_q) &&
       (retiring.pop ? (!tail_q || (store_read_turn_q && read_waiting_q)) : !store_head_ready) &&
@@ -3612,7 +3615,10 @@ module coherence_l1d #(
       prepared_read_addr_q[5+:SetBits] != update_addr_q[5+:SetBits];
   // The overlap window excludes an atomic. Any enabled write byte
   // therefore vetoes the read, independently of the store buffer.
-  (* keep = "true" *) logic [1:0] write_present;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  logic [1:0] write_present;
   assign write_present = {|i_write_mask[7:4], |i_write_mask[3:0]};
   assign overlap_read = overlap_read_candidate && !(|write_present);
   if (Overlap) begin : gen_successor
@@ -4457,7 +4463,10 @@ module coherence_l1d #(
   end
   // The hit path holds a slot from its stage-3 hit until its answer.
   // Keep the hit slot decode independent of the grant response ID.
-  (* keep = "true" *) wire [7:0] hit_slot;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
+  wire [7:0] hit_slot;
   assign hit_slot = s3_valid_q ? 8'd1 << s3_slot_q : 8'd0;
   assign path_owned = (path_hit ? hit_slot : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
