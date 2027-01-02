@@ -874,9 +874,12 @@ program, the checker and the record layout of slice 0 and add no case to ordinar
 - Slice 3 (24 records). One user load through a 4 KiB leaf for each flag variant:
   RSW 1 to 3 (ignored), accessed clear (a Svade fault), dirty clear (a load needs
   no D), write without read, execute only, no U bit, not valid, each leaf bit
-  from 54 to 60 alone, PBMT 3, N set on a PPN that is not `0b1000` in its low nibble,
-  read-write-execute and read-execute; then four tagged loads, PMLEN 7 and
-  PMLEN 16 each with an all-ones and an alternating tag.
+  from 54 to 60 alone (under RVY with `mstatus.YRGE` clear, leaf bit 58 is
+  `pte.y` and leaves ordinary access permissions unchanged while bits 54 to 57
+  and 59 to 60 still fault; with `FROST_RVY=0`, all seven fault), PBMT 3, N set on a
+  PPN that is not `0b1000` in its low nibble, read-write-execute and
+  read-execute; then four tagged loads, PMLEN 7 and PMLEN 16 each with an
+  all-ones and an alternating tag.
 
 The commands are:
 

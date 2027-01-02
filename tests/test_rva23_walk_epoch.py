@@ -283,6 +283,34 @@ def test_models() -> None:
     ):
         mem.put(lf + 8, walk.leaf(0x82000000) | flags)
         assert faults(mem, satp, va, access, **kwargs) == cause, (hex(flags), access)
+    # Leaf bits 54..60 with YRGE=0: without RVY all seven fault; with RVY bit 58
+    # (pte.y) leaves ordinary integer accesses unchanged while 54..57 and 59..60
+    # still fault. Non-leaf PTEs reserve all seven bits in both builds.
+    for bit in range(54, 61):
+        mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF | (1 << bit))
+        for access, fault_cause in (("load", 13), ("store", 15), ("fetch", 12)):
+            assert faults(mem, satp, va, access, rvy=False) == fault_cause, (
+                bit,
+                access,
+            )
+            want = None if bit == walk.PTE_RVY_LEAF_Y_BIT else fault_cause
+            assert faults(mem, satp, va, access, rvy=True) == want, (bit, access)
+    for other_bit in (54, 55, 56, 57, 59, 60):
+        mem.put(
+            lf + 8,
+            walk.leaf(0x82000000)
+            | 0xCF
+            | (1 << walk.PTE_RVY_LEAF_Y_BIT)
+            | (1 << other_bit),
+        )
+        assert faults(mem, satp, va, "load", rvy=True) == 13, other_bit
+    mem.put(lf + 8, walk.leaf(0x82000000) | 0xCF)
+    mid = 0x81001000
+    for bit in range(54, 61):
+        mem.put(mid, walk.leaf(lf) | 1 | (1 << bit))
+        assert faults(mem, satp, va, "load", rvy=True) == 13, bit
+        assert faults(mem, satp, va, "load", rvy=False) == 13, bit
+    mem.put(mid, walk.leaf(lf) | 1)
     # A level-0 NAPOT leaf substitutes the low four VPN bits for the PPN nibble.
     mem.put(lf + 8, walk.napot_pte(0x82010000, 0xCF))
     assert walk.translate(mem, satp, va, "load") == 0x82011000
@@ -290,7 +318,6 @@ def test_models() -> None:
         mem.put(lf + 8, walk.napot_pte(0x82010000, 0xCF) ^ (8 ^ low) << 10)
         assert faults(mem, satp, va) == 13, low
     # An N leaf above level 0, and a superpage with a misaligned PPN, fault.
-    mid = 0x81001000
     mem.put(mid, walk.leaf(0x82200000) | 0xCF | 1 << 63)
     assert faults(mem, satp, va) == 13
     mem.put(mid, walk.leaf(0x82001000) | 0xCF)
@@ -627,13 +654,110 @@ def test_slice_two_models() -> None:
     assert last.kind == "u" and last.words[0] == walk.SENTINEL and last.path[0][0] == 8
 
 
+def test_simulation_rvy_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walk-epoch checker follows the same RVY build selection as Verilator."""
+    assert walk.simulation_rvy_enabled({}) is True
+    assert walk.simulation_rvy_enabled({"FROST_RVY": "1"}) is True
+    assert walk.simulation_rvy_enabled({"FROST_RVY": "0"}) is False
+    assert (
+        walk.simulation_rvy_enabled(
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+                )
+            }
+        )
+        is True
+    )
+    assert (
+        walk.simulation_rvy_enabled(
+            {"FROST_VERILATOR_EXTRA_ARGS": "-DFROST_RVY=1 -DFROST_RVY_HYBRID=1"}
+        )
+        is True
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        walk.simulation_rvy_enabled(
+            {
+                "FROST_RVY": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+                ),
+            }
+        )
+    with pytest.raises(ValueError, match="FROST_RVY_HYBRID=1"):
+        walk.simulation_rvy_enabled(
+            {"FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY=1"}
+        )
+    with pytest.raises(ValueError, match="0 or 1"):
+        walk.simulation_rvy_enabled({"FROST_RVY": "2"})
+    with pytest.raises(ValueError, match="FROST_RVY=0 or 1"):
+        walk.simulation_rvy_enabled({"FROST_RVY_HYBRID": "1"})
+    for var in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_VERILATOR_EXTRA_ARGS"):
+        monkeypatch.delenv(var, raising=False)
+    assert walk.simulation_rvy_enabled() is True
+    monkeypatch.setenv("FROST_RVY", "0")
+    assert walk.simulation_rvy_enabled() is False
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        walk.simulation_rvy_enabled()
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS")
+    monkeypatch.setenv("FROST_RVY", "")
+    with pytest.raises(ValueError, match="0 or 1"):
+        walk.simulation_rvy_enabled()
+    monkeypatch.delenv("FROST_RVY")
+    monkeypatch.setenv("FROST_RVY_HYBRID", "1")
+    with pytest.raises(ValueError, match="FROST_RVY=0 or 1"):
+        walk.simulation_rvy_enabled()
+
+
+def test_slice_three_rvy_leaf_bit_58_both_builds() -> None:
+    """Slice 3 case 630/13 (leaf bit 58) tracks the RVY build while other bits still fault."""
+    cases_rvy = walk.build_cases(3, rvy=True)
+    cases_off = walk.build_cases(3, rvy=False)
+    assert set(cases_rvy) == set(cases_off)
+    # Only variant 13 (bit 58 = pte.y) differs between the two builds.
+    for key in cases_rvy:
+        if key == "630/13":
+            assert cases_rvy[key].words == [
+                walk.VAR_MARK,
+                walk.sat(walk.rt(0), 1),
+                walk.MENV,
+                POISON,
+            ]
+            assert cases_rvy[key].items == [
+                ("site_tag_load", walk.VAR_MARK),
+                ("site_tag_store", None),
+            ]
+            assert cases_rvy[key].path == [(8, "u_done", 0, "S")]
+            assert cases_off[key].words == [
+                POISON,
+                walk.sat(walk.rt(0), 1),
+                walk.MENV,
+                POISON,
+            ]
+            assert cases_off[key].items == []
+            assert cases_off[key].path == [(13, "site_tag_load", walk.var_va(13), "S")]
+        else:
+            assert cases_rvy[key] == cases_off[key], key
+    # Every other leaf bit 54..60 (variants 9..12, 14..15) still faults in both builds.
+    for v in (9, 10, 11, 12, 14, 15):
+        for cases in (cases_rvy, cases_off):
+            case = cases[f"630/{v}"]
+            assert case.words[0] == POISON
+            assert case.path == [(13, "site_tag_load", walk.var_va(v), "S")]
+
+
 @pytest.mark.skipif(walk.SLICE != 3, reason="slice 3 models")
 def test_slice_three_models() -> None:
-    """Exactly the variants the architecture accepts read the marker; every other one faults."""
+    """Exactly the variants the selected build accepts read the marker; every other one faults."""
+    assert walk.RVY is walk.simulation_rvy_enabled()
     reads = {
         v for v in range(len(walk.VAR_FLAGS)) if walk.CASES[f"630/{v}"].path[0][0] == 8
     }
-    assert reads == {0, 1, 2, 4, 18, 19}
+    expected_reads = {0, 1, 2, 4, 13, 18, 19} if walk.RVY else {0, 1, 2, 4, 18, 19}
+    assert reads == expected_reads
     for v in set(range(len(walk.VAR_FLAGS))) - reads:
         case = walk.CASES[f"630/{v}"]
         assert case.words[0] == POISON and case.path == [
@@ -641,8 +765,15 @@ def test_slice_three_models() -> None:
         ]
     assert [walk.CASES[f"630/{v}"].words[0] for v in sorted(reads)] == [
         walk.VAR_MARK
-    ] * 6
+    ] * len(reads)
     assert [f >> 54 & 0x7F for f in walk.VAR_FLAGS[9:16]] == [1 << i for i in range(7)]
+    # Negative controls: the opposite build's outcome for 630/13 (bit 58) and a
+    # succeeding 630/12 (bit 57) must both be rejected by the active checker.
+    t58 = good("630/13")
+    opposite_58 = walk.words_with(t58, w0=POISON if walk.RVY else walk.VAR_MARK)
+    reject(walk, t58, opposite_58, "words")
+    t57 = good("630/12")
+    reject(walk, t57, walk.words_with(t57, w0=walk.VAR_MARK), "words")
     for p in range(4):
         words = walk.CASES[f"631/{p}"].words
         assert words[0] == walk.VAR_MARK
@@ -650,9 +781,22 @@ def test_slice_three_models() -> None:
 
 
 @pytest.mark.skipif(walk.SLICE != 0, reason="the child runs select their own slice")
-@pytest.mark.parametrize("slice_id", (1, 2, 3))
-def test_each_positive_slice_passes_its_own_checks(slice_id: int) -> None:
-    """Run this file again with the slice selected through the environment."""
+@pytest.mark.parametrize(
+    ("slice_id", "rvy_setting"),
+    ((1, None), (2, None), (3, None), (3, "0")),
+)
+def test_each_positive_slice_passes_its_own_checks(
+    slice_id: int, rvy_setting: str | None
+) -> None:
+    """Run this file again with each slice (and both RVY builds for slice 3) from the environment."""
+    child_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_VERILATOR_EXTRA_ARGS")
+    }
+    child_env["FROST_RVA23_SLICE"] = str(slice_id)
+    if rvy_setting is not None:
+        child_env["FROST_RVY"] = rvy_setting
     run = subprocess.run(
         [
             sys.executable,
@@ -666,7 +810,7 @@ def test_each_positive_slice_passes_its_own_checks(slice_id: int) -> None:
             "-k",
             "not test_linked and not test_slice_selector",
         ],
-        env={**os.environ, "FROST_RVA23_SLICE": str(slice_id)},
+        env=child_env,
         capture_output=True,
         text=True,
         timeout=900,
