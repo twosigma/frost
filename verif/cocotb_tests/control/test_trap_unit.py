@@ -526,6 +526,50 @@ async def test_withdrawal_holds_xret_until_timer_entry(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_seip_vector_or_return_at_drain_release(dut: Any) -> None:
+    """The last live SEIP check selects the whole vector or the whole xEPC."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for delegated, withdraw in product((False, True), repeat=2):
+        await _reset(dut)
+        dut.i_priv.value = PRIV_S if delegated else PRIV_M
+        dut.i_mstatus_mie_direct.value = 1
+        dut.i_sstatus_sie_direct.value = 1
+        dut.i_mie.value = MIE_SEIE
+        dut.i_mideleg_s.value = 4 if delegated else 0
+        dut.i_mtvec.value = 0x1FFD
+        dut.i_stvec.value = 0x9FFD
+        dut.i_mepc.value = 0x4222
+        dut.i_sepc.value = 0x6444
+        dut.i_sq_committed_empty.value = 0
+        dut.i_s_pending.value = 4
+        for _ in range(3):
+            await FallingEdge(dut.i_clk)
+            assert not dut.o_trap_taken.value
+        assert dut.o_int_take_armed.value
+        vector = 0xA020 if delegated else 0x2020
+        assert int(dut.o_trap_entry_target.value) == vector
+        assert int(dut.o_trap_target.value) == vector
+
+        dut.i_sq_committed_empty.value = 1
+        dut.i_sret_start.value = int(delegated)
+        dut.i_mret_start.value = int(not delegated)
+        dut.i_s_pending.value = 0 if withdraw else 4
+        await Timer(1, unit="ns")
+        assert int(dut.o_trap_taken.value) == int(not withdraw)
+        assert int(dut.o_trap_save_s.value) == int(delegated and not withdraw)
+        assert int(dut.o_trap_save_m.value) == int(not delegated and not withdraw)
+        assert int(dut.o_sret_taken.value) == int(delegated and withdraw)
+        assert int(dut.o_mret_taken.value) == int(not delegated and withdraw)
+        if withdraw:
+            assert int(dut.o_trap_target.value) == (0x6444 if delegated else 0x4222)
+        else:
+            assert int(dut.o_trap_cause.value) == (1 << 63) | 9
+            assert int(dut.o_trap_entry_target.value) == vector
+            assert int(dut.o_trap_target.value) == vector
+        await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
 async def test_stip_and_ecall_at_machine_timer_arrival(dut: Any) -> None:
     """An already sampled MTI has priority. A new MTI leaves the armed STI first."""
     Clock(dut.i_clk, 10, unit="ns").start()

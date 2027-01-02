@@ -1461,7 +1461,10 @@ does. The trap unit samples the locally enabled sources for each target
 and registers one source, cause and vector offset per target. On the take
 edge it rechecks that source's pending bit, enable and delegation. The
 live check can cancel the take. Only the registered choice supplies the
-cause and vector offset.
+cause and vector offset. The trap unit prepares both vector addresses
+while it checks the sources. A single selection gives priority to debug,
+then M, then S. With no ready interrupt, the entry address is the
+exception target and the redirect can select an xRET address.
 
 If the armed choice withdraws while another sampled source survives,
 commit stays held and no head exception or xRET enters. The trap unit

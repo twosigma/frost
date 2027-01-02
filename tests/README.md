@@ -146,9 +146,12 @@ of MTIP relative to an armed STI and a head ECALL. When MTIP first rises
 on the STI take edge, the test keeps STIP asserted with SIE clear. It
 checks the two commit holds and MTI entry at the S handler PC four
 cycles after STI. The vectored-entry test checks both targets for every
-cause, including a carry out of the low four word-address bits. A data-fault
-boundary test arbitrates sampled interrupts against held exceptions across
-store drain, checking pointer-masking sign/zero extension and trap return.
+cause, including a carry out of the low four word-address bits. Another
+case holds SEIP through a store drain, then checks both destinations
+and the save and return strobes when SEIP persists or drops as an
+xRET starts. A data-fault boundary test arbitrates sampled interrupts
+against held exceptions across store drain, checking pointer-masking
+sign/zero extension and trap return.
 When the last source in a retry set drops, a timer sampled during the
 retry must beat a returning external interrupt. The test checks the
 commit hold, destination, cause and vector for both trap targets.
