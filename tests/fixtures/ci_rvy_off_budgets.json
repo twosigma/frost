@@ -1,0 +1,22 @@
+{
+  "description": "Cold run with four CPUs and RVY disabled. Each simulation includes a clean. Models are shared only within this job. Each measured step includes one extra second for the resolution of the shell timer.",
+  "job_overhead_seconds": 600,
+  "allowance_multiplier": 2.2,
+  "measured_seconds": {
+    "clean": 4,
+    "slang-frost": 15,
+    "slang-cpu_top": 17,
+    "lint": 29,
+    "yosys": 474,
+    "hello_world": 121,
+    "csr_test": 140,
+    "id_stage": 17,
+    "reorder_buffer": 18,
+    "debug_module": 15,
+    "coherence_store_buffer": 22,
+    "rvy_directed_rvy0_csr_envcfg_y": 139,
+    "rvy_directed_rvy0_csr_medeleg": 24,
+    "rvy_directed_rvy0_csr_pmm": 20,
+    "rvy_directed_rvy0_csr_svyrg": 47
+  }
+}

@@ -3206,6 +3206,7 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
     single_thread_jobs = (
         "test-pa-width",
         "test-rvy-hybrid",
+        "test-rvy-off",
         "test-arch-compliance",
         "test-riscv-tests",
         "test-riscv-benchmarks",

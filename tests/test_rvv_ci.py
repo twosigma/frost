@@ -649,6 +649,7 @@ REGULAR_CI = VECTOR_JOBS | {
     "test-verilator",
     "test-pa-width",
     "test-rvy-hybrid",
+    "test-rvy-off",
     "test-net10g",
     "test-arch-compliance",
     "test-riscv-tests",
