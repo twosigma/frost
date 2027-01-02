@@ -3200,14 +3200,18 @@ module cpu_ooo #(
   // Reduction of o_data_mem_bram_byte_wr_en for the local store snoop.
   logic data_mem_bram_write_any;
 
+  // The value RAM selector and three banks each take a repair address.
+  localparam int unsigned BypassTagCopies = 4;
   // Slot-1 done-repair channels.
   logic dispatch_bypass_valid_1, dispatch_bypass_valid_2, dispatch_bypass_valid_3;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0]
-      dispatch_bypass_tag_1, dispatch_bypass_tag_2, dispatch_bypass_tag_3;
+  logic [BypassTagCopies-1:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      dispatch_bypass_tag_1, dispatch_bypass_tag_2;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] dispatch_bypass_tag_3;
   // Slot-2 done-repair channels.
   logic dispatch_bypass_valid_4, dispatch_bypass_valid_5, dispatch_bypass_valid_6;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0]
-      dispatch_bypass_tag_4, dispatch_bypass_tag_5, dispatch_bypass_tag_6;
+  logic [BypassTagCopies-1:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      dispatch_bypass_tag_4, dispatch_bypass_tag_5;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] dispatch_bypass_tag_6;
   logic [riscv_pkg::RepairCopies-1:0][5:0] dispatch_station_bypass_valid;
   logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
       dispatch_station_bypass_tag;
@@ -3374,6 +3378,7 @@ module cpu_ooo #(
   wire coherent_store_push = (|o_data_mem_cached_byte_wr_en && !o_coherent_write_atomic) ||
       i_coherent_twin_push;
   tomasulo_wrapper #(
+      .BYPASS_TAG_COPIES(BypassTagCopies),
       .FP_FULL_COPIES($bits(fp_rs_full)),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
@@ -4032,6 +4037,7 @@ module cpu_ooo #(
 `endif
 
   dispatch #(
+      .BYPASS_TAG_COPIES(BypassTagCopies),
       .VLEN(VLEN),
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),

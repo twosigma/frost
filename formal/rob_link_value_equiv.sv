@@ -125,9 +125,11 @@ module rob_link_value_equiv #(
 
   // Check the binary bypass against the same four-bank reference as
   // the one-hot head on each edge of the full-width comparison.
+  // Dispatch proves that bank selection and the three banks share a tag.
   logic [DATA_WIDTH-1:0] binary_read_data;
   if (ONEHOT_READ && CHECK_BINARY) begin : gen_bypass
     rob_link_value_ram #(
+        .READ_COPIES(4),
         .ADDR_WIDTH (ADDR_WIDTH),
         .DATA_WIDTH (DATA_WIDTH),
         .LINK_WIDTH (LINK_WIDTH),
@@ -141,7 +143,7 @@ module rob_link_value_equiv #(
         .i_cdb_enable,
         .i_cdb_address,
         .i_cdb_data,
-        .i_read_address,
+        .i_read_address({4{i_read_address}}),
         .i_read_onehot,
         .o_read_data(binary_read_data)
     );

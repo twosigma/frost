@@ -33,6 +33,7 @@
  */
 
 module dispatch #(
+    parameter int unsigned BYPASS_TAG_COPIES = 1,
     // Use packet2.is_real for slot-2 presence. The decoded queue must provide
     // i_valid_2 == i_valid && packet2.is_real; the default uses i_valid_2.
     parameter bit SLOT2_VALID_FROM_BUNDLE = 1'b0,
@@ -181,16 +182,34 @@ module dispatch #(
     // =========================================================================
     // Repair channels 1-3 carry slot-1 source tags; channels 4-6 carry slot-2
     // tags. Requests appear one cycle after dispatch.
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_1,
-    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_1,
+    output logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_1,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_2,
-    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_2,
+    output logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_2,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_3,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_3,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_4,
-    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_4,
+    output logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_4,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_5,
-    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_5,
+    output logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_5,
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
     output logic                                        o_bypass_valid_6,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_6,
     // Per-station register copies of the six requests above (index
@@ -1477,6 +1496,9 @@ module dispatch #(
   // Register repair requests for the cycle after dispatch. Valid bits
   // qualify the tags, which need no reset. Slot-2 requests require slot 2
   // to fire, not just slot 1.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       o_bypass_valid_1 <= 1'b0;
@@ -1495,7 +1517,10 @@ module dispatch #(
     end
   end
 
-  // Limit repair-tag fanout to the stations.
+  // Generic repair addresses for the done lookup and bank selection.
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
   (* max_fanout = 48 *) logic [riscv_pkg::ReorderBufferTagWidth-1:0]
       bypass_tag_1_q,
       bypass_tag_2_q,
@@ -1503,6 +1528,9 @@ module dispatch #(
       bypass_tag_4_q,
       bypass_tag_5_q,
       bypass_tag_6_q;
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true" *)
+`endif
   always_ff @(posedge i_clk) begin
     bypass_tag_1_q <= bypass_tag_1_next;
     bypass_tag_2_q <= bypass_tag_2_next;
@@ -1511,12 +1539,40 @@ module dispatch #(
     bypass_tag_5_q <= bypass_tag_5_next;
     bypass_tag_6_q <= bypass_tag_6_next;
   end
-  assign o_bypass_tag_1 = bypass_tag_1_q;
-  assign o_bypass_tag_2 = bypass_tag_2_q;
+  assign o_bypass_tag_1[0] = bypass_tag_1_q;
+  assign o_bypass_tag_2[0] = bypass_tag_2_q;
   assign o_bypass_tag_3 = bypass_tag_3_q;
-  assign o_bypass_tag_4 = bypass_tag_4_q;
-  assign o_bypass_tag_5 = bypass_tag_5_q;
+  assign o_bypass_tag_4[0] = bypass_tag_4_q;
+  assign o_bypass_tag_5[0] = bypass_tag_5_q;
   assign o_bypass_tag_6 = bypass_tag_6_q;
+
+  // Copy zero selects the bank. The link and two CDB data banks each
+  // read from a local address register for both operands of both slots.
+  // As with the primary addresses, valid qualifies the tags after reset.
+  for (genvar bank = 1; bank < BYPASS_TAG_COPIES; bank++) begin : gen_bank_addresses
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+    logic [4*riscv_pkg::ReorderBufferTagWidth-1:0] tag_q;
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    always_ff @(posedge i_clk)
+      tag_q <= {bypass_tag_5_next, bypass_tag_4_next, bypass_tag_2_next, bypass_tag_1_next};
+    assign {o_bypass_tag_5[bank], o_bypass_tag_4[bank],
+            o_bypass_tag_2[bank], o_bypass_tag_1[bank]} = tag_q;
+`ifdef FORMAL
+    always_comb
+      if (!$initstate)
+        assert (tag_q == {bypass_tag_5_q, bypass_tag_4_q, bypass_tag_2_q, bypass_tag_1_q});
+`else
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk)
+      if (reset_seen_q)
+        assert (tag_q == {bypass_tag_5_q, bypass_tag_4_q, bypass_tag_2_q, bypass_tag_1_q});
+`endif
+`endif
+  end
 
   // Per-station copies of the repair requests: the same D as the valid bits
   // and tags above, one copy per capturing station. Keep and
@@ -1540,13 +1596,22 @@ module dispatch #(
     bypass_tag_2_next,
     bypass_tag_1_next
   };
-  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+  (* max_fanout = 48 *)
   logic [riscv_pkg::RepairCopies-1:0][5:0] station_bypass_valid_q;
-  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+`ifdef FROST_XILINX_PRIMS
+  (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
+`endif
+  (* max_fanout = 48 *)
   logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
       station_bypass_tag_q;
-  always_ff @(posedge i_clk) begin
-    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+  for (genvar copy = 0; copy < riscv_pkg::RepairCopies; copy++) begin : gen_station_bypass
+`ifdef FROST_XILINX_PRIMS
+    (* keep = "true" *)
+`endif
+    always_ff @(posedge i_clk) begin
       if (!i_rst_n) station_bypass_valid_q[copy] <= '0;
       else station_bypass_valid_q[copy] <= station_bypass_valid_next;
       station_bypass_tag_q[copy] <= station_bypass_tag_next;

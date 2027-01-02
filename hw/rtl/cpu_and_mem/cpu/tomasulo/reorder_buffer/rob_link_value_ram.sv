@@ -49,6 +49,7 @@
  * staged read path); it ignores i_read_onehot.
  */
 module rob_link_value_ram #(
+    parameter int unsigned READ_COPIES = 1,
     parameter int unsigned ADDR_WIDTH  = 5,
     parameter int unsigned DATA_WIDTH  = 64,
     parameter int unsigned LINK_WIDTH  = DATA_WIDTH,
@@ -72,11 +73,15 @@ module rob_link_value_ram #(
     input logic [1:0][DATA_WIDTH-1:0] i_cdb_data,
 
     // Asynchronous read; i_read_onehot is used only with ONEHOT_READ = 1.
-    input  logic [   ADDR_WIDTH-1:0] i_read_address,
+    input  logic [READ_COPIES-1:0][ADDR_WIDTH-1:0] i_read_address,
     input  logic [2**ADDR_WIDTH-1:0] i_read_onehot,
     output logic [   DATA_WIDTH-1:0] o_read_data
 );
 
+  // A single address serves head reads and isolated ports. With four
+  // addresses, copy 0 selects the bank, copy 1 reads the link and
+  // copies 2 and 3 read the two CDB banks. All carry the same tag.
+  localparam int unsigned LinkAddress = READ_COPIES == 4 ? 1 : 0;
   localparam int unsigned RamDepth = 2 ** ADDR_WIDTH;
   localparam logic [1:0] CodeZero = 2'd0;
   localparam logic [1:0] CodeLink = 2'd1;
@@ -114,7 +119,7 @@ module rob_link_value_ram #(
     pending_data <= link_write_data;
   end
 
-  assign link_read_data = (pending && pending_address == i_read_address) ?
+  assign link_read_data = (pending && pending_address == i_read_address[0]) ?
       pending_data : bank_data;
 `endif
 
@@ -126,13 +131,13 @@ module rob_link_value_ram #(
 `ifdef FROST_RVY
       .i_write_enable (pending),
       .i_write_address(pending_address),
-      .i_read_address (i_read_address),
+      .i_read_address (i_read_address[LinkAddress]),
       .i_write_data   (pending_data),
       .o_read_data    (bank_data)
 `else
       .i_write_enable (link_write_enable),
       .i_write_address(link_write_address),
-      .i_read_address (i_read_address),
+      .i_read_address (i_read_address[LinkAddress]),
       .i_write_data   (link_write_data),
       .o_read_data    (link_read_data)
 `endif
@@ -148,7 +153,7 @@ module rob_link_value_ram #(
         .i_clk,
         .i_write_enable (i_cdb_enable[lane]),
         .i_write_address(i_cdb_address[lane]),
-        .i_read_address (i_read_address),
+        .i_read_address (i_read_address[READ_COPIES == 4 ? 2 + lane : 0]),
         .i_write_data   (i_cdb_data[lane]),
         .o_read_data    (cdb_read_data[lane])
     );
@@ -259,8 +264,8 @@ module rob_link_value_ram #(
     (* keep = "true" *)logic [1:0] lvt_read_hi;
 
     if (ADDR_WIDTH > 1) begin : g_split
-      assign lvt_read_lo = lvt[{1'b0, i_read_address[ADDR_WIDTH-2:0]}];
-      assign lvt_read_hi = lvt[{1'b1, i_read_address[ADDR_WIDTH-2:0]}];
+      assign lvt_read_lo = lvt[{1'b0, i_read_address[0][ADDR_WIDTH-2:0]}];
+      assign lvt_read_hi = lvt[{1'b1, i_read_address[0][ADDR_WIDTH-2:0]}];
     end else begin : g_no_split
       assign lvt_read_lo = lvt[0];
       assign lvt_read_hi = lvt[RamDepth-1];
@@ -272,12 +277,12 @@ module rob_link_value_ram #(
       always_comb begin
         for (int s = 0; s < 2; s++) begin
           staged_read_hit[s] = staged_lvt_we_q[s] &&
-              (staged_lvt_read_addr_q[g][s] == i_read_address);
+              (staged_lvt_read_addr_q[g][s] == i_read_address[0]);
         end
       end
 
       always_comb begin
-        lvt_read_sel = i_read_address[ADDR_WIDTH-1] ? lvt_read_hi : lvt_read_lo;
+        lvt_read_sel = i_read_address[0][ADDR_WIDTH-1] ? lvt_read_hi : lvt_read_lo;
         for (int s = 0; s < 2; s++) begin
           if (staged_read_hit[s]) lvt_read_sel = {1'b0, staged_lvt_link_q[s]};
         end

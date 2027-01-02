@@ -33,6 +33,7 @@
  */
 
 module tomasulo_wrapper #(
+    parameter int unsigned BYPASS_TAG_COPIES = 1,
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
     // Zicbom CMOs of cached DDR go to the hierarchy (store_queue CMO_HOME).
     parameter bit CMO_HOME = 1'b0,
@@ -472,19 +473,19 @@ module tomasulo_wrapper #(
     // Production dispatch presents a valid query for every unresolved source;
     // the FP capture-edge wait register relies on that interface contract.
     input  logic                                        i_bypass_valid_1,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_1,
     input  logic                                        i_bypass_valid_2,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_2,
     input  logic                                        i_bypass_valid_3,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_3,
     input  logic                                        i_bypass_valid_4,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_4,
     input  logic                                        i_bypass_valid_5,
-    input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
+    input  logic [BYPASS_TAG_COPIES-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
     output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_5,
     input  logic                                        i_bypass_valid_6,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
@@ -893,15 +894,15 @@ module tomasulo_wrapper #(
   (* max_fanout = 32 *)logic int_done_repair_valid_5;
   (* max_fanout = 32 *)logic int_done_repair_valid_6;
   assign done_repair_valid_1 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_1 && rob_entry_done[i_bypass_tag_1];
+      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_1 && rob_entry_done[i_bypass_tag_1[0]];
   assign done_repair_valid_2 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_2 && rob_entry_done[i_bypass_tag_2];
+      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_2 && rob_entry_done[i_bypass_tag_2[0]];
   assign done_repair_valid_3 =
       ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_3 && rob_entry_done[i_bypass_tag_3];
   assign done_repair_valid_4 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_4 && rob_entry_done[i_bypass_tag_4];
+      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_4 && rob_entry_done[i_bypass_tag_4[0]];
   assign done_repair_valid_5 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_5 && rob_entry_done[i_bypass_tag_5];
+      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_5 && rob_entry_done[i_bypass_tag_5[0]];
   assign done_repair_valid_6 =
       ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_6 && rob_entry_done[i_bypass_tag_6];
 
@@ -938,8 +939,8 @@ module tomasulo_wrapper #(
     for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
       assume (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
           i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1});
-      assume (i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
-          i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1});
+      assume (i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5[0], i_bypass_tag_4[0],
+          i_bypass_tag_3, i_bypass_tag_2[0], i_bypass_tag_1[0]});
     end
     assume (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}});
   end
@@ -950,8 +951,8 @@ module tomasulo_wrapper #(
       for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++)
         assert (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
             i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1} &&
-            i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
-            i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1})
+            i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5[0], i_bypass_tag_4[0],
+            i_bypass_tag_3, i_bypass_tag_2[0], i_bypass_tag_1[0]})
         else $error("tomasulo_wrapper: station repair copy %0d differs from the requests", copy);
       assert (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}})
       else $error("tomasulo_wrapper: station hold copies differ from the hold");
@@ -3059,6 +3060,7 @@ module tomasulo_wrapper #(
 `endif
 
   reorder_buffer #(
+      .BYPASS_TAG_COPIES(BYPASS_TAG_COPIES),
       .SharedLinkBank(ROB_SHARED_LINK_BANK),
       .VECTOR(VECTOR),
       .SfenceOperands(1'b1)
@@ -4566,7 +4568,7 @@ module tomasulo_wrapper #(
         fp_dispatch_pending.src1_value <= cdb_bus_2_fp_qualified.value;
       end else if (!fp_dispatch_pending.src1_ready && fp_pending_repair_capture_q &&
                    done_repair_valid_1 &&
-                   fp_dispatch_pending.src1_tag == i_bypass_tag_1) begin
+                   fp_dispatch_pending.src1_tag == i_bypass_tag_1[0]) begin
         fp_dispatch_pending.src1_ready <= 1'b1;
         fp_dispatch_pending.src1_value <= bypass_value_1;
       end
@@ -4581,7 +4583,7 @@ module tomasulo_wrapper #(
         fp_dispatch_pending.src2_value <= cdb_bus_2_fp_qualified.value;
       end else if (!fp_dispatch_pending.src2_ready && fp_pending_repair_capture_q &&
                    done_repair_valid_2 &&
-                   fp_dispatch_pending.src2_tag == i_bypass_tag_2) begin
+                   fp_dispatch_pending.src2_tag == i_bypass_tag_2[0]) begin
         fp_dispatch_pending.src2_ready <= 1'b1;
         fp_dispatch_pending.src2_value <= bypass_value_2;
       end
@@ -4645,9 +4647,9 @@ module tomasulo_wrapper #(
                    !fp_dispatch_pending.src3_ready));
         end
         p_fp_pending_repair_channel1_phase :
-        assert (!i_bypass_valid_1 || i_bypass_tag_1 == fp_dispatch_pending.src1_tag);
+        assert (!i_bypass_valid_1 || i_bypass_tag_1[0] == fp_dispatch_pending.src1_tag);
         p_fp_pending_repair_channel2_phase :
-        assert (!i_bypass_valid_2 || i_bypass_tag_2 == fp_dispatch_pending.src2_tag);
+        assert (!i_bypass_valid_2 || i_bypass_tag_2[0] == fp_dispatch_pending.src2_tag);
         p_fp_pending_repair_channel3_phase :
         assert (!i_bypass_valid_3 || i_bypass_tag_3 == fp_dispatch_pending.src3_tag);
       end
@@ -5752,8 +5754,8 @@ module tomasulo_wrapper #(
       .i_mem_rs_issue_rob_tag         (o_mem_rs_issue.rob_tag),
       .i_done_repair_valid_1          (done_repair_valid_1),
       .i_done_repair_valid_4          (done_repair_valid_4),
-      .i_bypass_tag_1                 (i_bypass_tag_1),
-      .i_bypass_tag_4                 (i_bypass_tag_4),
+      .i_bypass_tag_1                 (i_bypass_tag_1[0]),
+      .i_bypass_tag_4                 (i_bypass_tag_4[0]),
       .i_bypass_value_1               (bypass_value_1),
       .i_bypass_value_4               (bypass_value_4),
       .i_mem_rs_dispatch              (mem_rs_dispatch),
@@ -7627,11 +7629,11 @@ module tomasulo_wrapper #(
           assume (i_bypass_valid_3 == !fp_dispatch_pending.src3_ready);
           if (i_bypass_valid_1) begin
             a_fp_repair_channel1_owns_src1 :
-            assume (i_bypass_tag_1 == fp_dispatch_pending.src1_tag);
+            assume (i_bypass_tag_1[0] == fp_dispatch_pending.src1_tag);
           end
           if (i_bypass_valid_2) begin
             a_fp_repair_channel2_owns_src2 :
-            assume (i_bypass_tag_2 == fp_dispatch_pending.src2_tag);
+            assume (i_bypass_tag_2[0] == fp_dispatch_pending.src2_tag);
           end
           if (i_bypass_valid_3) begin
             a_fp_repair_channel3_owns_src3 :
@@ -7765,7 +7767,7 @@ module tomasulo_wrapper #(
                   fp_dispatch_pending_valid && fp_pending_repair_capture_q &&
                   !fp_dispatch_pending_flushed && !fp_dispatch_pending.src1_ready &&
                   done_repair_valid_1 &&
-                  fp_dispatch_pending.src1_tag == i_bypass_tag_1
+                  fp_dispatch_pending.src1_tag == i_bypass_tag_1[0]
               )) begin
             p_fp_src1_repair_retains_packet : assert (fp_dispatch_pending_valid);
             p_fp_src1_repair_sets_ready : assert (fp_dispatch_pending.src1_ready);
@@ -7791,7 +7793,7 @@ module tomasulo_wrapper #(
                   fp_dispatch_pending_valid && fp_pending_repair_capture_q &&
                   !fp_dispatch_pending_flushed && !fp_dispatch_pending.src2_ready &&
                   done_repair_valid_2 &&
-                  fp_dispatch_pending.src2_tag == i_bypass_tag_2
+                  fp_dispatch_pending.src2_tag == i_bypass_tag_2[0]
               )) begin
             p_fp_src2_repair_retains_packet : assert (fp_dispatch_pending_valid);
             p_fp_src2_repair_sets_ready : assert (fp_dispatch_pending.src2_ready);
