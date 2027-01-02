@@ -3111,7 +3111,7 @@ The `l1d_twin_four` configuration has four ways in a 256-byte array,
 five tag bits, eight misses and eight store records. It enables stream
 prefetch, early grant launch, overlap and both zero and full-line writes.
 The comparison includes the high way-select bit, all 24 initializer
-attributes per side, at least 245 primitive points and 81,433 points
+attributes per side, at least 245 primitive points and 81,497 points
 overall. It uses the same unrestricted comparison as the one-way tasks.
 
 For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`

@@ -160,7 +160,9 @@ if (LINK_STAGES != 0) begin : gen_sc_linked_put
         ));
     always_ff @(posedge i_clk)
       if (!rst) begin
-        if (hart.wb_live[wb]) p_sc_put_id : assert (frozen.put_id == 1'(wb));
+        if (hart.wb_live[wb])
+          p_sc_put_id :
+          assert (frozen.put_id == 1'(wb) && hart.gen_put[wb].put.ack_addr_q == frozen.addr);
         if (hart.gen_put[wb].put.phase_q == 1 && hart.gen_put[wb].put.absorbed_q) begin
           p_sc_link_absorbed_owner :
           assert(((hart.phase_q==L1dProbeReply || l1d_r_valid) && reply.absorbed &&
