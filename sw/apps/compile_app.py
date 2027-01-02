@@ -190,7 +190,15 @@ def compile_app(
     ):
         if key in memory:
             env[key] = str(memory[key])
-    rvy_hybrid = env.get("FROST_RVY") == "1" and env.get("FROST_RVY_HYBRID") == "1"
+    env.setdefault("FROST_RVY", "1")
+    env.setdefault("FROST_RVY_HYBRID", env["FROST_RVY"])
+    if (
+        env["FROST_RVY"] not in ("0", "1")
+        or env["FROST_RVY"] != env["FROST_RVY_HYBRID"]
+    ):
+        print("Error: FROST_RVY and FROST_RVY_HYBRID must match", file=sys.stderr)
+        return False
+    rvy_hybrid = env["FROST_RVY"] == "1"
 
     # Directed programs select the compiler in their own Makefiles. Its
     # presence alone leaves ordinary programs on the integer ABI.
@@ -212,10 +220,7 @@ def compile_app(
         # The image is still converted by GNU objcopy (purecap.mk); use the
         # integer toolchain's.
         env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
-        if rvy_hybrid:
-            env["FROST_PURECAP_HYBRID"] = "1"
-        elif "FROST_RVY_HYBRID" in memory:
-            env.pop("FROST_PURECAP_HYBRID", None)
+        env["FROST_PURECAP_HYBRID"] = "1"
 
     if app_name in APP_SIM_SETTINGS:
         for key, value in APP_SIM_SETTINGS[app_name].items():

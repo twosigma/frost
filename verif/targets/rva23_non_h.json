@@ -34,7 +34,7 @@
   },
   "device_tree": {
     "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
-    "isa": "rv64imafdcv_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvvbf16fp32mm_zvvi16i32mm_zvvi4i32mm_zvvi8i32mm_zvvmtls_zvvmttls_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa": "rv64imafdcvy_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zca_zcb_zcd_zcmop_zkt_zylg_zyhybrid_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvvbf16fp32mm_zvvi16i32mm_zvvi4i32mm_zvvi8i32mm_zvvmtls_zvvmttls_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc_svyrg",
     "isa_extensions": [
       "i",
       "m",
@@ -43,6 +43,7 @@
       "d",
       "c",
       "v",
+      "y",
       "zfa",
       "zfbfmin",
       "zfh",
@@ -72,9 +73,13 @@
       "zbkc",
       "zbkx",
       "zbs",
+      "zca",
       "zcb",
+      "zcd",
       "zcmop",
       "zkt",
+      "zylg",
+      "zyhybrid",
       "zvbb",
       "zvbc",
       "zvdot4a8i",
@@ -123,9 +128,11 @@
       "svinval",
       "svnapot",
       "svpbmt",
-      "svvptc"
+      "svvptc",
+      "svyrg"
     ],
-    "mmu_type": "riscv,sv39"
+    "mmu_type": "riscv,sv39",
+    "memory_size": 1065353216
   },
   "memory": {
     "cached_ddr": {
@@ -2266,7 +2273,7 @@
       "note": "The non-H target implements senvcfg.PMM for PMLEN 0, 7 and 16. Full RVA23S64 also requires henvcfg.PMM for at least 0 and 7.",
       "enable": {
         "parameters": {},
-        "condition": "Effective U-mode data accesses use senvcfg.PMM with MXR clear.",
+        "condition": "In Integer Pointer Mode, data accesses with effective U privilege and MXR clear use senvcfg.PMM.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
@@ -2408,7 +2415,7 @@
       "note": "Supervisor state-enable CSRs have machine controls; H-mode state is excluded.",
       "enable": {
         "parameters": {},
-        "condition": "Always enabled for RV64 M/S/U. Each mstateenN.SE bit independently controls its zero-only sstateenN CSR.",
+        "condition": "Always enabled for RV64 M/S/U. Each mstateenN.SE bit grants S access to the corresponding sstateenN CSR. The only writable S field is sstateen0.TIDC (bit 3), which reads zero when mstateen0.TIDC is clear.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
@@ -2435,7 +2442,7 @@
         "routes": [
           "T6"
         ],
-        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks independent SE grants, zero-only S readback and delegated S/U denials. Sail comparison excludes AIA."
+        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks independent SE grants, TIDC readback in sstateen0, zero readback in sstateen1–3 and delegated S/U denials. Sail comparison excludes AIA."
       }
     },
     {
@@ -3766,6 +3773,46 @@
       }
     },
     {
+      "name": "RVY",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "FROST follows version 0.9.10.1 of the RISC-V CHERI draft.",
+      "enable": {
+        "parameters": {},
+        "condition": "FROST implements RVY with Zyhybrid.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "y",
+          "zylg",
+          "zyhybrid",
+          "svyrg"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "The capability proofs use a separate CHERI Sail model."
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/rvy_directed/tests/hybrid/h_modesw.S",
+          "sw/apps/rvy_directed/tests/hybrid/h_cap_traps.S",
+          "sw/apps/rvy_directed/tests/hybrid/h_svyrg_int.S",
+          "formal/sailref/sailref_manifest.json"
+        ],
+        "routes": [
+          "T3",
+          "T6"
+        ],
+        "gap": "The RVA23 qualification routes cover their profile. Directed programs and formal proofs exercise capabilities."
+      }
+    },
+    {
       "name": "Zvdot4a8i",
       "category": "additional",
       "profiles": [],
@@ -4056,8 +4103,10 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Implied by C."
+        "isa_tokens": [
+          "zca"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zca.supported",
@@ -4088,8 +4137,10 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Implied by C."
+        "isa_tokens": [
+          "zcd"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zcd.supported",
@@ -4865,7 +4916,7 @@
       "note": "Machine controls support Ssstateen and gate implemented environment and AIA state; Smstateen is not an RVA23S64 mandate.",
       "enable": {
         "parameters": {},
-        "condition": "Always enabled. mstateen0 mask 0xDC00000000000000; mstateen1-3 mask 0x8000000000000000; all reset to zero.",
+        "condition": "Always enabled. The mstateen0 mask is 0xDC00000000000008, including TIDC at bit 3. The mask for mstateen1–3 is 0x8000000000000000. All four reset to zero.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"

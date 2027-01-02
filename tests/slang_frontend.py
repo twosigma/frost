@@ -29,6 +29,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import json
+import os
 import re
 import shlex
 import shutil
@@ -44,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
 from subprocess_workers import bounded_subprocess_workers
+from sim_rvy import reader_defines
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,23 +311,16 @@ def x3_board_cases(root: Path = ROOT) -> list[SlangCase]:
 
 
 def rvy_board_cases(root: Path = ROOT) -> list[SlangCase]:
-    """Return the X3 FROST instances of the RVY builds, vector unit included.
-
-    The RVY build defines FROST_RVY=1; the Zyhybrid build (build.py
-    --rvy-hybrid) defines FROST_RVY_HYBRID=1 as well.
-    """
+    """Return the X3 vector build with the paired RVY defines."""
     x3 = vector_cases(root)[0]
+    defines = ("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1")
     return [
         replace(
             x3,
-            name=f"synthesis/xilinx/{variant}-x3/frost",
+            name="synthesis/xilinx/rvy-hybrid-x3/frost",
             units=tuple(
                 replace(unit, options=(*unit.options, *defines)) for unit in x3.units
             ),
-        )
-        for variant, defines in (
-            ("rvy", ("-DFROST_RVY=1",)),
-            ("rvy-hybrid", ("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1")),
         )
     ]
 
@@ -817,6 +812,12 @@ def check(
         )
     if top is not None:
         cases = profile_top_cases(top)
+        extra_defines = reader_defines(
+            tuple(
+                flag for raw in (extra_defines or ()) for flag in normalize_define(raw)
+            ),
+            os.environ,
+        )
     else:
         cases = top_cases() + vector_cases() + x3_board_cases() + rvy_board_cases()
         cases += simulation_module_cases() + formal_cases()

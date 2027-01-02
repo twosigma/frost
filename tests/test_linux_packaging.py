@@ -1971,16 +1971,7 @@ def test_packer_rejects_invalid_vlen_combinations(
             ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
             "below the capability tag table",
         ),
-        (
-            ["--board", "vcu118", "--rvy-purecap"],
-            "--rvy-purecap checks a tree given with --dtb",
-        ),
-        (
-            ["--rvy-purecap", "--dtb", "t.dtb", "--mem-size", "0x40000000"],
-            "--rvy-purecap: memory must end below the capability tag table: "
-            "--mem-size at most 0x3f800000",
-        ),
-        (["--rvy-hybrid", "--rvy-purecap", "--dtb", "t.dtb"], "not allowed with"),
+        (["--rvy-purecap"], "unrecognized arguments: --rvy-purecap"),
         (["--extra", "Image"], "FILE@ADDRESS"),
         (["--extra", "Image@0x1000"], "FILE@ADDRESS"),
     ],
@@ -2141,29 +2132,6 @@ def test_packer_supplied_tree_must_name_the_selected_design(
         pack("plain-on-hybrid", "--rvy-hybrid", "--dtb", str(plain))
     with pytest.raises(ValueError, match="not those of a design without RVY"):
         pack("hybrid-on-plain", "--dtb", str(hybrid))
-    if shutil.which("dtc") is None:
-        return
-    # The purecap-only design's tree is the board's committed one.
-    boards = REPO_ROOT / "boards/vcu118/dts"
-    purecap = tmp_path / "purecap.dtb"
-    subprocess.run(
-        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(purecap)]
-        + ["frost_vcu118_purecap.dts"],
-        cwd=boards,
-        check=True,
-        capture_output=True,
-    )
-    board = ("--board", "vcu118", "--mem-size", "0x7f000000", "--clk", "200000000")
-    supplied = pack("purecap", *board, "--rvy-purecap", "--dtb", str(purecap))
-    assert supplied.read_bytes() == purecap.read_bytes()
-    with pytest.raises(ValueError, match="not those of a design without RVY"):
-        pack("purecap-on-plain", *board, "--dtb", str(purecap))
-    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
-        pack("purecap-on-hybrid", *board, "--rvy-hybrid", "--dtb", str(purecap))
-    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
-        pack("plain-on-purecap", "--rvy-purecap", "--dtb", str(plain))
-    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
-        pack("hybrid-on-purecap", "--rvy-purecap", "--dtb", str(hybrid))
 
 
 def test_packer_places_extra_images(tmp_path: Path) -> None:
@@ -2520,7 +2488,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
             "vcu118",
             "linux_boot",
             "--vector",
-            "--no-rvy-hybrid",
+            "--no-rvy",
             "--build-only",
         ],
     )
@@ -2647,7 +2615,7 @@ def test_prebuilt_uses_dtb_at_shim_address(
             "vcu118",
             "linux_boot",
             "--vector",
-            "--no-rvy-hybrid",
+            "--no-rvy",
             "--build-only",
         ],
     )
@@ -2683,7 +2651,7 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
     monkeypatch.setattr(
         sys,
         "argv",
-        [str(LOADER), "vcu118", "linux_boot", "--no-rvy-hybrid", "--build-only"],
+        [str(LOADER), "vcu118", "linux_boot", "--no-rvy", "--build-only"],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -3934,7 +3902,7 @@ def test_load_software_packs_firmware_for_the_board_ddr(
     """Firmware builds receive the target's memory capacity."""
     loader = _load_script("linux_packaging_loader", LOADER)
     compile_app_for_board = loader.compile_app_for_board
-    argv = ["load_software.py", board, app, "--no-rvy-hybrid", "--build-only"]
+    argv = ["load_software.py", board, app, "--no-rvy", "--build-only"]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
     monkeypatch.setattr(
@@ -4016,10 +3984,8 @@ def test_simulation_packs_for_the_simulated_design(
     )
     for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_LINUX_RVY_HYBRID"):
         monkeypatch.delenv(name, raising=False)
-    if hybrid:
-        monkeypatch.setenv("FROST_RVY", "1")
-        monkeypatch.setenv("FROST_RVY_HYBRID", "1")
-    else:
+    if not hybrid:
+        monkeypatch.setenv("FROST_RVY", "0")
         # Exported for load_software.py, not this simulation.
         monkeypatch.setenv("FROST_LINUX_RVY_HYBRID", "1")
     monkeypatch.setenv("DDR_MODEL_BYTES", str(1 << 30))

@@ -14,12 +14,11 @@
 
 # RVY purecap firmware (FROST_PURECAP=1), included by the Makefile in place of
 # the integer rules. Everything is compiled with the RVY LLVM named by
-# FROST_RVY_LLVM, and every product goes to $(BUILD_DIR), build-purecap by
+# FROST_RVY_LLVM, and every product goes to $(BUILD_DIR), build-purecap-hybrid by
 # default, so the integer firmware beside it is not touched:
 #
 #   make FROST_PURECAP=1 FROST_RVY_LLVM=<prefix>             u-boot.bin, u-boot.elf
-#   make FROST_PURECAP=1 FROST_RVY_LLVM=<prefix> firmware    also bootrom.bin, fsbl.bin,
-#                                                            fw_jump.bin, frost.dtb
+#   make FROST_PURECAP=1 FROST_RVY_LLVM=<prefix> firmware    also fw_jump.bin, frost.dtb
 #
 # Upstream OpenSBI and U-Boot have no RVY support, so both come from the RVY
 # ports at pinned commits, fetched at build time like the integer U-Boot.
@@ -28,17 +27,13 @@
 # left to S-mode, and from linux/opensbi_frost.patch the cache write-back
 # before a reset and the matching of PMU events). Its ISA has no F or D, so it
 # does not emulate a misaligned floating-point load or store: S-mode gets the
-# trap. U-Boot gets patches-purecap/ (a hart without Zyhybrid, and "go" for
-# bare-metal applications) and the two FROST drivers.
+# trap. U-Boot gets patches-purecap/ and the two FROST drivers.
 #
-# FROST_PURECAP_HYBRID=1 builds the same firmware for the Zyhybrid design
-# (FROST_RVY_HYBRID=1), in build-purecap-hybrid: OpenSBI and U-Boot are entered
-# in integer pointer mode and switch to capability pointer mode themselves, and
-# U-Boot starts an integer kernel. That design resets in integer pointer mode
-# and its boot ROM and FSBL are the integer ones, so "firmware" leaves them out.
+# OpenSBI and U-Boot enter in integer pointer mode and switch to capability
+# pointer mode. U-Boot starts an integer kernel. The boot ROM and FSBL run
+# in integer pointer mode, so this firmware target leaves them out.
 #
-# VECTOR=1 with FROST_PURECAP_HYBRID=1 is for that design with the vector unit
-# (build.py --rvy --rvy-hybrid --vector): the device tree names V, for the
+# VECTOR=1 selects the vector unit. The device tree names V for the
 # integer kernel, at VLEN (128, 256 or 512; 256 by default) and with the vector
 # settings of the environment, and the default clock is that design's.
 #
@@ -63,26 +58,17 @@ UBOOT_PURECAP_REV  := 067d43784ced4768825fd5b40e2ea98a11608341
 OPENSBI_PURECAP_REPO := https://github.com/Capabilities-Limited/cheri-alliance-opensbi.git
 OPENSBI_PURECAP_REV  := 03d9696f100369e8aca2eef65b24d137d3e43ab9
 
-FROST_PURECAP_HYBRID ?= 0
-ifeq ($(FROST_PURECAP_HYBRID),1)
+FROST_PURECAP_HYBRID ?= 1
+ifneq ($(FROST_PURECAP_HYBRID),1)
+$(error FROST_PURECAP_HYBRID must be 1 for the RVY design)
+endif
 BUILD_DIR ?= $(CURDIR)/build-purecap-hybrid
 OPENSBI_PURECAP_ARCH := $(FROST_PURECAP_ARCH)_zyhybrid
 UBOOT_HYBRID_FRAGMENT := configs/frost_purecap_hybrid.config
 DTS_VARIANT := hybrid-linux
-else ifeq ($(FROST_PURECAP_HYBRID),0)
-BUILD_DIR ?= $(CURDIR)/build-purecap
-OPENSBI_PURECAP_ARCH := $(FROST_PURECAP_ARCH)
-UBOOT_HYBRID_FRAGMENT :=
-DTS_VARIANT := purecap
-else
-$(error FROST_PURECAP_HYBRID must be 0 or 1)
-endif
 # Only the integer kernel of the hybrid design reads V from the tree.
 VECTOR ?= 0
 ifeq ($(VECTOR),1)
-ifneq ($(FROST_PURECAP_HYBRID),1)
-$(error VECTOR=1 with FROST_PURECAP=1 needs FROST_PURECAP_HYBRID=1)
-endif
 VCU118_VLEN := $(or $(strip $(VLEN)),256)
 ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
 $(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))
@@ -91,12 +77,9 @@ DTS_VARIANT := hybrid-linux-vector
 else ifneq ($(VECTOR),0)
 $(error VECTOR must be 0 or 1 (got '$(VECTOR)'))
 endif
-# The default clock is build.py's for the design: the vector design's with
-# VECTOR=1, else the scalar one's. The purecap-only design has no VECTOR
-# setting; build.py gives it the vector unit, and so that clock, unless
-# --no-vector.
+# Match build.py's clock for the selected vector configuration.
 ifeq ($(origin FPGA_CPU_CLK_FREQ),undefined)
-ifeq ($(FROST_PURECAP_HYBRID)$(VECTOR),10)
+ifeq ($(VECTOR),0)
 FPGA_CPU_CLK_FREQ := $(call vcu118_metadata,m.VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ)
 else
 FPGA_CPU_CLK_FREQ := $(call vcu118_metadata,m.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ)
@@ -117,10 +100,6 @@ UBOOT_CONFIG_FRAGMENT ?=
 UBOOT_FRAGMENTS := $(strip $(UBOOT_HYBRID_FRAGMENT) $(UBOOT_CONFIG_FRAGMENT))
 
 LLVM_BIN := $(FROST_RVY_LLVM)/bin
-# The boot ROM and FSBL, built for the purecap-only design and its clock.
-PURECAP_APP_ARGS := FROST_PURECAP=1 FROST_RVY_LLVM="$(FROST_RVY_LLVM)" \
-  FROST_RVY=1 FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))
-
 # U-Boot's own LLVM build: the compiler driver for C, assembly and
 # preprocessing, lld, and the LLVM binary tools.
 UBOOT_MAKE = $(MAKE) -C "$(UBOOT_SOURCE)" O="$(UBOOT_OUTPUT)" \
@@ -188,12 +167,6 @@ $(BUILD_DIR)/u-boot.bin: $(UBOOT_SOURCE)/.frost-source frost_net10g_uboot.c fros
 	$(UBOOT_MAKE) $(UBOOT_DEFCONFIG)
 	python3 check_config.py "$(BUILD_DIR)/frost_defconfig" "$(UBOOT_OUTPUT)/.config"
 	$(UBOOT_MAKE) -j$(JOBS)
-ifneq ($(FROST_PURECAP_HYBRID),1)
-	@# The hart has capability pointer mode only: no mode switch may be left.
-	@if "$(LLVM_BIN)/llvm-objdump" -d "$(UBOOT_OUTPUT)/u-boot" | grep -E '\sy(modesw[yi]|moder|modew)\s'; then \
-		echo "u-boot contains a Zyhybrid instruction" >&2; exit 1; \
-	fi
-endif
 	cp "$(UBOOT_OUTPUT)/u-boot" "$(BUILD_DIR)/u-boot.elf"
 	cp "$(UBOOT_OUTPUT)/u-boot.bin" "$@"
 
@@ -212,14 +185,6 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.elf" "$(BUILD_DIR)/fw_jump.elf"
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.bin" "$@"
 
-# The tree names the CPU clock (timebase, UART, NIC and SPI clocks). The
-# committed purecap tree is for the board's rated clock, which an RVY design
-# does not take by default; for every other clock, the default one included,
-# gen_device_tree.py writes it. FPGA_CPU_CLK_FREQ=<Hz> on this make names the
-# clock of a design built with build.py --cpu-clock-hz. The boot ROM and FSBL
-# take the same clock. A stamp holding the variant and the clock rebuilds the
-# tree when one changes.
-VCU118_RATED_CLOCK := $(call vcu118_metadata,m.VCU118_SCALAR_CLOCK_FREQ)
 DTB_CLOCK_STAMP := $(BUILD_DIR)/.frost-dtb-clock
 ifneq ($(MAKECMDGOALS),clean)
 $(shell mkdir -p "$(BUILD_DIR)" && { echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ))" | \
@@ -228,11 +193,6 @@ $(shell mkdir -p "$(BUILD_DIR)" && { echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK
 endif
 
 dtb: $(BUILD_DIR)/frost.dtb
-ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap $(VCU118_RATED_CLOCK))
-$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
-	mkdir -p "$(BUILD_DIR)"
-	dtc -I dts -O dtb -o "$@" "$<"
-else
 $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/vcu118/dts/frost_vcu118.dts \
 		../../boards/vcu118/dts/frost_vcu118_vector.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
@@ -244,20 +204,12 @@ ifeq ($(VECTOR),1)
 else
 	dtc -I dts -O dtb -o "$@" "$(BUILD_DIR)/frost_vcu118_clocked.dts"
 endif
-endif
 ifeq ($(VECTOR),1)
 # The vector settings can change between invocations.
 .PHONY: $(BUILD_DIR)/frost.dtb
 endif
 
 firmware: all opensbi dtb
-ifneq ($(FROST_PURECAP_HYBRID),1)
-	$(MAKE) -C ../apps/bootrom $(PURECAP_APP_ARGS)
-	cp ../apps/bootrom/sw.bin "$(BUILD_DIR)/bootrom.bin"
-	$(MAKE) -C ../apps/fsbl $(PURECAP_APP_ARGS)
-	cp ../apps/fsbl/sw.bin "$(BUILD_DIR)/fsbl.bin"
-endif
-
 # The fetched sources stay; only what was built goes.
 clean:
 	$(RM) -r "$(UBOOT_OUTPUT)" "$(OPENSBI_OUTPUT)"

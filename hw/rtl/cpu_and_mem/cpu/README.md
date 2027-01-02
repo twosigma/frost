@@ -1578,11 +1578,11 @@ Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
 FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
 `mcause` zero for every reset source. The `misa` CSR accepts writes and
-keeps its build-time value. With RVY, `misa.Y` reads one. A purecap hart
-clears `misa.C` because the RV64D compressed floating-point transfers
-(Zcd) are replaced by capability transfers. Zca and 16-bit instruction
-alignment remain available. Zyhybrid retains `misa.C` because it provides
-Zcd in Integer Pointer Mode. Both counter-enable registers reset
+keeps its build-time value. With RVY, `misa.Y` reads one. Zyhybrid keeps
+`misa.C` set because Integer Pointer Mode provides compressed floating-point
+transfers (Zcd). In Capability Pointer Mode the same encodings transfer
+capabilities. Zca and 16-bit instruction alignment apply in both modes.
+Both counter-enable registers reset
 to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 
 | Field | FROST readback |
@@ -1660,9 +1660,8 @@ vector element address after the element-address addition, and to the first
 and last byte of a span, before translation; a vector memory
 fault's xtval is the transformed address.
 
-An RVY build without Zyhybrid has no pointer masking: `senvcfg.PMM` is
-read-only zero. With Zyhybrid PMM is implemented as without RVY and applies to
-accesses made in Integer Pointer Mode; Capability Pointer Mode ignores it.
+Both designs implement `senvcfg.PMM`. With RVY, pointer masking applies to
+accesses made in Integer Pointer Mode. Capability Pointer Mode ignores it.
 `csr_file` registers the masking mode off for Capability Pointer Mode, together
 with the pointer mode itself, which changes only at a full flush. The `ddc`
 check, address validity included, is made on the transformed address, and a

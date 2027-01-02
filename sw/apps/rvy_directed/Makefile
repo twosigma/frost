@@ -14,22 +14,21 @@
 
 # Builds one RVY directed program for FROST.
 #
-# Usage: make TEST=tests/purecap/yhi.S PROFILE=purecap FROST_RVY_LLVM=<prefix>
+# Usage: make TEST=tests/purecap/yhi.S PROFILE=hybridcap FROST_RVY_LLVM=<prefix>
 #
-# A cocotb lane (tests/test_run_cocotb.py, rvy_directed_<program>) names its
+# A cocotb lane (tests/test_run_cocotb.py, rvy_directed_<profile>_<program>) names its
 # program and profile in the environment as RVY_DIRECTED_TEST and
 # RVY_DIRECTED_PROFILE, which stand for TEST and PROFILE. FROST_RVY_LLVM
 # names the RVY LLVM's install prefix.
 #
 #   PROFILE = rvy0     no RVY: plain RV64 (tests/csr only)
-#             purecap  RVY, capability pointer mode only
 #             hybrid   RVY with Zyhybrid (reset in integer pointer mode)
 #             hybridcap  a tests/purecap program on the hybrid build, entered
 #                      through a switch to capability pointer mode
 #
 # Each program is one assembly source with its own _start (rvy_test.h); no C
 # runtime. A C file of the program's name beside it, if there is one, holds
-# functions the program calls. The RVY LLVM assembles all four profiles.
+# functions the program calls. The RVY LLVM assembles all three profiles.
 # It is also an ordinary RV64 assembler; the images are made by GNU
 # objcopy as in purecap.mk. Outputs go to build/<profile>/<program>/ under the names every
 # FROST application has (sw.elf, sw.mem, sw64.mem, sw_ddr.mem, sw.bin,
@@ -39,7 +38,7 @@
 # expected/<profile>/ holds the console of the reference run of each.
 
 TEST    ?=
-PROFILE ?= purecap
+PROFILE ?= hybridcap
 ifneq ($(strip $(RVY_DIRECTED_TEST)),)
 TEST := $(RVY_DIRECTED_TEST)
 endif
@@ -64,11 +63,7 @@ $(error set TEST to a source under tests/)
 endif
 endif
 
-ifeq ($(PROFILE),purecap)
-ARCH := rv64ymac_zicsr_zifencei_zylg
-ABI  := l64pc128
-PDEF := -DRVY_PROFILE_PURECAP
-else ifeq ($(PROFILE),hybrid)
+ifeq ($(PROFILE),hybrid)
 ARCH := rv64ymafdc_zicsr_zifencei_zylg_zyhybrid
 ABI  := lp64
 PDEF := -DRVY_PROFILE_HYBRID
@@ -77,13 +72,13 @@ else ifeq ($(PROFILE),hybridcap)
 # pointer mode and sets the Y enable bits first, then runs the purecap code.
 ARCH := rv64ymac_zicsr_zifencei_zylg_zyhybrid
 ABI  := l64pc128
-PDEF := -DRVY_PROFILE_PURECAP -DRVY_HYBRID_ENTRY
+PDEF := -DRVY_PROFILE_PURECAP
 else ifeq ($(PROFILE),rvy0)
 ARCH := rv64imac_zicsr_zifencei
 ABI  := lp64
 PDEF := -DRVY_PROFILE_RVY0
 else
-$(error PROFILE must be one of: rvy0, purecap, hybrid, hybridcap (got '$(PROFILE)'))
+$(error PROFILE must be one of: rvy0, hybrid, hybridcap (got '$(PROFILE)'))
 endif
 
 # Any GNU objcopy that reads 64-bit RISC-V ELF files: the integer toolchain's

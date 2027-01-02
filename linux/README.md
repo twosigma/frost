@@ -290,13 +290,12 @@ self-test set for the running kernel release (supporting both Linux 6.12's
 For the RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory
 must end below the capability tag table. `load_software.py` takes the design
 from the programmed image's record; without one it takes the hybrid design with
-the vector unit, at 125 MHz, and `--no-rvy-hybrid --vector` selects the vector
+the vector unit, at 125 MHz, and `--no-rvy --vector` selects the vector
 build without RVY, at 100 MHz.
 
-With `--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
-`--rvy-purecap` (the purecap-only design, for which the packer writes no tree)
-one that names `y` without `zyhybrid`; both hold the memory below the table.
-Without either the tree may name neither.
+With `--dtb`, the packer's `--rvy-hybrid` option requires a tree that names
+both `y` and `zyhybrid` and keeps memory below the tag table. Without the
+option, the tree must omit both extensions.
 
 The `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.

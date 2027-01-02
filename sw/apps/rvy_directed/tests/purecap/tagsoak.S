@@ -37,7 +37,7 @@
 // Every size is an assembler symbol (-Wa,-defsym,NAME=value, through the
 // Makefile's RVY_DIRECTED_ASFLAGS). The defaults suit simulation with the
 // lane's caches (4 KiB L1D, 16 KiB L2; tests/test_run_cocotb.py,
-// rvy_directed_tagsoak): 8 chunks of 8 KiB, 4 MiB apart, so that all their
+// rvy_directed_hybridcap_tagsoak): 8 chunks of 8 KiB, 4 MiB apart, so that all their
 // tag lines fall in one set of the tag controller's direct-mapped tag-line
 // cache (512 sets of one tag line per 8 KiB: a 4 MiB reach), 2 iterations,
 // a 64 KiB flush region. On a board with FROST's default caches (128 KiB L1D,

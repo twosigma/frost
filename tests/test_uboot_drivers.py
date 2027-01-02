@@ -384,7 +384,7 @@ def _rvy_clock(vector: bool) -> int:
     [
         ((), True, "FROST_RVY=1 FROST_RVY_HYBRID=1"),
         (("VECTOR=0",), False, "FROST_RVY=1 FROST_RVY_HYBRID=1"),
-        (("FROST_PURECAP=1",), True, "FROST_RVY=1"),
+        (("FROST_PURECAP=1",), True, ""),
     ],
 )
 def test_rvy_boot_programs_get_the_design_and_its_clock(
@@ -416,6 +416,10 @@ def test_rvy_boot_programs_get_the_design_and_its_clock(
         env=_uboot_environment(tmp_path),
         timeout=30,
     )
+    if "FROST_PURECAP=1" in options:
+        # Capability firmware uses the same integer ROM and FSBL.
+        assert not log.exists()
+        return
     calls = [c.split() for c in log.read_text().splitlines() if "../apps/" in c]
     assert [c[1] for c in calls] == ["../apps/bootrom", "../apps/fsbl"]
     for call in calls:
@@ -430,7 +434,7 @@ def test_rvy_boot_programs_get_the_design_and_its_clock(
     [
         (("FROST_PURECAP_HYBRID=1", "VECTOR=1"), "hybrid-linux-vector", True),
         (("FROST_PURECAP_HYBRID=1",), "hybrid-linux", False),
-        ((), "purecap", True),
+        ((), "hybrid-linux", False),
     ],
 )
 def test_purecap_tree_takes_the_design_clock(
@@ -559,10 +563,9 @@ def test_purecap_uboot_rebuilds_without_a_dropped_fragment(tmp_path: Path) -> No
     assert make_uboot(f"UBOOT_CONFIG_FRAGMENT={fragment}") == ""
     assert "check_config.py" in make_uboot()
     defconfig = (build / "frost_defconfig").read_text()
-    assert (
-        defconfig
-        == (ROOT / "sw/uboot/configs/frost_vcu118_purecap_defconfig").read_text()
-    )
+    assert "CONFIG_RISCV_ISA_ZYHYBRID=y" in defconfig
+    assert "# CONFIG_RISCV_ISA_ZYHYBRID is not set" not in defconfig
+    assert fragment.read_text().strip() not in defconfig
 
 
 def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:

@@ -12,15 +12,8 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-#ifdef RVY_HYBRID_ENTRY
 // Capability-width CSR accesses in capability pointer mode. The envcfg.Y
 // fields stay writable and the reserved capability encodings trap in M.
-#else
-// Capability CSRs and configuration bits in the purecap build: mscratch,
-// sscratch and the thread-ID CSRs hold whole capabilities; XLEN forms write
-// the address; the envcfg Y bit reads one; senvcfg.PMM reads zero; the
-// Zyhybrid instructions and ddc do not exist.
-#endif
 #include "rvy_test.h"
 
 .macro YCSR_CASES name, csr
@@ -67,11 +60,7 @@
     csrw    \csr, zero
 .endm
 
-#ifdef RVY_HYBRID_ENTRY
     TEST_BEGIN "csrcap: capability CSRs and envcfg.Y in capability pointer mode"
-#else
-    TEST_BEGIN "csrcap: capability CSRs, envcfg.Y, PMM, no Zyhybrid"
-#endif
     MKCAP   s1, DDR_SCRATCH, 0x100
     MKCAP   s2, DDR_SCRATCH2, 0x40
     YCSR_CASES "mscratch", CSR_MSCRATCH
@@ -85,7 +74,6 @@
     srli    a3, a3, 24
     andi    a3, a3, 1
     CHECK_EQ "misa.Y", a3, 1
-#ifdef RVY_HYBRID_ENTRY
     // The entry code enables Y for S and U. Both bits can be cleared and set
     // from capability pointer mode without changing M-mode's mode.
     li      t2, ENVCFG_Y
@@ -108,66 +96,6 @@
     csrr    a3, CSR_SENVCFG
     CHECK_EQ "senvcfg.Y can be set", a3, ENVCFG_Y
 
-#else
-    // envcfg.Y is read-only one without Zyhybrid.
-    csrr    a3, CSR_MENVCFG
-    andi    a3, a3, ENVCFG_Y
-    CHECK_EQ "menvcfg.Y reads one", a3, ENVCFG_Y
-    li      t2, ENVCFG_Y
-    csrc    CSR_MENVCFG, t2
-    csrr    a3, CSR_MENVCFG
-    andi    a3, a3, ENVCFG_Y
-    CHECK_EQ "menvcfg.Y cannot be cleared", a3, ENVCFG_Y
-    csrw    CSR_MENVCFG, zero
-    csrr    a3, CSR_MENVCFG
-    CHECK_EQ "menvcfg after writing 0", a3, ENVCFG_Y
-    csrr    a3, CSR_SENVCFG
-    andi    a3, a3, ENVCFG_Y
-    CHECK_EQ "senvcfg.Y reads one", a3, ENVCFG_Y
-    csrw    CSR_SENVCFG, zero
-    csrr    a3, CSR_SENVCFG
-    CHECK_EQ "senvcfg after writing 0", a3, ENVCFG_Y
-    // No pointer masking: senvcfg.PMM (bits 33:32) and menvcfg.PMM read zero.
-    li      t2, 3 << 32
-    csrs    CSR_SENVCFG, t2
-    csrr    a3, CSR_SENVCFG
-    and     a3, a3, t2
-    CHECK_EQ "senvcfg.PMM = 11 reads zero", a3, 0
-    li      t3, 2 << 32
-    csrw    CSR_SENVCFG, t3
-    csrr    a3, CSR_SENVCFG
-    and     a3, a3, t2
-    CHECK_EQ "senvcfg.PMM = 10 reads zero", a3, 0
-    csrs    CSR_MENVCFG, t2
-    csrr    a3, CSR_MENVCFG
-    and     a3, a3, t2
-    CHECK_EQ "menvcfg.PMM reads zero", a3, 0
-    csrw    CSR_SENVCFG, zero
-    csrw    CSR_MENVCFG, zero
-
-    // Zyhybrid is absent: ddc, YMODESW, YMODER, YMODEW are illegal.
-    TRAP_ARM 1f
-    INSN32(0x03f026f3)                      // csrr a3, ddc
-1:  CHECK_TRAP "csrr ddc", CAUSE_ILLEGAL
-    CHECK_TVAL "csrr ddc", 0x03f026f3
-    TRAP_ARM 1f
-    INSN32(0x03f69073)                      // csrw ddc, a3
-1:  CHECK_TRAP "csrw ddc", CAUSE_ILLEGAL
-    TRAP_ARM 1f
-    INSN32(0x5600007b)                      // ymodeswy
-1:  CHECK_TRAP "ymodeswy", CAUSE_ILLEGAL
-    CHECK_TVAL "ymodeswy", 0x5600007b
-    TRAP_ARM 1f
-    INSN32(0x5610007b)                      // ymodeswi
-1:  CHECK_TRAP "ymodeswi", CAUSE_ILLEGAL
-    CHECK_TVAL "ymodeswi", 0x5610007b
-    TRAP_ARM 1f
-    INSN32(0xf46486fb)                      // ymoder a3, s1
-1:  CHECK_TRAP "ymoder", CAUSE_ILLEGAL
-    TRAP_ARM 1f
-    INSN32(0x56c486fb)                      // ymodew a3, s1, a2
-1:  CHECK_TRAP "ymodew", CAUSE_ILLEGAL
-#endif
     // Other reserved encodings of the RVY opcode.
     TRAP_ARM 1f
     INSN32(0xf48486fb)                      // funct7 1111010, funct5 01000

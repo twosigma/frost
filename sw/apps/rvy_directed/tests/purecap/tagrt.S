@@ -55,7 +55,7 @@
 // RVY_DIRECTED_ASFLAGS): TR_DENSE_BYTES and TR_FLUSH_BYTES, multiples of
 // 1 KiB. The defaults (64 KiB each) are at least twice a 4 KiB L1D plus a
 // 16 KiB L2, the caches of the lane (tests/test_run_cocotb.py,
-// rvy_directed_tagrt). With FROST's default caches (128 KiB L1D, 2 MiB L2)
+// rvy_directed_hybridcap_tagrt). With FROST's default caches (128 KiB L1D, 2 MiB L2)
 // both need to be at least 0x440000. Every region is below 0x8380_0000,
 // inside the simulation's 64 MiB dense DDR model; the lane uses the sparse
 // model, which also holds the tag table (the top 1/128 of the 1 GiB main

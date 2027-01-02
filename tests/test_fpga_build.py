@@ -3571,12 +3571,12 @@ def test_vcu118_vector_selection(
         (["--rvy", "--no-vector"], 100_000_000, "100000000"),
         (["--rvy", "--vector"], 125_000_000, "125000000"),
         (
-            ["--rvy", "--no-rvy-hybrid", "--cpu-clock-hz", "162500000"],
+            ["--rvy", "--cpu-clock-hz", "162500000"],
             162_500_000,
             "162500000",
         ),
         (
-            ["--rvy", "--rvy-hybrid", "--vector", "--cpu-clock-hz", "100000000"],
+            ["--rvy", "--vector", "--cpu-clock-hz", "100000000"],
             100_000_000,
             None,
         ),
@@ -3624,7 +3624,7 @@ def test_vcu118_records_the_clock_it_built(
     record = json.loads((work / fpga_build.VCU118_NETLIST_CONFIG_NAME).read_text())
     assert record["cpu_clock_hz"] == clock
     rvy = "--rvy" in options
-    hybrid = rvy and "--no-rvy-hybrid" not in options
+    hybrid = rvy and "--no-rvy" not in options
     assert (record.get("rvy", False), record.get("rvy_hybrid", False)) == (rvy, hybrid)
 
     # A later start names no clock: it follows the netlist's.
@@ -3647,7 +3647,7 @@ def test_vcu118_records_the_clock_it_built(
     monkeypatch.setattr(sys, "argv", [*base, "--start-at", "opt", design])
     with pytest.raises(SystemExit):
         fpga_build.main()
-    assert "--rvy or --rvy-hybrid setting conflicts" in capsys.readouterr().err
+    assert "--rvy or --no-rvy setting conflicts" in capsys.readouterr().err
 
     other = 200_000_000 if clock == 100_000_000 else 100_000_000
     monkeypatch.setattr(
@@ -3697,8 +3697,8 @@ def test_vcu118_records_the_clock_it_built(
         ),
         ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
         ({"rvy": 1}, [], "rvy must be a boolean"),
-        ({"rvy_hybrid": True}, [], "rvy_hybrid needs rvy"),
-        ({"rvy": True}, ["--no-rvy"], "setting conflicts"),
+        ({"rvy_hybrid": True}, [], "rvy and rvy_hybrid must match"),
+        ({"rvy": True}, ["--no-rvy"], "rvy and rvy_hybrid must match"),
         ({}, ["--rvy"], "setting conflicts"),
         (
             {},

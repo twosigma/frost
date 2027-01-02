@@ -94,6 +94,34 @@ def test_bare_sweep_uart_read(
         )
 
 
+def _record_image(image: Path, board: str, *, rvy: bool = True) -> None:
+    from fpga.common.vcu118_metadata import file_sha256
+
+    if board == "x3":
+        metadata = image.with_name("netlist_config.json")
+        metadata.write_text(
+            json.dumps(
+                {
+                    "rvy": int(rvy),
+                    "rvy_hybrid": int(rvy),
+                    "vector": True,
+                    "cpu_clock_div": 1,
+                }
+            )
+        )
+    else:
+        metadata = image.with_name(image.name + ".json")
+    image.with_suffix(".complete.json").write_text(
+        json.dumps(
+            {
+                "board": board,
+                image.name: file_sha256(image),
+                metadata.name: file_sha256(metadata),
+            }
+        )
+    )
+
+
 @pytest.mark.parametrize("setting", ["", "0", "1", "2"])
 def test_submission_clock_follows_the_design(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
@@ -115,6 +143,7 @@ def test_submission_clock_follows_the_design(
     args = SimpleNamespace(
         repo=tmp_path, board="x3", image=image, image_commit="HEAD", loader_extra=[]
     )
+    _record_image(image, "x3", rvy=setting != "0")
     if setting == "2":
         with pytest.raises(ValueError, match="FROST_LINUX_RVY_HYBRID must be 0 or 1"):
             sweep.submission_metadata(args)
@@ -548,7 +577,7 @@ def test_submission_sweep(
         *,
         submission_iters: int,
     ) -> dict[str, Any]:
-        assert repo == root and extra == ["--ddr"]
+        assert repo == root and extra == ["--ddr", "--rvy"]
         program = sweep.COREMARK_PRO_PROGRAM_BY_APP[alias]
         name = program.workload
         count = program.iterations_for(board) * 2
@@ -639,7 +668,12 @@ def test_submission_sweep(
     monkeypatch.setattr(
         sweep,
         "submission_metadata",
-        lambda _args: {"clock_hz": clock, "image_sha256": next(images)},
+        lambda _args: {
+            "clock_hz": clock,
+            "image_sha256": next(images),
+            "rvy": True,
+            "vector": True,
+        },
     )
     monkeypatch.setattr(sweep, "serial_holders", lambda _serial: [])
     monkeypatch.setattr(
@@ -718,19 +752,27 @@ def test_submission_metadata_needs_the_pinned_clean_checkout(
         sweep.submission_metadata(args)
     monkeypatch.setattr(sweep, "REPO_DEFAULT", repo)
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    with pytest.raises(ValueError, match="missing completion record"):
+        sweep.submission_metadata(args)
+    _record_image(image, "x3")
     assert sweep.submission_metadata(args)["contexts"] == 1
     # The clock is the default design's, unless a VCU118 image's record gives it.
     from fpga.common.vcu118_metadata import write_vcu118_bitstream_metadata
 
     assert sweep.submission_metadata(args)["clock_hz"] == 322_265_625
     args.board = "vcu118"
-    assert sweep.submission_metadata(args)["clock_hz"] == 125_000_000
+    with pytest.raises(ValueError, match="expected board vcu118"):
+        sweep.submission_metadata(args)
     args.image = tmp_path / "vcu118_frost.bit"
     args.image.write_bytes(b"recorded")
     write_vcu118_bitstream_metadata(
         args.image, vector=True, vlen=256, cpu_clock_hz=100_000_000
     )
+    _record_image(args.image, "vcu118")
     assert sweep.submission_metadata(args)["clock_hz"] == 100_000_000
+    args.image.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        sweep.submission_metadata(args)
     args.board, args.image = "x3", image
     (suite / "source.c").write_text("int second;\n")
     with pytest.raises(ValueError, match="clean"):

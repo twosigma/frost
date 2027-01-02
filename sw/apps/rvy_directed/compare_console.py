@@ -19,7 +19,7 @@
 This tool compares one captured UART transcript. The live lane checks UART
 output separately for each reset.
 
-    compare_console.py [--profile P] expected/purecap/jumps.console jumps.console[.xz]
+    compare_console.py [--profile P] expected/hybridcap/jumps.console jumps.console[.xz]
 
 Exit status 0 means the console matches the reference. Exit status 1 means
 it differs. Exit status 2 means a file cannot be compared, including when a
@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--profile",
-        choices=("rvy0", "purecap", "hybrid", "hybridcap"),
+        choices=("rvy0", "hybrid", "hybridcap"),
         default=None,
         help="require expected/<profile>/... (or expected/ruled/...) to match",
     )

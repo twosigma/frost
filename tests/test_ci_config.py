@@ -193,7 +193,11 @@ def test_default_profiles_pass_validation() -> None:
                     tier=2,
                     enabled=True,
                     software_abi="rv64gc",
-                    verilator_extra_args=("+define+FROST_RVY=1",),
+                    verilator_extra_args=(
+                        "+define+FROST_RVY=1",
+                        "+define+FROST_RVY_HYBRID=1",
+                        "-GVECTOR=0",
+                    ),
                 ),
             ),
             "software_abi='rv64y_purecap'",
@@ -520,7 +524,11 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY=1",),
+            verilator_extra_args=(
+                "+define+FROST_RVY=1",
+                "+define+FROST_RVY_HYBRID=1",
+                "-GVECTOR=0",
+            ),
             supports_vector=False,
             software_abi="rv64y_purecap",
         ),
@@ -554,7 +562,11 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             display_name="RVY purecap",
             tier=2,
             enabled=True,
-            verilator_extra_args=("+define+FROST_RVY=1",),
+            verilator_extra_args=(
+                "+define+FROST_RVY=1",
+                "+define+FROST_RVY_HYBRID=1",
+                "-GVECTOR=0",
+            ),
             supports_vector=True,
             software_abi="rv64y_purecap",
         ),
@@ -2358,7 +2370,11 @@ def test_profile_sail_file_reaches_runner_and_identity(
     purecap = replace(
         ci_config.PROFILES[2],
         enabled=True,
-        verilator_extra_args=("+define+FROST_RVY=1",),
+        verilator_extra_args=(
+            "+define+FROST_RVY=1",
+            "+define+FROST_RVY_HYBRID=1",
+            "-GVECTOR=0",
+        ),
         sail_config=hybrid.sail_config,
     )
     profiles = (base, hybrid, purecap)

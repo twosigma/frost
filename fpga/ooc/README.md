@@ -163,10 +163,9 @@ experiments, selected recovery and subsequent landing deltas distinct.
   requested option takes effect in the executor. `--controls` does not cross
   these options, but it can be combined with them. A stage records an option
   only when the case requests it, so earlier stages stay valid.
-* `--rvy 0|1|2` selects the capability build on supporting sources: 0 leaves
-  `FROST_RVY` undefined (the default when omitted, keeping prior scalar
-  projections and port counts unchanged), 1 defines `FROST_RVY=1`, and 2 also
-  defines `FROST_RVY_HYBRID=1`. RVY-enabled views h2–h5 and h9 expose
+* `--rvy 0|2` selects the capability build on current sources. The default
+  OOC projection (0) omits both RVY defines. Value 2 sets `FROST_RVY=1`
+  and `FROST_RVY_HYBRID=1`. RVY-enabled views h2–h5 and h9 expose
   capability data and tag-clear ports. In h1 and h8, fetch steering uses the
   IMMU's cacheability output. The cacheability outputs in h2 and h5 and the CPU
   AXI idle output in h7 are outside those cuts. Hybrid builds expose extra

@@ -65,7 +65,7 @@ The default X3 image must use the same CPU frequency as the software build.
 ./fpga/load_software/load_software.py x3 --list-targets
 export X3='<exact X3 target>'
 export UART=/dev/ttyUSB3
-./fpga/load_software/load_software.py x3 x3_ecc_capture_order --no-rvy-hybrid \
+./fpga/load_software/load_software.py x3 x3_ecc_capture_order --no-rvy \
     --target-exact "$X3"
 set -o pipefail
 vivado -mode batch -nojournal -nolog -source fpga/ddr_ecc/x3_ecc_capture_order.tcl \

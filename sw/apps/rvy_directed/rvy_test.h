@@ -19,11 +19,9 @@
 // TEST_BEGIN and closes with TEST_END. The build profile is one of
 //
 //   RVY_PROFILE_RVY0     no RVY (plain RV64)
-//   RVY_PROFILE_PURECAP  RVY, capability pointer mode only
+//   RVY_PROFILE_PURECAP  enter capability pointer mode on hybrid
 //   RVY_PROFILE_HYBRID   RVY with Zyhybrid; the program starts in integer
 //                        pointer mode, as the hart does at reset
-// RVY_HYBRID_ENTRY with RVY_PROFILE_PURECAP runs a purecap program on the
-// hybrid build: the harness enters capability pointer mode first.
 //
 // Console: one line per check, "  PASS: <name>" or
 // "  FAIL: <name> got=<hex> exp=<hex>", then "<<PASS>>" or "<<FAIL>>".
@@ -219,7 +217,7 @@
     .section .init, "ax"
     .globl  _start
 _start:
-#ifdef RVY_HYBRID_ENTRY
+#ifdef RVY_PROFILE_PURECAP
     // The hybrid build resets in integer pointer mode with Y disabled below
     // M: enter capability mode and enable Y for S and U.
     ymodeswy

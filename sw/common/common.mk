@@ -262,26 +262,18 @@ IMEM_SCALAR_INIT_FILES := \
 	$(IMEM_EVEN_PAIRABLE_NATIVE_HI_FILE) $(IMEM_ODD_PAIRABLE_NATIVE_HI_FILE) \
 	$(IMEM_EVEN_SLOT2_START_VALID_LO_FILE) $(IMEM_ODD_SLOT2_START_VALID_LO_FILE)
 IMEM_INIT_SCRIPT        := ../../common/generate_imem_predecode_init.py
-# The predecode images follow the design they initialise: an RVY design
-# expands 16-bit instructions in RV64Y capability mode, any other in RV64C.
-# FROST_RVY=1, which fpga/build/build.py exports for an RVY bitstream, selects
-# the RV64Y images; this is the one place the generator is told. Such images
-# are of purecap code only, but for a Zyhybrid design (FROST_RVY_HYBRID=1 as
-# well, build.py --rvy-hybrid): its instruction memory also holds RV64Y
-# fields, which it expands again in Integer Pointer Mode, the mode it leaves
-# reset in, so it takes integer code with these images. They also mark its
-# mode switch as an instruction that does not pair (--rvy-hybrid).
+# Both designs boot integer code. RVY predecode also serializes YMODESW.
+FROST_RVY ?= $(if $(filter 1,$(FROST_PURECAP)),1,0)
+FROST_RVY_HYBRID ?= $(FROST_RVY)
+ifneq ($(FROST_RVY),$(FROST_RVY_HYBRID))
+$(error FROST_RVY and FROST_RVY_HYBRID must match)
+endif
+ifeq ($(FROST_RVY)-$(FROST_PURECAP),0-1)
+$(error FROST_PURECAP=1 needs RVY)
+endif
 IMEM_INIT_RVY_FLAG :=
 ifeq ($(FROST_RVY),1)
-ifneq ($(FROST_PURECAP),1)
-ifneq ($(FROST_RVY_HYBRID),1)
-$(error FROST_RVY=1 writes the memory images of an RVY design, which runs purecap code only: set FROST_PURECAP=1)
-endif
-endif
 IMEM_INIT_RVY_FLAG := --rvy
-endif
-ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)
-IMEM_INIT_RVY_FLAG += --rvy-hybrid
 endif
 # FROST_RVY_DESIGN tells an integer program that it runs on an RVY design, where
 # some CSR fields differ and cbo.inval always executes as cbo.flush.

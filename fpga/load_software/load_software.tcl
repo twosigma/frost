@@ -230,11 +230,11 @@ if {$tag_table ne "" && $board_name ne ""} {
         }]
         if {$probe_decerr} {
             if {!$tag_table} {
-                error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
+                error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy"
             }
         } elseif {$probe_okay} {
             if {$tag_table} {
-                error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
+                error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy and without FROST_PURECAP=1"
             }
         } else {
             if {$probe_failed && $probe_refreshed && [regexp -nocase {^decerr$} $probe_response] && !$probe_before_okay} {

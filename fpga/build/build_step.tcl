@@ -1336,14 +1336,14 @@ if {$step eq "synth"} {
         }
         puts "RVY design (define FROST_RVY=1)"
     }
-    # build.py --rvy-hybrid also exports FROST_RVY_HYBRID=1 for the Zyhybrid
+    # build.py --rvy also exports FROST_RVY_HYBRID=1 for the Zyhybrid
     # design, defined like FROST_RVY: only as 1, and only with FROST_RVY.
     set rvy_hybrid [getenv_default FROST_RVY_HYBRID 0]
     if {$rvy_hybrid ne "0" && $rvy_hybrid ne "1"} {
         error "FROST_RVY_HYBRID must be 1 or unset (got '$rvy_hybrid')"
     }
-    if {$rvy_hybrid eq "1" && $rvy ne "1"} {
-        error "FROST_RVY_HYBRID=1 needs FROST_RVY=1"
+    if {$rvy_hybrid ne $rvy} {
+        error "FROST_RVY and FROST_RVY_HYBRID must match"
     }
     foreach existing_define $current_verilog_defines {
         if {[string match FROST_RVY_HYBRID=* $existing_define] ||
@@ -1358,15 +1358,6 @@ if {$step eq "synth"} {
             lappend current_verilog_defines FROST_RVY_HYBRID=1
         }
         puts "Zyhybrid design (define FROST_RVY_HYBRID=1)"
-    }
-    # A purecap-only design has no integer pointer mode for the shortcut.
-    # No build option sets it, but the fileset may already have it.
-    foreach existing_define $current_verilog_defines {
-        if {$rvy eq "1" && $rvy_hybrid eq "0" &&
-            [regexp {^FROST_MOV_LOAD_STEER($|=)} $existing_define] &&
-            $existing_define ne "FROST_MOV_LOAD_STEER=0"} {
-            error "In a purecap-only build FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
-        }
     }
     # build.py --debug-ila compiles the fetch ILA mirrors in.
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&

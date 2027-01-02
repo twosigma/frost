@@ -233,7 +233,7 @@ and `Zvknc` cryptography suites, scalar half-precision arithmetic (`Zfh`),
 and scalar `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
-extension. FROST provides `senvcfg.PMM` (read-only zero in purecap RVY) and
+extension. FROST provides `senvcfg.PMM` (ignored in capability pointer mode) and
 `sstateen0` through `sstateen3` (read-only zero without RVY; with RVY,
 `sstateen0.TIDC` is writable while `mstateen0.TIDC` is set).
 RVB23S64 leaves V, `Zvbb`, `Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional.

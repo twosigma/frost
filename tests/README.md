@@ -1903,8 +1903,7 @@ It also checks all `mtopi`/`stopi` delegation partitions, Zicsr interrupt
 aliases across `stimecmp` sign boundaries and external SEIP, nested M/S
 privilege stacks across traps and returns, fixed-counter vs HPM inhibit
 masking, and mixed M/S/U HPM overflow histories against reference sums.
-The `misa` checks cover C at reset and after writes. A purecap-only
-build keeps Zca and clears C. The hybrid and ordinary builds retain C.
+The `misa` checks cover C at reset and after writes. Both designs retain C.
 
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
@@ -6823,6 +6822,14 @@ aligned doubleword load inside that window.
 
 ### `test_run_yosys.py`
 
+The synthesis command and `slang_frontend.py --top` select RVY with
+Zyhybrid by default. Set `FROST_RVY=0` to omit both defines. When
+`FROST_DDR_CAPACITY_LOG2_BYTES` selects more than 2 GiB, synthesis with RVY
+also sets `FROST_RVY_EXTERNAL_TAGS=1`, because the internal tag table serves at
+most 2 GiB. The module defaults describe that table, so Yosys then elaborates
+each module only with the parameters that the design sets. The Slang matrix
+without `--top` checks the views recorded for each case.
+
 Synthesizes `platform_top` (the CPU tile, SoC memory system, and NIC, from
 `hw/rtl/frost.f`) with portable coarse synthesis (`generic`) and with full
 Xilinx UltraScale+ synthesis. Both fail on unresolved modules or latches.
@@ -7140,7 +7147,7 @@ and proof evidence retain their existing seven-day policy.
 | View | Defines and top parameters |
 | --- | --- |
 | Generic synthesis | `SYNTHESIS`, default parameters |
-| Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
+| Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, the aperture of the PA-width synthesis job |
 | Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
 | ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144`, `MEM_SIZE_BYTES=262144`, `MAC_CLOCKS_SHARED=0`, `RAW_LOOPBACK=0` |
 | Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes one shared FP16, FP32 and FP64 multiply-add pipeline (`vec_fd_fma`) per vector lane |
@@ -8923,8 +8930,8 @@ initramfs validation logic with fixtures.
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic and eviction configurations have separate BRAM/DDR shards. The pages benchmark runs in `Memory and cache benchmarks`. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard. The clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
-| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
-| RVY builds | `test-rvy` enables `FROST_RVY=1`. `test-rvy-hybrid` also enables `FROST_RVY_HYBRID=1`. Each has two shards. The first runs Verilator lint with internal and external tags and runs unit benches. The second runs vector benches. The hybrid job also runs the programs `rvy_inva_jump` and `memerr_test`. `tests/test_rvy_directed.py` checks the lane lists and limits against `fixtures/ci_rvy_budgets.json` and `fixtures/ci_rvy_hybrid_budgets.json`. |
+| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB with external RVY tags, with the Yosys jobs covering the 1 GiB default |
+| RVY build | `test-rvy-hybrid` defines both `FROST_RVY=1` and `FROST_RVY_HYBRID=1`. One shard runs Verilator lint with internal and external tags and runs unit benches. The other runs vector benches. The job also runs the programs `rvy_inva_jump` and `memerr_test`. `tests/test_rvy_directed.py` checks the lane lists and limits against `fixtures/ci_rvy_hybrid_budgets.json`. |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |

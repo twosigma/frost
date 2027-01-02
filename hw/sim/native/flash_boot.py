@@ -26,7 +26,7 @@ the U-Boot stand-in, which prints <<PASS>>.
 The payloads are a few hundred bytes each, so the FSBL's loads take thousands
 of cycles instead of the 120 million that the real OpenSBI and U-Boot take over
 the simulated SPI. The programs are built with compile_app as a lane builds
-them (integer, or purecap with --purecap), the tree is compiled by dtc, and the
+them as integer code, the tree is compiled by dtc, and the
 image is packed by fpga/flash/make_flash_image.py, unchanged. frost-native
 serves it with --spi-flash (spi_flash_peer.h), the C++ counterpart of
 verif/cocotb_tests/spi_flash_model.py: the chain is about 3 million cycles,
@@ -39,8 +39,7 @@ stages drain the UART before they jump), a sparse 2 GiB DDR aperture
 (FROST_WIDE_DDR_TEST, FROST_DDR_CAPACITY_LOG2_BYTES=31: the FSBL checks words
 up to 0xC000_0000 of the VCU118's 2 GiB). By default the chain runs integer
 programs on the Zyhybrid design. FROST_RVY=0 runs them without RVY. The
-explicit --hybrid and --purecap options select the hybrid and purecap-only
-designs respectively. The run prints the SHA-256 of every image it loads.
+explicit --hybrid option requires RVY. The run prints the SHA-256 of every image it loads.
 
 Run inside the FROST simulation image; the caller takes the heavy-job lock.
 """
@@ -107,7 +106,9 @@ def design_defines(purecap: bool, hybrid: bool) -> tuple[str, ...]:
     """Return the Verilator arguments of the design the chain runs on."""
     flags = DESIGN
     if purecap:
-        flags += ("+define+FROST_RVY=1",)
+        raise ValueError(
+            "flash boot starts integer firmware. Use uboot_boot.py --purecap for capability firmware"
+        )
     elif hybrid:
         flags += HYBRID_DEFINES
     return tuple(resolve_rvy_args(" ".join(flags), os.environ).split())
@@ -139,9 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True, help="output directory")
     builds = parser.add_mutually_exclusive_group()
-    builds.add_argument(
-        "--purecap", action="store_true", help="RVY design and programs"
-    )
+    builds.add_argument("--purecap", action="store_true", help=argparse.SUPPRESS)
     builds.add_argument(
         "--hybrid",
         action="store_true",
@@ -175,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             app,
             verbose=True,
             clean_first=True,
-            purecap=args.purecap,
+            purecap=False,
             simulation_memory=memory,
         ):
             return 2

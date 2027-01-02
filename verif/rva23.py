@@ -612,15 +612,41 @@ def check(root: Path = ROOT) -> list[str]:
 
     dt = manifest["device_tree"]
     boot = load_module(root / dt["source"], "rva23_boot_image")
-    equal("DT ISA string", boot.X3_ISA_STRING, dt["isa"])
-    equal("DT extension list", list(boot.X3_ISA_EXTENSIONS), dt["isa_extensions"])
+    extensions = boot.rvy_hybrid_extensions(boot.X3_ISA_EXTENSIONS)
+    letters = "".join(name for name in extensions if len(name) == 1)
+    isa = "_".join(["rv64" + letters, *(name for name in extensions if len(name) > 1)])
+    equal("DT ISA string", isa, dt["isa"])
+    equal("DT extension list", list(extensions), dt["isa_extensions"])
     equal(
         "extension advertisement inventory",
         sorted(tokens),
         sorted(dt["isa_extensions"]),
     )
+    equal(
+        "DT DDR bytes below the tag table",
+        dt["memory_size"],
+        boot.ddr_data_bytes(memory["cached_ddr"]["size"]),
+    )
     dts = boot.gen_dts(
-        clk_hz=1, initrd_range=None, bootargs="", model="FROST", mem_size=1 << 30
+        clk_hz=1,
+        initrd_range=None,
+        bootargs="",
+        model="FROST",
+        mem_size=dt["memory_size"],
+        rvy_hybrid=True,
+    )
+    off_dts = boot.gen_dts(
+        clk_hz=1,
+        initrd_range=None,
+        bootargs="",
+        model="FROST",
+        mem_size=memory["cached_ddr"]["size"],
+        rvy_hybrid=False,
+    )
+    equal(
+        "off DT ISA",
+        re.findall(r'riscv,isa = "([^"]+)"', off_dts),
+        [boot.X3_ISA_STRING],
     )
     equal("generated DT ISA", re.findall(r'riscv,isa = "([^"]+)"', dts), [dt["isa"]])
     equal(

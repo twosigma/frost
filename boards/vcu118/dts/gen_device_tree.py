@@ -24,7 +24,6 @@ written twice.
 
   integer        RVY off. The output is frost_vcu118.dts itself, with its ISA
                  properties rendered again from the parsed extension list.
-  purecap        RVY on, purecap only: frost_vcu118_purecap.dts.
   hybrid-linux   RVY on with Zyhybrid, booting the integer firmware and Linux.
                  Written on request only.
   hybrid-linux-vector
@@ -44,11 +43,11 @@ APLIC in direct delivery mode with no IMSIC nodes, and the shape of that
 description has not been settled.
 
 Usage:
-  gen_device_tree.py --variant purecap            write to standard output
-  gen_device_tree.py --variant purecap -o FILE    write FILE
+  gen_device_tree.py --variant hybrid-linux            write to standard output
+  gen_device_tree.py --variant hybrid-linux -o FILE    write FILE
   gen_device_tree.py --write                      rewrite the committed trees
   gen_device_tree.py --check                      fail if a committed tree is stale
-  gen_device_tree.py --variant purecap --cpu-clock-hz 100000000 -o FILE
+  gen_device_tree.py --variant hybrid-linux --cpu-clock-hz 100000000 -o FILE
                                                   the tree for a slower CPU clock
 """
 
@@ -93,26 +92,6 @@ class Variant:
 
 VARIANTS: dict[str, Variant] = {
     "integer": Variant(rvy=False, committed_name=BASE_NAME),
-    # RV64Y has no Zcd, so "c" becomes "zca" ("zcb" is already listed); the
-    # purecap build has no pointer masking; "y" and "zylg" are the names of the
-    # riscv-cheri specification. The names are a proposal: no kernel for this
-    # specification version fixes them yet.
-    "purecap": Variant(
-        rvy=True,
-        committed_name="frost_vcu118_purecap.dts",
-        model="FROST RV64Y VCU118 (purecap, OpenSBI, U-Boot)",
-        remove=("c", "ssnpm"),
-        add=(("y", "d"), ("zca", "zbs"), ("zylg", "zkt")),
-        purpose=(
-            "FROST VCU118 device tree for the RVY purecap boot (boot ROM, FSBL, OpenSBI\n"
-            "and U-Boot built with FROST_PURECAP=1)."
-        ),
-        notes=(
-            '"c" is replaced by "zca" (RV64Y has',
-            'no Zcd; Zcb is already listed), pointer masking ("ssnpm") is not',
-            'offered, and "y" and "zylg" are added.',
-        ),
-    ),
     # Integer pointer mode keeps Zcd, so "c" stays and "zcd" is listed with it,
     # and has pointer masking ("ssnpm").
     "hybrid-linux": Variant(

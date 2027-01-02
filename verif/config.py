@@ -195,15 +195,16 @@ def _verilog_define(name: str, default: int) -> int:
     return value
 
 
-RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
-"""Whether the resolved Verilator arguments define FROST_RVY=1."""
+_rvy = _verilog_define("FROST_RVY", -1)
+_rvy_hybrid = _verilog_define("FROST_RVY_HYBRID", -1)
+if _rvy != _rvy_hybrid or _rvy not in (-1, 1):
+    raise ValueError("Define FROST_RVY=1 and FROST_RVY_HYBRID=1 together or omit both")
 
-RVY_HYBRID: Final[bool] = RVY and _verilog_define("FROST_RVY_HYBRID", 0) != 0
-"""Whether the build is the hybrid RVY build (riscv_pkg::RVYHybrid).
+RVY: Final[bool] = _rvy == 1
+"""Whether the resolved Verilator arguments enable RVY with Zyhybrid."""
 
-FROST_RVY_HYBRID=1 beside FROST_RVY=1 adds Zyhybrid, integer pointer mode;
-the design does not build with it alone.
-"""
+RVY_HYBRID: Final[bool] = RVY
+"""Compatibility name for monitors that check integer pointer mode."""
 
 INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
 """Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth).

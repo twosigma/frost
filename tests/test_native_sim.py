@@ -4675,7 +4675,11 @@ def test_boot_runners_build_the_design_of_each_profile(
         if name == "uboot_boot"
         else []
     )
-    assert defines(True, False) == integer + ["+define+FROST_RVY=1"] + ddr
+    if name == "uboot_boot":
+        assert defines(True, False) == defines(False, True)
+    else:
+        with pytest.raises(ValueError, match="integer firmware"):
+            defines(True, False)
     assert (
         defines(False, True)
         == integer
@@ -4690,48 +4694,6 @@ def test_boot_runners_build_the_design_of_each_profile(
     assert exclusive == (name == "flash_boot")
     if name == "uboot_boot":
         assert defines(True, True) == defines(False, True)
-
-
-@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
-def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) -> None:
-    """A purecap run packs the board's tree with the purecap extensions."""
-    runner = _load_boot_runner("uboot_boot")
-    packer: Any = runner.load_packer()
-    packed = tmp_path / "frost.dts"
-    packed.write_text(
-        packer.gen_dts(
-            clk_hz=runner.SIM_CLK_HZ,
-            initrd_range=None,
-            bootargs="",
-            model="boot lane",
-            mem_size=0x400_0000,
-            board="vcu118",
-            vector=False,
-        )
-    )
-    blob = runner.purecap_device_tree(packed, tmp_path).read_bytes()
-    listed = packer.verify_dtb_vector_properties(
-        blob, expected_vector=False, expected_vlen=256, source="purecap tree"
-    )
-    for names in listed.values():
-        assert {"y", "zylg", "zca", "svyrg"} <= names
-        assert not names & {"c", "ssnpm"}
-    # The second packing checks the tree as it checks any supplied one, for the
-    # purecap-only design; the other two designs refuse it.
-    checks = dict(
-        board="vcu118",
-        vector=False,
-        vlen=256,
-        clk_hz=runner.SIM_CLK_HZ,
-        mem_limit=0x400_0000,
-        source="purecap tree",
-    )
-    size = packer.validate_platform_dtb(blob, rvy_purecap=True, **checks)
-    assert size == 0x400_0000
-    with pytest.raises(ValueError, match="not those of a design without RVY"):
-        packer.validate_platform_dtb(blob, **checks)
-    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
-        packer.validate_platform_dtb(blob, rvy_hybrid=True, **checks)
 
 
 @pytest.mark.parametrize("design", [[], ["--purecap"], ["--hybrid"]])

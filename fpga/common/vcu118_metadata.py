@@ -18,7 +18,9 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Mapping
+from contextlib import suppress
 import hashlib
 import json
 from pathlib import Path
@@ -80,6 +82,41 @@ _ISA_NAME_RE = re.compile(r"[zsx][^_]*|[a-z](?:\d+(?:p\d+)?)?")
 _ISA_VERSION_RE = re.compile(r"(?<=[a-z])\d+(?:p\d+)?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _FDT_MAGIC = 0xD00DFEED
+
+
+class _RemovedRvyOption(argparse.Action):
+    def __call__(
+        self, parser: argparse.ArgumentParser, *args: Any, **kwargs: Any
+    ) -> None:
+        parser.error(
+            "--no-rvy-hybrid was last supported in 8724a815ee. "
+            "Use --no-rvy to disable RVY. Capability programs run on the default design."
+        )
+
+
+def add_rvy_options(
+    parser: argparse.ArgumentParser, *, default: bool | None = None
+) -> None:
+    """Use the same design selection for synthesis, loading, regression and flash."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--rvy",
+        "--rvy-hybrid",
+        dest="rvy",
+        action="store_true",
+        default=default,
+        help="Use RVY with Zyhybrid (default, unless a recorded image selects otherwise)",
+    )
+    group.add_argument(
+        "--no-rvy",
+        dest="rvy",
+        action="store_false",
+        default=default,
+        help="Use the design without RVY",
+    )
+    parser.add_argument(
+        "--no-rvy-hybrid", action=_RemovedRvyOption, nargs=0, help=argparse.SUPPRESS
+    )
 
 
 def file_sha256(path: Path) -> str:
@@ -182,8 +219,10 @@ def validate_vcu118_metadata(
     for name in ("rvy", "rvy_hybrid"):
         if not isinstance(data.get(name, False), bool):
             raise ValueError(f"VCU118 {name} must be a boolean")
-    if data.get("rvy_hybrid", False) and not data.get("rvy", False):
-        raise ValueError("VCU118 rvy_hybrid needs rvy")
+    if data.get("rvy_hybrid", False) != data.get("rvy", False):
+        raise ValueError(
+            "VCU118 rvy and rvy_hybrid must match. Rebuild with RVY or --no-rvy"
+        )
     # Records without these fields have direct links and the SLR2 floorplan.
     stages = data.get("memory_link_stages", 0)
     if type(stages) is not int or stages not in VCU118_MEMORY_LINK_STAGES:
@@ -275,7 +314,9 @@ def write_vcu118_netlist_config(
 
 def _rvy_fields(rvy: bool, rvy_hybrid: bool) -> dict[str, bool]:
     """Return a record's RVY fields; a design without RVY has none."""
-    return {"rvy": True, "rvy_hybrid": rvy_hybrid} if rvy or rvy_hybrid else {}
+    if rvy != rvy_hybrid:
+        raise ValueError("VCU118 rvy and rvy_hybrid must match")
+    return {"rvy": True, "rvy_hybrid": True} if rvy else {}
 
 
 def write_vcu118_bitstream_metadata(
@@ -778,17 +819,14 @@ def verify_dtb_rvy_hybrid(
 ) -> None:
     """Check that a DTB's extensions are those of a build with or without RVY.
 
-    ``expected`` is whether the build is the RVY hybrid design. ``rvy`` is
-    whether it has capabilities at all: the purecap-only design advertises "y"
-    without "zyhybrid". None leaves "y" unchecked.
+    RVY and Zyhybrid always appear together, including in legacy records.
     """
-    if expected:
-        design = "the RVY hybrid design"
-    elif rvy:
-        design = "the purecap-only RVY design"
-    else:
-        design = "a design without RVY"
-    if ("zyhybrid" in isa) != expected or (rvy is not None and ("y" in isa) != rvy):
+    design = "the RVY hybrid design" if expected else "a design without RVY"
+    if (
+        rvy not in (None, expected)
+        or ("zyhybrid" in isa) != expected
+        or ("y" in isa) != expected
+    ):
         raise ValueError(f"{source}: DTB extensions are not those of {design}")
 
 
@@ -809,3 +847,90 @@ def extract_dtb_from_flash_image(flash_image: Path) -> bytes:
     if payload_len < 40 or end > len(data):
         raise ValueError(f"{flash_image}: invalid DTB payload length {payload_len}")
     return data[start:end]
+
+
+def check_image_completion(
+    image: Path, board: str, *, require_verified: bool = False
+) -> dict[str, Any] | None:
+    """Check the image and its completion record and return its verified design profile."""
+    path = image.with_suffix(".complete.json")
+    sidecar = image.with_name(image.name + ".json")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if require_verified:
+            raise ValueError(f"missing completion record {path}") from None
+        return read_image_sidecar(sidecar) if board == "vcu118" else None
+    try:
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("expected a JSON object")
+        if record.get("board") != board:
+            raise ValueError(f"expected board {board}, found {record.get('board')!r}")
+        check_recorded_part(record, board)
+        if record.get(image.name) != file_sha256(image):
+            raise ValueError(f"SHA-256 mismatch for {image.name}")
+        if "gty_rx_eq" in record and record["gty_rx_eq"] not in ("LPM", "DFE"):
+            raise ValueError(
+                f"invalid GTY RX equalization mode {record['gty_rx_eq']!r}"
+            )
+        config = image.with_name(
+            VCU118_NETLIST_CONFIG_NAME if board == "vcu118" else "netlist_config.json"
+        )
+        # A copied image may carry its completion record without the build directory.
+        netlist = None
+        config_data = None
+        if config.name in record:
+            with suppress(FileNotFoundError):
+                config_data = config.read_bytes()
+        if config_data is not None:
+            if record[config.name] != hashlib.sha256(config_data).hexdigest():
+                raise ValueError(f"SHA-256 mismatch for {config.name}")
+            netlist = json.loads(config_data)
+            if not isinstance(netlist, dict):
+                raise ValueError(f"expected a JSON object in {config.name}")
+            if netlist.get("gty_rx_eq") != record.get("gty_rx_eq"):
+                raise ValueError(f"gty_rx_eq disagrees with {config.name}")
+            for key in ("rvy", "rvy_hybrid"):
+                value = netlist.get(key, False if board == "vcu118" else 0)
+                if (
+                    type(value) is not (bool if board == "vcu118" else int)
+                ) or value not in (0, 1):
+                    raise ValueError(f"invalid {key} in {config.name}")
+            if netlist.get("rvy", False) != netlist.get("rvy_hybrid", False):
+                raise ValueError(f"rvy and rvy_hybrid must match in {config.name}")
+        if board == "vcu118" and require_verified and sidecar.name not in record:
+            raise ValueError(f"missing digest for {sidecar.name}")
+        if board == "vcu118" and sidecar.name in record:
+            if not sidecar.is_file() or record[sidecar.name] != file_sha256(sidecar):
+                raise ValueError(f"SHA-256 mismatch for {sidecar.name}")
+        profile = read_image_sidecar(sidecar) if board == "vcu118" else None
+        if profile is not None and profile.get("gty_rx_eq") != record.get("gty_rx_eq"):
+            raise ValueError(f"gty_rx_eq disagrees with {sidecar.name}")
+        if "vector_fp_lanes" in record:
+            lanes = record["vector_fp_lanes"]
+            if type(lanes) is not int or lanes not in (0, 2, 4):
+                raise ValueError(f"invalid vector_fp_lanes {lanes!r}")
+            if profile is not None and profile.get("vector_fp_lanes", lanes) != lanes:
+                raise ValueError(f"vector_fp_lanes disagrees with {sidecar.name}")
+        if board == "x3":
+            if require_verified and (
+                netlist is None
+                or type(netlist.get("vector")) is not bool
+                or netlist.get("cpu_clock_div") != 1
+            ):
+                raise ValueError(
+                    "submission needs a verified X3 netlist with the standard CPU clock"
+                )
+            return netlist
+        if profile is not None and netlist is not None:
+            for key in ("vector", "rvy", "rvy_hybrid"):
+                if (key in netlist or key != "vector") and netlist.get(
+                    key, False
+                ) != profile.get(key, False):
+                    raise ValueError(f"{key} disagrees with {sidecar.name}")
+        if require_verified and profile is None:
+            raise ValueError(f"missing verified profile in {sidecar.name}")
+        return profile
+    except ValueError as error:
+        raise ValueError(f"invalid completion record {path}: {error}") from error

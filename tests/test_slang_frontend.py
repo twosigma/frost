@@ -129,21 +129,16 @@ def test_x3_board_view_reads_the_scalar_build() -> None:
 
 
 def test_rvy_board_view_is_the_x3_view_with_rvy() -> None:
-    """The X3 RVY views differ from the X3 vector view only in their defines.
-
-    The RVY view adds FROST_RVY=1; the Zyhybrid view adds FROST_RVY_HYBRID=1.
-    """
-    (x3,) = (c for c in slang.vector_cases() if c.name.endswith("vector-x3/frost"))
-    rvy, hybrid = slang.rvy_board_cases()
-    assert rvy.name == "synthesis/xilinx/rvy-x3/frost"
+    """The X3 RVY view adds both defines to the X3 vector view."""
+    x3 = slang.vector_cases()[0]
+    (hybrid,) = slang.rvy_board_cases()
     assert hybrid.name == "synthesis/xilinx/rvy-hybrid-x3/frost"
-    assert rvy.units[0].options == (*x3.units[0].options, "-DFROST_RVY=1")
     assert hybrid.units[0].options == (
         *x3.units[0].options,
         "-DFROST_RVY=1",
         "-DFROST_RVY_HYBRID=1",
     )
-    for case in (rvy, hybrid):
+    for case in (hybrid,):
         assert case.parameters == x3.parameters
 
 

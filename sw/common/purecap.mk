@@ -36,7 +36,7 @@ OBJCOPY := $(FROST_PURECAP_OBJCOPY)
 OBJDUMP := $(FROST_RVY_LLVM)/bin/llvm-objdump
 SIZE    := $(FROST_RVY_LLVM)/bin/llvm-size
 
-# Purecap only: no hybrid mode. Without F and D the compiler's soft-float
+# The program uses the purecap ABI. Without F and D the compiler's soft-float
 # routines come from the compiler-rt builtins built for the same ABI.
 #
 # FROST_PURECAP_FP=1, set by a program that uses the floating-point registers,
@@ -70,12 +70,12 @@ LINKER_SCRIPT := $(basename $(LINKER_SCRIPT))_purecap.ld
 # (FROST_RVY_HYBRID=1), which resets in integer pointer mode: the start-up
 # code enters capability pointer mode first (crt0_purecap.S). Bare-metal
 # programs only.
-FROST_PURECAP_HYBRID ?= 0
+FROST_PURECAP_HYBRID ?= 1
 ifeq ($(FROST_PURECAP_HYBRID),1)
 FROST_PURECAP_MARCH := $(FROST_PURECAP_MARCH)_zyhybrid
 RISCV_FLAGS += -DFROST_PURECAP_HYBRID
-else ifneq ($(FROST_PURECAP_HYBRID),0)
-$(error FROST_PURECAP_HYBRID must be 0 or 1)
+else
+$(error FROST_PURECAP_HYBRID must be 1 for the RVY design)
 endif
 
 # FROST_PURECAP_APP=1 builds the program as an application for U-Boot's "go"
@@ -89,9 +89,6 @@ RISCV_FLAGS += -DFROST_PURECAP_APP
 GENERATE_IMEM_INIT := 0
 else ifneq ($(FROST_PURECAP_APP),0)
 $(error FROST_PURECAP_APP must be 0 or 1)
-endif
-ifeq ($(FROST_PURECAP_APP)$(FROST_PURECAP_HYBRID),11)
-$(error FROST_PURECAP_HYBRID=1 supports bare-metal programs only, not FROST_PURECAP_APP=1)
 endif
 # Every purecap script includes the shared sections, so the ELF (sw.elf,
 # named by common.mk after this file is read) depends on them too. The first

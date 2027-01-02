@@ -1233,6 +1233,7 @@ def test_ddr_image_interlock(tmp_path: Path, bits: int) -> None:
             "-Wno-lint",
             "-DSYNTHESIS",
             "-DFROST_RVY=1",
+            "-DFROST_RVY_HYBRID=1",
             "--top-module",
             "tb",
             f"-GDDR_BITS={bits}",

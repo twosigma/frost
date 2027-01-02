@@ -1038,7 +1038,8 @@ def test_completion_checks_available_netlist_identity(
         config_name: programmer.file_sha256(config),
     }
     completion.write_text(json.dumps(record))
-    assert programmer.check_image_completion(image, board) is None
+    profile = programmer.check_image_completion(image, board)
+    assert profile == ({"gty_rx_eq": "DFE"} if board == "x3" else None)
 
     config.write_text('{"gty_rx_eq": "DFE"}\n ')
     with pytest.raises(ValueError, match=f"SHA-256 mismatch for {config_name}"):

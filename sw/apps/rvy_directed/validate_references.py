@@ -25,7 +25,6 @@ from typing import Any
 SUITE_DIR = Path(__file__).resolve().parent
 HARDWARE_PROFILES: dict[str, str] = {
     "rvy0": "rvy0",
-    "purecap": "purecap",
     "hybrid": "hybrid",
     "hybridcap": "hybrid",
 }

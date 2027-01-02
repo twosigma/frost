@@ -3166,14 +3166,9 @@ def test_bundle_cache_key_isolates_config_profiles(tmp_path: Path) -> None:
                 "FROST_VERILATOR_EXTRA_ARGS": RVY_DEFAULT,
             },
         ),
-        "rvy-purecap": models.settings(
-            "frost",
-            {
-                "FROST_RANDOM_START": "1",
-                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY=1",
-            },
-        ),
     }
+    with pytest.raises(ValueError, match="needs FROST_RVY_HYBRID"):
+        models.settings("frost", {"FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY=1"})
     keys = {}
     for profile, cfg in configs.items():
         model_key = models.group(cfg)

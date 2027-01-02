@@ -36,41 +36,45 @@ Vivado uses a separate init file for each synthesized memory. The predecode
 functions mirror those in riscv_pkg, including ``imem_make_sideband`` and
 ``imem_rvc_expand``.
 
-An RVY build decodes 16-bit instructions in RV64Y capability mode
-(riscv-cheri, "Zca"), so its images differ: ``--rvy`` selects them here, and
-a simulation bench that imports this module gets the mode of its build from
-the ``FROST_RVY`` define in ``FROST_VERILATOR_EXTRA_ARGS`` (``CAP_MODE``). A
-Zyhybrid build (``--rvy-hybrid``, or the ``FROST_RVY_HYBRID`` define: ``HYBRID``)
-also keeps its mode switch, YMODESW, from pairing.
+The RVY build predecodes compressed instructions in RV64Y capability mode
+and keeps the mode switch YMODESW from pairing. Select it with ``--rvy``.
+A simulation bench gets the same setting from the paired HDL defines in
+``FROST_VERILATOR_EXTRA_ARGS``.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
 from pathlib import Path
 
 
 def _verilog_define(name: str) -> str | None:
     """Return the value FROST_VERILATOR_EXTRA_ARGS defines for name, or None.
 
-    Both +define+NAME[=VALUE] and -DNAME[=VALUE] are recognized; the last
-    wins, and a define without a value returns the empty string.
+    A chained +define+ argument can contain several definitions.
     """
     value = None
     for argument in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
-        match = re.fullmatch(rf"(?:\+define\+|-D){name}(?:=(\S*))?", argument)
-        if match:
-            value = match.group(1) or ""
+        if argument.startswith("+define+"):
+            definitions = argument[8:].split("+")
+        elif argument.startswith(("-D", "--D")):
+            definitions = [argument.lstrip("-")[1:]]
+        else:
+            continue
+        for definition in definitions:
+            key, _, setting = definition.partition("=")
+            if key == name:
+                value = setting
     return value
 
 
-# The compressed decode mode of the build (riscv_pkg::RVY): RV64Y capability
-# mode when FROST_RVY is defined and not 0, RV64C otherwise.
-CAP_MODE = _verilog_define("FROST_RVY") not in (None, "0")
-HYBRID = CAP_MODE and _verilog_define("FROST_RVY_HYBRID") not in (None, "0")
-# riscv_pkg::RvyCAddiZeroIllegal: in capability mode C.ADDI rd, 0 with
+# Both define names are consumed by benches importing this module.
+_rvy = _verilog_define("FROST_RVY")
+if _rvy not in (None, "1") or _verilog_define("FROST_RVY_HYBRID") != _rvy:
+    raise ValueError("Define FROST_RVY=1 and FROST_RVY_HYBRID=1 together or omit both")
+CAP_MODE = HYBRID = _rvy == "1"
+
 # rd != x0 is illegal unless FROST_RVY_C_ADDI_ZERO_NOP is defined.
 C_ADDI_ZERO_ILLEGAL = _verilog_define("FROST_RVY_C_ADDI_ZERO_NOP") is None
 
@@ -980,26 +984,15 @@ def main() -> int:
         parser.add_argument(f"--odd-{option}", type=Path, required=True)
     parser.add_argument(
         "--rvy",
-        action="store_true",
-        help=(
-            "write the images of an RVY build, whose 16-bit instructions expand "
-            "in RV64Y capability mode (default: RV64C, or FROST_RVY in "
-            "FROST_VERILATOR_EXTRA_ARGS)"
-        ),
-    )
-    parser.add_argument(
         "--rvy-hybrid",
         action="store_true",
-        help=(
-            "write the images of a Zyhybrid build (implies --rvy; default: "
-            "FROST_RVY_HYBRID in FROST_VERILATOR_EXTRA_ARGS)"
-        ),
+        help="write RVY predecode images with Zyhybrid mode switching",
     )
     args = parser.parse_args()
     global CAP_MODE, HYBRID
-    if args.rvy or args.rvy_hybrid:
+    if args.rvy:
         CAP_MODE = True
-        HYBRID = HYBRID or args.rvy_hybrid
+        HYBRID = True
 
     words = parse_verilog_hex(args.sw_mem)
     even_words, odd_words = split_words(words, args.depth_words, args.image_words)
